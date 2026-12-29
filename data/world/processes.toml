@@ -479,7 +479,7 @@ id = 32
 name = "subsist grain"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.25 },
+    { good = 0, amount = 0.25 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 62, amount = 5.0 }]
@@ -489,7 +489,7 @@ id = 33
 name = "subsist grain on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
@@ -502,7 +502,7 @@ id = 34
 name = "subsist bread"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.25 },
+    { good = 0, amount = 0.25 },
     { good = 62, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
 ]
 outputs = [{ good = 14, amount = 2.5 }]
@@ -512,7 +512,7 @@ id = 35
 name = "subsist bread on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
     { good = 62, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
 ]
@@ -523,7 +523,7 @@ id = 36
 name = "subsist water"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.25 },
+    { good = 0, amount = 0.25 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 56, amount = 5.0 }]
@@ -533,7 +533,7 @@ id = 37
 name = "subsist water on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
@@ -544,7 +544,7 @@ outputs = [{ good = 56, amount = 5.0 }]
 id = 38
 name = "subsist heating"
 tags = ["subsistence"]
-inputs = [{ good = 200, amount = 0.25 }]
+inputs = [{ good = 0, amount = 0.25 }]
 outputs = [
     { good = 18, amount = 2.5 },
     { good = 35, amount = 1.25 },
@@ -555,7 +555,7 @@ id = 39
 name = "subsist heating on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
 ]
 outputs = [
@@ -570,7 +570,7 @@ id = 40
 name = "subsist heating with tools"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.10 },
+    { good = 0, amount = 0.10 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
@@ -585,7 +585,7 @@ id = 41
 name = "subsist huts"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.25 },
+    { good = 0, amount = 0.25 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 55, amount = 0.15 }]
@@ -595,7 +595,7 @@ id = 42
 name = "subsist huts on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
@@ -608,7 +608,7 @@ id = 43
 name = "subsist cotton"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.25 },
+    { good = 0, amount = 0.25 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 50, amount = 4.0 }]
@@ -618,7 +618,7 @@ id = 44
 name = "subsist cotton on land"
 tags = ["subsistence"]
 inputs = [
-    { good = 200, amount = 0.15 },
+    { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
@@ -709,7 +709,6 @@ inputs = [
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 13, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
@@ -730,7 +729,6 @@ inputs = [
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", fixed = true },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ throughput = 1.0 }] },
 ]
-    { good = 130, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 13, amount = 1.0 },
 ]
@@ -744,7 +742,6 @@ inputs = [
     { good = 200, amount = 3.2 },
     { good = 39, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 39, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 7, amount = 2.0 },
     { good = 39, amount = 0.01, fixed = true },
@@ -763,7 +760,6 @@ inputs = [
     { good = 34, amount = 1.0 },
     { good = 45, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 57, amount = 1.0 },
     { good = 45, amount = 0.01, fixed = true },
@@ -779,7 +775,6 @@ inputs = [
     { good = 35, amount = 2.0 },
     { good = 45, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 57, amount = 1.0 },
     { good = 45, amount = 0.01, fixed = true },
@@ -795,7 +790,6 @@ inputs = [
     { good = 18, amount = 1.0 },
     { good = 45, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 58, amount = 1.0 },
     { good = 45, amount = 0.01, fixed = true },
@@ -811,7 +805,6 @@ inputs = [
     { good = 58, amount = 1.0, type = "capital" },
     { good = 46, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 59, amount = 1.0 },
     { good = 46, amount = 0.01, fixed = true },
@@ -827,7 +820,6 @@ inputs = [
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 45, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 60, amount = 3.0 },
     { good = 45, amount = 0.01, fixed = true },
@@ -842,7 +834,6 @@ inputs = [
     { good = 57, amount = 1.0 },
     { good = 45, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 1.1 } }, { output = 0.5 }] },
 ]
-    { good = 113, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 61, amount = 1.0 },
     { good = 45, amount = 0.01, fixed = true },
@@ -858,7 +849,6 @@ tags = ["labor"]
 inputs = [
     { good = 200, amount = 3.2 },
 ]
-    { good = 113, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 12, amount = 1.0 },
 ]
@@ -873,7 +863,6 @@ categories = ["admin"]
 inputs = [
     { good = 0, amount = 0.8 },
 ]
-    { good = 113, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 66, amount = 1.0 },
 ]
@@ -887,7 +876,6 @@ inputs = [
     { good = 200, amount = 0.8 },
     { good = 18, amount = 0.5 },
 ]
-    { good = 113, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 65, amount = 1.0 },
 ]
@@ -902,7 +890,6 @@ inputs = [
     { good = 18, amount = 0.3 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
 ]
-    { good = 113, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 65, amount = 2.0 },
 ]
@@ -918,7 +905,6 @@ inputs = [
     { good = 2, amount = 1.0 },
     { good = 200, amount = 1.6 },
 ]
-    { good = 113, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 68, amount = 20.0 },
 ]
@@ -989,7 +975,6 @@ categories = ["admin"]
 inputs = [
     { good = 0, amount = 0.8 },
 ]
-    { good = 113, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 8, amount = 1.0 },
 ]
@@ -1004,7 +989,6 @@ categories = ["admin"]
 inputs = [
     { good = 0, amount = 0.8 },
 ]
-    { good = 113, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 9, amount = 1.0 },
 ]
@@ -1020,7 +1004,6 @@ inputs = [
     { good = 4, amount = 1.0 },
     { good = 5, amount = 2.0 },
 ]
-    { good = 113, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 6, amount = 20.0 },
 ]
@@ -1034,8 +1017,8 @@ name = "make bureaucracy"
 categories = ["admin"]
 inputs = [
     { good = 8, amount = 1.0 },
-]
     { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 10, amount = 1.0 },
 ]
@@ -1049,7 +1032,6 @@ categories = ["admin"]
 inputs = [
     { good = 200, amount = 0.8 },
 ]
-    { good = 130, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
     { good = 11, amount = 1.0 },
 ]
@@ -1065,84 +1047,14 @@ outputs = [
 # ---------------------------------------------------------------------------
 
 [[processes]]
-id = 100
-name = "make steam_engine"
-categories = ["machinery", "metallurgy"]
-inputs = [
-    { good = 200, amount = 32.0 },
-    { good = 57, amount = 10.0 },
-    { good = 22, amount = 5.0 },
-    { good = 45, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
-]
-    { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
-outputs = [
-    { good = 100, amount = 1.0 },
-]
-
-[[processes]]
-id = 101
-name = "make coke"
-categories = ["metallurgy", "mining"]
-inputs = [
-    { good = 200, amount = 3.2 },
-    { good = 34, amount = 2.0 },
-]
-    { good = 130, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
-outputs = [
-    { good = 101, amount = 1.5 },
-]
-
-[[processes]]
-id = 102
-name = "make spinning_machine"
-categories = ["machinery", "clothworking"]
-inputs = [
-    { good = 200, amount = 24.0 },
-    { good = 18, amount = 5.0 },
-    { good = 57, amount = 3.0 },
-]
-    { good = 130, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
-outputs = [
-    { good = 102, amount = 1.0 },
-]
-
-[[processes]]
-id = 103
-name = "make power_loom"
-categories = ["machinery", "clothworking"]
-inputs = [
-    { good = 200, amount = 28.0 },
-    { good = 18, amount = 4.0 },
-    { good = 57, amount = 4.0 },
-]
-    { good = 130, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
-outputs = [
-    { good = 103, amount = 1.0 },
-]
-
-[[processes]]
-id = 104
-name = "make yarn"
-categories = ["clothworking"]
-inputs = [
-    { good = 200, amount = 1.6 },
-    { good = 50, amount = 1.0 },
-    { good = 102, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 1.5 }] },
-]
-    { good = 130, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
-outputs = [
-    { good = 104, amount = 2.0 },
-]
-
-[[processes]]
 id = 105
 name = "make rails"
 categories = ["metallurgy", "machinery"]
 inputs = [
     { good = 200, amount = 6.4 },
     { good = 57, amount = 2.0 },
-]
     { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 105, amount = 1.0 },
 ]
@@ -1156,8 +1068,8 @@ inputs = [
     { good = 57, amount = 20.0 },
     { good = 100, amount = 1.0 },
     { good = 105, amount = 5.0 },
-]
     { good = 130, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 106, amount = 1.0 },
 ]
@@ -1170,8 +1082,8 @@ inputs = [
     { good = 200, amount = 32.0 },
     { good = 57, amount = 8.0 },
     { good = 18, amount = 10.0 },
-]
     { good = 130, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 107, amount = 1.0 },
 ]
@@ -1183,8 +1095,8 @@ categories = ["chemicals"]
 inputs = [
     { good = 200, amount = 4.8 },
     { good = 34, amount = 1.0 },
-]
     { good = 130, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 108, amount = 1.0 },
 ]
@@ -1196,8 +1108,8 @@ categories = ["chemicals"]
 inputs = [
     { good = 200, amount = 3.2 },
     { good = 108, amount = 0.5 },
-]
     { good = 130, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 109, amount = 2.0 },
 ]
@@ -1210,8 +1122,8 @@ inputs = [
     { good = 200, amount = 1.6 },
     { good = 111, amount = 0.1, type = "capital" },
     { good = 34, amount = 0.5, optional = true },
-]
     { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 110, amount = 5.0 },
 ]
@@ -1224,8 +1136,8 @@ inputs = [
     { good = 200, amount = 20.0 },
     { good = 57, amount = 5.0 },
     { good = 24, amount = 2.0 },
-]
     { good = 130, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 111, amount = 1.0 },
 ]
@@ -1238,8 +1150,8 @@ inputs = [
     { good = 200, amount = 12.0 },
     { good = 57, amount = 2.0 },
     { good = 24, amount = 1.0 },
-]
     { good = 130, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 112, amount = 1.0 },
 ]
@@ -1250,8 +1162,8 @@ name = "extract crude_oil"
 categories = ["mining", "petroleum"]
 inputs = [
     { good = 200, amount = 6.4 },
-]
     { good = 130, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 113, amount = 2.0 },
 ]
@@ -1263,8 +1175,8 @@ categories = ["petroleum"]
 inputs = [
     { good = 200, amount = 2.4 },
     { good = 113, amount = 1.0 },
-]
     { good = 130, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 114, amount = 0.6 },
 ]
@@ -1276,8 +1188,8 @@ categories = ["petroleum"]
 inputs = [
     { good = 200, amount = 2.4 },
     { good = 113, amount = 1.0 },
-]
     { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 115, amount = 0.3 },
 ]
@@ -1289,8 +1201,8 @@ categories = ["machinery"]
 inputs = [
     { good = 200, amount = 24.0 },
     { good = 57, amount = 6.0 },
-]
     { good = 130, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 116, amount = 1.0 },
 ]
@@ -1304,8 +1216,8 @@ inputs = [
     { good = 57, amount = 8.0 },
     { good = 116, amount = 1.0 },
     { good = 18, amount = 5.0 },
-]
     { good = 130, amount = 0.2, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 117, amount = 1.0 },
 ]
@@ -1318,8 +1230,8 @@ inputs = [
     { good = 200, amount = 8.0 },
     { good = 24, amount = 1.0 },
     { good = 18, amount = 1.0 },
-]
     { good = 130, amount = 0.25, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 118, amount = 1.0 },
 ]
@@ -1332,8 +1244,8 @@ inputs = [
     { good = 200, amount = 6.4 },
     { good = 24, amount = 0.5 },
     { good = 57, amount = 0.5 },
-]
     { good = 130, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 119, amount = 1.0 },
 ]
@@ -1346,8 +1258,8 @@ inputs = [
     { good = 200, amount = 9.6 },
     { good = 121, amount = 2.0 },
     { good = 24, amount = 1.0 },
-]
     { good = 130, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
+]
 outputs = [
     { good = 120, amount = 1.0 },
 ]
@@ -1481,222 +1393,39 @@ outputs = [
 # ---------------------------------------------------------------------------
 
 [[processes]]
-id = 100
+id = 293
 name = "make hand_tools"
 categories = ["tools"]
 inputs = [{ good = 200, amount = 4.0 }]
 outputs = [{ good = 100, amount = 1.0 }]
 
 [[processes]]
-id = 101
+id = 294
 name = "make pick_and_shovel"
 categories = ["mining", "tools"]
 inputs = [{ good = 200, amount = 5.0 }]
 outputs = [{ good = 101, amount = 1.0 }]
 
 [[processes]]
-id = 102
+id = 295
 name = "make basic_metal_goods"
 categories = ["metallurgy"]
 inputs = [{ good = 200, amount = 6.0 }]
 outputs = [{ good = 102, amount = 1.0 }]
 
 [[processes]]
-id = 103
+id = 296
 name = "provide wind_water_power"
 categories = ["energy"]
 inputs = [{ good = 200, amount = 1.0 }]
 outputs = [{ good = 103, amount = 2.0 }]
 
 [[processes]]
-id = 104
+id = 297
 name = "make prepared_food"
 categories = ["food"]
 inputs = [{ good = 200, amount = 2.0 }]
 outputs = [{ good = 104, amount = 1.0 }]
-
-[[processes]]
-id = 105
-name = "make improved_farm_tools"
-categories = ["agriculture", "tools"]
-inputs = [{ good = 200, amount = 6.0 }, { good = 100, amount = 1.0 }]
-outputs = [{ good = 105, amount = 1.0 }]
-
-[[processes]]
-id = 106
-name = "make mining_supports"
-categories = ["mining"]
-inputs = [{ good = 200, amount = 8.0 }, { good = 18, amount = 2.0 }]
-outputs = [{ good = 106, amount = 1.0 }]
-
-[[processes]]
-id = 107
-name = "make iron_goods"
-categories = ["metallurgy"]
-inputs = [{ good = 200, amount = 8.0 }, { good = 22, amount = 1.0 }]
-outputs = [{ good = 107, amount = 1.0 }]
-
-[[processes]]
-id = 108
-name = "make bronze_goods"
-categories = ["metallurgy"]
-inputs = [{ good = 200, amount = 7.0 }, { good = 26, amount = 1.0 }]
-outputs = [{ good = 108, amount = 1.0 }]
-
-[[processes]]
-id = 109
-name = "provide mill_power"
-categories = ["energy"]
-inputs = [{ good = 200, amount = 2.0 }]
-outputs = [{ good = 109, amount = 3.0 }]
-
-[[processes]]
-id = 110
-name = "make steam_engine"
-categories = ["energy", "machinery"]
-inputs = [{ good = 200, amount = 40.0 }, { good = 57, amount = 8.0 }]
-outputs = [{ good = 110, amount = 1.0 }]
-
-[[processes]]
-id = 111
-name = "make milled_grain"
-categories = ["food"]
-inputs = [{ good = 200, amount = 3.0 }, { good = 62, amount = 1.0 }]
-outputs = [{ good = 111, amount = 1.5 }]
-
-[[processes]]
-id = 112
-name = "make sulfuric_acid"
-categories = ["chemicals"]
-inputs = [{ good = 200, amount = 6.0 }]
-outputs = [{ good = 112, amount = 1.0 }]
-
-[[processes]]
-id = 113
-name = "make machine_tools"
-categories = ["machinery"]
-inputs = [{ good = 200, amount = 20.0 }, { good = 107, amount = 2.0 }]
-outputs = [{ good = 113, amount = 1.0 }]
-
-[[processes]]
-id = 114
-name = "make improved_cart"
-categories = ["transport"]
-inputs = [{ good = 200, amount = 15.0 }, { good = 18, amount = 4.0 }]
-outputs = [{ good = 114, amount = 1.0 }]
-
-[[processes]]
-id = 115
-name = "make official_records"
-categories = ["bureaucracy"]
-inputs = [{ good = 200, amount = 3.0 }]
-outputs = [{ good = 115, amount = 1.0 }]
-
-[[processes]]
-id = 116
-name = "make military_equipment"
-categories = ["military"]
-inputs = [{ good = 200, amount = 10.0 }, { good = 107, amount = 1.0 }]
-outputs = [{ good = 116, amount = 1.0 }]
-
-[[processes]]
-id = 117
-name = "make written_records"
-categories = ["information"]
-inputs = [{ good = 200, amount = 2.0 }]
-outputs = [{ good = 117, amount = 1.0 }]
-
-[[processes]]
-id = 118
-name = "make basic_remedies"
-categories = ["healthcare"]
-inputs = [{ good = 200, amount = 4.0 }]
-outputs = [{ good = 118, amount = 1.0 }]
-
-[[processes]]
-id = 119
-name = "provide messenger_service"
-categories = ["communications"]
-inputs = [{ good = 200, amount = 1.0 }]
-outputs = [{ good = 119, amount = 1.0 }]
-
-# Expansion processes 120+
-[[processes]]
-id = 120
-name = "make cloth"
-categories = ["textiles"]
-inputs = [{ good = 200, amount = 3.0 }]
-outputs = [{ good = 120, amount = 1.0 }]
-
-[[processes]]
-id = 121
-name = "make simple_clothes"
-categories = ["textiles"]
-inputs = [{ good = 200, amount = 4.0 }, { good = 120, amount = 1.0 }]
-outputs = [{ good = 121, amount = 1.0 }]
-
-[[processes]]
-id = 122
-name = "make fine_clothes"
-categories = ["textiles"]
-inputs = [{ good = 200, amount = 6.0 }, { good = 120, amount = 1.5 }]
-outputs = [{ good = 122, amount = 1.0 }]
-
-[[processes]]
-id = 123
-name = "make machine_spun_yarn"
-categories = ["textiles", "machinery"]
-inputs = [{ good = 200, amount = 2.0 }, { good = 113, amount = 0.1, type = "capital", optional = true }]
-outputs = [{ good = 123, amount = 2.0 }]
-
-[[processes]]
-id = 124
-name = "make furniture"
-categories = ["crafts"]
-inputs = [{ good = 200, amount = 8.0 }, { good = 18, amount = 3.0 }]
-outputs = [{ good = 124, amount = 1.0 }]
-
-[[processes]]
-id = 125
-name = "make cooking_utensils"
-categories = ["crafts"]
-inputs = [{ good = 200, amount = 5.0 }]
-outputs = [{ good = 125, amount = 1.0 }]
-
-[[processes]]
-id = 126
-name = "make metal_cookware"
-categories = ["crafts"]
-inputs = [{ good = 200, amount = 6.0 }, { good = 107, amount = 1.0 }]
-outputs = [{ good = 126, amount = 1.0 }]
-
-[[processes]]
-id = 127
-name = "make simple_appliance"
-categories = ["crafts", "machinery"]
-inputs = [{ good = 200, amount = 12.0 }, { good = 113, amount = 0.2, type = "capital" }]
-outputs = [{ good = 127, amount = 1.0 }]
-
-[[processes]]
-id = 128
-name = "process coal_fuel"
-categories = ["energy", "mining"]
-inputs = [{ good = 200, amount = 3.0 }, { good = 34, amount = 1.0 }]
-outputs = [{ good = 128, amount = 1.0 }]
-
-[[processes]]
-id = 129
-name = "generate electricity"
-categories = ["energy"]
-inputs = [{ good = 200, amount = 4.0 }]
-outputs = [{ good = 129, amount = 5.0 }]
-
-[[processes]]
-id = 130
-name = "make steel"
-categories = ["metallurgy"]
-inputs = [{ good = 200, amount = 10.0 }, { good = 22, amount = 2.0 }]
-outputs = [{ good = 130, amount = 1.0 }]
 
 [[processes]]
 id = 131
@@ -1930,13 +1659,6 @@ name = "mining efficiency process"
 categories = ["mining"]
 inputs = [{ good = 200, amount = 4.0 }]
 outputs = [{ good = 200, amount = 0.1, fixed = true }]
-
-[[processes]]
-id = 215
-name = "make coke_smelting"
-categories = ["metallurgy"]
-inputs = [{ good = 200, amount = 6.0 }]
-outputs = [{ good = 10004, amount = 1.0 }]
 
 [[processes]]
 id = 216
@@ -2175,13 +1897,6 @@ name = "better roads process"
 categories = ["transport"]
 inputs = [{ good = 200, amount = 4.0 }]
 outputs = [{ good = 200, amount = 0.1, fixed = true }]
-
-[[processes]]
-id = 250
-name = "make canal_transport"
-categories = ["transport"]
-inputs = [{ good = 200, amount = 6.0 }]
-outputs = [{ good = 10018, amount = 1.0 }]
 
 [[processes]]
 id = 251
@@ -2488,3 +2203,10 @@ inputs = [
 outputs = [
     { good = 200, amount = 1.0 },
 ]
+
+[[processes]]
+id = 215
+name = "coke smelting process"
+categories = ["metallurgy"]
+inputs = [{ good = 200, amount = 5.0 }]
+outputs = [{ good = 10004, amount = 1.0 }]

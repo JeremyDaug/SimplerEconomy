@@ -114,7 +114,7 @@ description = "Foundational hand crafts: simple farming, pick-and-shovel mining,
 start = true
 categories = ["agriculture", "mining", "metallurgy", "energy", "food"]
 goods = [100, 101, 102, 103, 104]
-processes = [100, 101, 102, 103, 104, 200]
+processes = [293, 294, 295, 296, 297, 200]
 
 # --- Primary ---
 [[techs]]
@@ -330,14 +330,14 @@ processes = [124, 125]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 124 }]
-amount = 0.5
+amount = 1.0
 tier = 2
 scalar = "household"
 
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 125 }]
-amount = 0.5
+amount = 1.0
 tier = 2
 scalar = "household"
 [[techs]]
@@ -370,8 +370,8 @@ processes = [127]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 127 }]
-amount = 0.3
-tier = 3
+amount = 1.0
+tier = 2
 scalar = "household"
 [[techs]]
 id = 30
@@ -459,7 +459,7 @@ processes = [134]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 134, type = "consume" }]
-amount = 0.4
+amount = 1.0
 tier = 1
 scalar = "household"
 [[techs]]
@@ -477,9 +477,9 @@ processes = [135]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 135, type = "consume" }]
-amount = 0.2
+amount = 1.0
 tier = 2
-scalar = "person"
+scalar = "household"
 [[techs]]
 id = 38
 name = "printing"
@@ -494,7 +494,7 @@ processes = [136]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 136 }]
-amount = 0.3
+amount = 1.0
 tier = 2
 scalar = "household"
 [[techs]]
@@ -512,8 +512,8 @@ processes = [137]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 137, type = "use" }]
-amount = 0.2
-tier = 3
+amount = 1.0
+tier = 2
 scalar = "household"
 [[techs]]
 id = 40
@@ -576,7 +576,7 @@ processes = [143]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 143, type = "use" }]
-amount = 0.5
+amount = 1.0
 tier = 2
 scalar = "household"
 [[techs]]
@@ -1066,7 +1066,6 @@ description = "Water routes for bulk goods."
 categories = ["transport"]
 cost = 1100
 parents = [18]
-goods = [10018]
 processes = [250]
 [[techs]]
 id = 200
@@ -1300,8 +1299,8 @@ processes = [273]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 119, type = "use" }]
-amount = 0.2
-tier = 3
+amount = 1.0
+tier = 2
 scalar = "household"
 [[techs]]
 id = 126
@@ -1316,8 +1315,8 @@ processes = [274]
 [[techs.desire_changes]]
 change = "add_desire"
 goods = [{ good = 120, type = "use" }]
-amount = 0.3
-tier = 3
+amount = 1.0
+tier = 2
 scalar = "household"
 [[techs]]
 id = 127
