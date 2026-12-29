@@ -675,7 +675,7 @@ pub fn spawn_actor_ui(commands: &mut Commands) {
                 position_type: PositionType::Absolute,
                 left: px(0),
                 right: px(crate::FAVORITES_WIDTH),
-                top: px(52),
+                top: px(crate::framing::CONTENT_TOP),
                 bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::axes(px(16), px(8)),
@@ -1057,11 +1057,11 @@ pub fn refresh_actor_summary(
         // Fixed slot above the flier (below if it would leave the field), so a
         // label keeps its place relative to its actor instead of jumping.
         let mut y = p.y - gap - h;
-        if y < 104.0 {
+        if y < crate::framing::CONTENT_TOP + 52.0 {
             y = p.y + gap;
         }
         let x = (p.x - w / 2.0).clamp(4.0, (right_limit - w).max(4.0));
-        let off = p.x < -40.0 || p.x > view_w + 40.0 || y + h > view_h - crate::frame::BOTTOM_BAR_HEIGHT || y < 56.0;
+        let off = p.x < -40.0 || p.x > view_w + 40.0 || y + h > view_h - crate::frame::BOTTOM_BAR_HEIGHT || y < crate::framing::CONTENT_TOP + 4.0;
         node.left = px(x);
         node.top = px(y);
         let want = if off { Visibility::Hidden } else { Visibility::Inherited };

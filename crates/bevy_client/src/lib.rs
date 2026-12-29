@@ -233,6 +233,8 @@ pub enum UiAction {
     SelectTech(usize),
     /// Reset pan and zoom on the Tech Tree screen.
     TechResetView,
+    /// Zoom the Tech Tree in (true) or out (false).
+    TechZoom(bool),
     /// Show or hide a Tech Tree industry category by index.
     TechCategoryToggle(usize),
     /// Move a Tech Tree industry category left (-1) or right (+1).
@@ -387,6 +389,8 @@ pub fn build_app() -> App {
     .add_observer(on_popup_button)
     .add_observer(on_extra_ui_button)
     .add_observer(on_foreign_button)
+    .add_observer(tech_tree::on_zoom_button)
+    .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
     .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
@@ -413,6 +417,9 @@ pub fn build_app() -> App {
         ),
     )
     .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange).chain())
+    .add_systems(Update, foreign_exchange::foreign_tooltip)
+    .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
+    .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
     app
 }
@@ -570,21 +577,32 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "?", UiAction::ToggleHelp, true, 40.0);
         });
 
-    // Playing: breadcrumb bar under the top bar.
+    // Playing: dedicated navigation bar directly beneath the top bar.
+    // Every in-game screen and side panel starts below it.
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
             CrumbBar,
-            GlobalZIndex(25),
+            Visibility::Hidden,
+            GlobalZIndex(45),
             Node {
                 position_type: PositionType::Absolute,
-                left: px(12),
-                top: px(62),
+                left: px(0),
+                right: px(0),
+                top: px(framing::TOP_BAR_HEIGHT),
+                height: px(framing::NAV_BAR_HEIGHT),
+                min_height: px(framing::NAV_BAR_HEIGHT),
+                max_height: px(framing::NAV_BAR_HEIGHT),
+                flex_wrap: FlexWrap::NoWrap,
+                overflow: Overflow::clip(),
                 align_items: AlignItems::Center,
                 column_gap: px(6),
-                padding: UiRect::all(px(4)),
+                padding: UiRect::horizontal(px(12)),
+                border: UiRect::bottom(px(2)),
                 ..default()
             },
+            BackgroundColor(hex(CREAM)),
+            BorderColor::all(hex(INK)),
         ))
         .with_children(|p| {
             spawn_button(p, "Region Hex", UiAction::CrumbHex, true, 120.0);
@@ -606,7 +624,7 @@ fn setup_ui(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: px(12),
-                top: px(112),
+                top: px(framing::CONTENT_TOP + 10.0),
                 bottom: px(58),
                 width: px(380),
                 overflow: Overflow::scroll_y(),
@@ -629,7 +647,7 @@ fn setup_ui(mut commands: Commands) {
             ModeRoot(AppMode::Playing),
             LensOnly,
             GlobalZIndex(20),
-            Node { position_type: PositionType::Absolute, right: px(16), top: px(62), column_gap: px(6), ..default() },
+            Node { position_type: PositionType::Absolute, right: px(FAVORITES_WIDTH + 16.0), top: px(framing::CONTENT_TOP + 8.0), column_gap: px(6), ..default() },
         ))
         .with_children(|p| {
             spawn_button(p, "Goods", UiAction::LensGoods(false), true, 84.0);
@@ -795,7 +813,7 @@ fn setup_ui(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 right: px(12),
-                top: px(60),
+                top: px(framing::CONTENT_TOP + 8.0),
                 width: px(560),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -865,7 +883,7 @@ fn setup_ui(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             right: px(0),
-            top: px(104),
+            top: px(framing::CONTENT_TOP),
             bottom: px(48),
             width: px(FAVORITES_WIDTH),
             flex_direction: FlexDirection::Column,
@@ -956,7 +974,9 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Double right-click a ticker pill", "Hide that good"),
     ("Double left-click a good (ticker, favorites, or flock)", "Open Expanded Good Details"),
     ("Right-drag or middle-drag", "Pan the Market Lens"),
-    ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
+    ("Scroll wheel", "Zoom the Market Lens or Tech Tree; scroll favorites or the hidden list"),
+    ("Drag / Shift+wheel in Tech Tree", "Pan the Tech Tree; Shift+wheel and Alt+wheel scroll vertically and sideways"),
+    ("Tech Tree - / +", "Zoom the Tech Tree out or in; Reset View returns to 100%"),
 ];
 
 
@@ -1092,6 +1112,7 @@ fn on_button(
         | UiAction::CloseTechTree
         | UiAction::SelectTech(_)
         | UiAction::TechResetView
+        | UiAction::TechZoom(_)
         | UiAction::TechCategoryToggle(_)
         | UiAction::TechCategoryMove(_, _)
         | UiAction::TechCategoriesShowAll => {}
@@ -1130,6 +1151,10 @@ fn handle_keys(
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
+    // View shortcuts apply only while a game is running.
+    if !playing {
+        return;
+    }
     if playing && keys.just_pressed(KeyCode::Slash) {
         help.toggle();
     }
@@ -2036,8 +2061,11 @@ fn update_visibility(
     mut hovered_good: ResMut<lens::HoveredGood>,
     tech_tree: Res<tech_tree::TechTreeState>,
     actors_screen: Res<actor_summary::ActorSummaryState>,
+    expanded: Option<Res<good_details::ExpandedDetails>>,
+    foreign: Option<Res<foreign_exchange::ForeignExchangeState>>,
 ) {
-    // The Tech Tree covers the screen, so the lens controls hide under it.
+    // Full-screen views cover the lens, so its controls hide under them.
+    let lens_covered = expanded.as_deref().is_some_and(|e| e.is_open()) || foreign.as_deref().is_some_and(|f| f.open);
     let lens_on = blend.0 > 0.5 && !tech_tree.open && !actors_screen.open;
     if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;
@@ -2047,7 +2075,7 @@ fn update_visibility(
         // hover tooltip (GoodTooltip) and the anchor marker (AnchorMarker) are
         // owned solely by refresh_lens_ui / update_anchor_marker.
         if root.is_some() {
-            let want = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+            let want = if lens_on && !lens_covered && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
             set_vis(&mut v, want);
         }
     }

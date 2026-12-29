@@ -50,20 +50,23 @@ pub enum ForeignSortCol {
     Gap,
     Imports,
     Exports,
+    /// Imports plus exports across the border.
+    Volume,
     ImportCost,
     ExportReturn,
 }
 
 /// Column titles, sort keys, widths, and alignment.
-const COLUMNS: [(&str, ForeignSortCol, f32, bool); 8] = [
-    ("Good", ForeignSortCol::Name, 150.0, false),
-    ("Global", ForeignSortCol::Global, 76.0, true),
-    ("Local", ForeignSortCol::Local, 76.0, true),
-    ("Gap", ForeignSortCol::Gap, 76.0, true),
+const COLUMNS: [(&str, ForeignSortCol, f32, bool); 9] = [
+    ("Good", ForeignSortCol::Name, 132.0, false),
+    ("Global", ForeignSortCol::Global, 70.0, true),
+    ("Local", ForeignSortCol::Local, 68.0, true),
+    ("Gap", ForeignSortCol::Gap, 66.0, true),
     ("Imports", ForeignSortCol::Imports, 76.0, true),
     ("Exports", ForeignSortCol::Exports, 76.0, true),
-    ("Import cost", ForeignSortCol::ImportCost, 92.0, true),
-    ("Export return", ForeignSortCol::ExportReturn, 100.0, true),
+    ("Volume", ForeignSortCol::Volume, 74.0, true),
+    ("Import cost", ForeignSortCol::ImportCost, 88.0, true),
+    ("Export return", ForeignSortCol::ExportReturn, 92.0, true),
 ];
 
 /// # Foreign Exchange State
@@ -152,6 +155,7 @@ pub fn sorted_rows<'a>(rows: &'a [ForeignGoodRow], state: &ForeignExchangeState)
             ForeignSortCol::Gap => s.gap(),
             ForeignSortCol::Imports => s.import_units,
             ForeignSortCol::Exports => s.export_units,
+            ForeignSortCol::Volume => s.import_units + s.export_units,
             ForeignSortCol::ImportCost => s.import_cost,
             ForeignSortCol::ExportReturn => s.export_net,
         }
@@ -354,7 +358,7 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
                 position_type: PositionType::Absolute,
                 left: px(0),
                 right: px(crate::FAVORITES_WIDTH),
-                top: px(52),
+                top: px(crate::framing::CONTENT_TOP),
                 bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
@@ -397,7 +401,7 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
                         left.spawn(label("Click a row to select a good; double-click opens its Expanded Good Details. Gap is local less global. Import cost and export return include transport, tariffs, subsidies, and port handling.", 12.0, MUTED));
                         // Header row.
                         left.spawn((
-                            Node { align_items: AlignItems::Center, padding: UiRect::vertical(px(2)), border: UiRect::bottom(px(1)), flex_shrink: 0.0, ..default() },
+                            Node { align_items: AlignItems::FlexEnd, padding: UiRect::vertical(px(2)), border: UiRect::bottom(px(1)), flex_shrink: 0.0, ..default() },
                             BorderColor::all(hex(INK)),
                         ))
                         .with_children(|hdr| {
@@ -405,9 +409,10 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
                                 hdr.spawn((
                                     Button,
                                     UiAction::ForeignSort(*col),
+                                    ForeignTip::Column(i),
                                     Node {
                                         width: px(*w),
-                                        height: px(24),
+                                        height: px(36),
                                         flex_shrink: 0.0,
                                         justify_content: if *numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
                                         align_items: AlignItems::Center,
@@ -416,7 +421,7 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
                                     },
                                     BackgroundColor(hex(CREAM)),
                                 ))
-                                .with_child((label(*title, 12.0, INK), ForeignText::Header(i), TextLayout::new(Justify::Left, LineBreak::NoWrap)));
+                                .with_child((label(title.replace(' ', "\n"), 12.0, INK), ForeignText::Header(i), TextLayout::new(if *numeric { Justify::Right } else { Justify::Left }, LineBreak::NoWrap)));
                             }
                         });
                         left.spawn((label("", 13.0, MUTED), ForeignText::Empty, Node { margin: UiRect::top(px(6)), ..default() }));
@@ -472,9 +477,10 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
                     ScrollPosition::default(),
                 ))
                 .with_children(|side| {
-                    side.spawn((label("Border totals", 16.0, INK), ForeignText::SideTitle));
+                    side.spawn((label("Border totals", 16.0, INK), ForeignText::SideTitle, ForeignTip::Period));
                     for (i, name) in SIDE_LINES.iter().enumerate() {
                         side.spawn((
+                            ForeignTip::Side(i),
                             Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, padding: UiRect::axes(px(4), px(1)), flex_shrink: 0.0, ..default() },
                             BackgroundColor(hex(if i % 2 == 0 { CREAM } else { ROW_ALT })),
                         ))
@@ -643,9 +649,9 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
         ui.state.close();
     }
     let open = ui.state.open && playing;
-    // The navigation row sits above this screen, so hide it while the screen is open.
+    // The dedicated navigation bar is shown in every screen of a running game.
     for mut vis in ui.crumbs.iter_mut() {
-        let want = if open { Visibility::Hidden } else { Visibility::Inherited };
+        let want = if playing { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
@@ -731,6 +737,8 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
             ForeignText::Mode => if daily { "Mode: Daily".into() } else { "Mode: Avg (10d)".into() },
             ForeignText::Header(i) => {
                 let (title, col, _, _) = COLUMNS[i];
+                // The two long price titles take two lines to leave room between columns.
+                let title = title.replace(' ', "\n");
                 format!("{title}{}", sort_indicator(ui.state.sort_col == col, ui.state.sort_asc))
             }
             ForeignText::Cell(i, c) => match rows.get(i) {
@@ -743,7 +751,8 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
                         3 => fmt_price(s.gap()),
                         4 => fmt_units(s.import_units),
                         5 => fmt_units(s.export_units),
-                        6 => fmt_price(s.import_cost),
+                        6 => fmt_units(s.import_units + s.export_units),
+                        7 => fmt_price(s.import_cost),
                         _ => fmt_price(s.export_net),
                     }
                 }
@@ -844,6 +853,163 @@ pub fn scroll_foreign_exchange(
             break;
         }
     }
+}
+
+/// Descriptions of the table columns, in [COLUMNS] order.
+const COLUMN_TIPS: [&str; 9] = [
+    "The good listed on the external market.",
+    "Global price: the price of one unit on the external market.",
+    "Local price: the price of one unit on the home market.",
+    "Gap: local price minus global price. Positive means the good is pricier at home; negative means it is cheaper at home.",
+    "Imports: units of this good brought into the country across the border.",
+    "Exports: units of this good sent out of the country across the border.",
+    "Volume: total units of this good traded across the border, imports plus exports.",
+    "Import cost: what it costs to bring one unit in. It is the global price plus transport, plus the import tariff, minus any import subsidy, plus port handling. Importing can pay when the local price is above this cost.",
+    "Export return: what an exporter receives for one unit. It is the global price minus transport and the export tariff, plus any export subsidy, minus port handling. Exporting can pay when the local price is below this return.",
+];
+
+/// Descriptions of the side panel totals, in [SIDE_LINES] order.
+const SIDE_TIPS: [&str; 15] = [
+    "Import value: all imported units valued at their global prices, before transport and tariffs.",
+    "Export value: all exported units valued at their global prices, before transport and tariffs.",
+    "Net trade balance: export value minus import value. Positive means exports were worth more than imports.",
+    "Import tariffs: coin the nation collected as tariffs on imported goods.",
+    "Export tariffs: coin the nation collected as tariffs on exported goods.",
+    "Import subsidies: coin the nation paid to traders to subsidize imports.",
+    "Export subsidies: coin the nation paid to traders to subsidize exports.",
+    "Coin in over the border: all coin that entered the country across the border, over every currency.",
+    "Coin out over the border: all coin that left the country across the border, over every currency.",
+    "Local merchant units: units imported or exported by local merchants.",
+    "Foreign trader units: units imported or exported by foreign traders.",
+    "Foreign share: foreign trader units as a percentage of all units traded by local merchants and foreign traders.",
+    "Port handling units: units of port handling bought for cross-border trade.",
+    "Port handling paid: coin paid to docks for port handling.",
+    "Crew wages: coin that local merchants paid to local crews.",
+];
+
+/// An element of the Foreign Exchange screen with a hover explanation.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignTip {
+    Column(usize),
+    Side(usize),
+    Period,
+}
+
+/// Marks the Foreign Exchange hover tooltip.
+#[derive(Component)]
+pub struct ForeignTooltip;
+
+/// Marks the text inside [ForeignTooltip].
+#[derive(Component)]
+pub struct ForeignTooltipText;
+
+impl ForeignTip {
+    /// # Text
+    ///
+    /// The explanation shown for this element. [daily] tells whether the
+    /// screen shows today or the rolling average.
+    pub fn text(&self, daily: bool) -> String {
+        let period = if daily {
+            "Daily shows today's values.".to_string()
+        } else {
+            format!("Avg shows the average per day over the last {} recorded days.", crate::sim_bridge::ROLLING_WINDOW_DAYS)
+        };
+        match *self {
+            ForeignTip::Column(0) => format!("{} Click a column header to sort; click again to reverse the order.", COLUMN_TIPS[0]),
+            ForeignTip::Column(i) => format!("{} {} Click to sort; click again to reverse the order.", COLUMN_TIPS[i], period),
+            ForeignTip::Side(i) => format!("{} {}", SIDE_TIPS[i], period),
+            ForeignTip::Period => format!("Totals across every externally traded good. {}", period),
+        }
+    }
+}
+
+/// # Foreign Tooltip
+///
+/// Shows an explanation near the pointer while it rests over a Foreign
+/// Exchange column header or side panel total. The tooltip is removed
+/// when the screen closes.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn foreign_tooltip(
+    mut commands: Commands,
+    state: Res<ForeignExchangeState>,
+    mode: Res<State<crate::AppMode>>,
+    expanded: Res<crate::good_details::ExpandedDetails>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    targets: Query<(&ForeignTip, &ComputedNode, &bevy::ui::UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>,
+    roots: Query<(), With<ForeignRoot>>,
+    mut tips: Query<(Entity, &mut Node, &ComputedNode, &Children), (With<ForeignTooltip>, Without<ForeignTip>)>,
+    mut texts: Query<&mut Text, With<ForeignTooltipText>>,
+) {
+    let active = state.open && *mode.get() == crate::AppMode::Playing && !roots.is_empty();
+    if !active {
+        for (e, _, _, _) in tips.iter() {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+    let window = windows.single().ok();
+    let cursor = window.and_then(|w| w.cursor_position());
+    let mut found = None;
+    if !expanded.is_open() {
+        if let (Some(w), Some(c)) = (window, cursor) {
+            for (tip, node, tf, clip) in targets.iter() {
+                // UI geometry is physical; convert the cursor with the node's scale.
+                let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { w.scale_factor() };
+                let point = c * scale;
+                if node.size.x > 0.0 && node.contains_point(*tf, point) && clip.is_none_or(|cl| cl.contains_point(point)) {
+                    found = Some(*tip);
+                    break;
+                }
+            }
+        }
+    }
+    let Ok((_, mut node, computed, children)) = tips.single_mut() else {
+        commands
+            .spawn((
+                ForeignTooltip,
+                crate::ModeRoot(crate::AppMode::Playing),
+                GlobalZIndex(70),
+                bevy::picking::Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(320),
+                    padding: UiRect::all(px(8)),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(hex(CREAM)),
+                BorderColor::all(hex(INK)),
+            ))
+            .with_child((label("", 13.0, INK), ForeignTooltipText));
+        return;
+    };
+    let (Some(tip), Some(c), Some(w)) = (found, cursor, window) else {
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        return;
+    };
+    let text = tip.text(state.use_daily);
+    for child in children.iter() {
+        if let Ok(mut t) = texts.get_mut(child) {
+            set_text(&mut t, &text);
+        }
+    }
+    let size = computed.size * computed.inverse_scale_factor;
+    let width = if size.x > 0.0 { size.x } else { 320.0 };
+    let height = if size.y > 0.0 { size.y } else { 120.0 };
+    let mut x = c.x + 14.0;
+    let mut y = c.y + 18.0;
+    if x + width > w.width() - 8.0 {
+        x = c.x - width - 14.0;
+    }
+    if y + height > w.height() - 8.0 {
+        y = c.y - height - 14.0;
+    }
+    node.left = px(x.max(8.0));
+    node.top = px(y.max(8.0));
+    node.display = Display::Flex;
 }
 
 #[cfg(test)]

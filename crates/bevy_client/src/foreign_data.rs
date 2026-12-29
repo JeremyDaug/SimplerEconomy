@@ -445,4 +445,30 @@ mod tests {
         // Averages swap the import and export units of these rows.
         assert_eq!(names(&state), vec!["Bread", "cotton", "wood"]);
     }
+
+    #[test]
+    fn volume_sorting_uses_imports_plus_exports_in_each_mode() {
+        let mut rows = vec![
+            row(1, "wood", 1.0, 1.0, 5.0, 1.0),
+            row(2, "Bread", 1.0, 1.0, 0.0, 8.0),
+            row(3, "cotton", 1.0, 1.0, 2.0, 2.0),
+        ];
+        rows[0].avg.import_units = 20.0;
+        rows[0].avg.export_units = 3.0;
+        rows[1].avg.import_units = 1.0;
+        rows[1].avg.export_units = 1.0;
+        rows[2].avg.import_units = 4.0;
+        rows[2].avg.export_units = 4.0;
+        let mut state = crate::foreign_exchange::ForeignExchangeState::default();
+        state.toggle_sort(crate::foreign_exchange::ForeignSortCol::Volume);
+        let names = |s: &crate::foreign_exchange::ForeignExchangeState| {
+            crate::foreign_exchange::sorted_rows(&rows, s).iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&state), vec!["wood", "cotton", "Bread"]);
+        state.use_daily = true;
+        assert_eq!(names(&state), vec!["Bread", "wood", "cotton"]);
+        state.toggle_sort(crate::foreign_exchange::ForeignSortCol::Volume);
+        assert_eq!(names(&state), vec!["cotton", "wood", "Bread"]);
+    }
+
 }

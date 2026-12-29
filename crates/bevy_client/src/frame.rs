@@ -734,7 +734,7 @@ pub fn refresh_frame(
             });
         }
     }
-    let want_top = px(if actors.screen.open { 148 } else { 112 });
+    let want_top = px(crate::framing::CONTENT_TOP + if actors.screen.open { 96.0 } else { 10.0 });
     for mut node in bars.iter_mut() {
         let want = if key == DetailKey::None || actors.expanded.is_open() { Display::None } else { Display::Flex };
         if node.display != want {
