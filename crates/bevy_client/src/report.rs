@@ -358,7 +358,7 @@ fn email_url(state: &ReportState, address: &str) -> Option<String> {
 ///
 /// Reads the version recorded in the root package manifest at compile time
 /// and returns the game and Bevy client versions.
-fn game_version() -> &'static str {
+pub(crate) fn game_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
         let manifest = include_str!("../../../Cargo.toml");
@@ -385,8 +385,8 @@ fn game_version() -> &'static str {
 /// Takes a prepared HTTP or mailto URL and asks the operating system's
 /// default handler to open it, without using a shell. Returns an error
 /// message if the URL is unsupported or cannot be opened.
-fn open_link(url: &str) -> Result<(), String> {
-    if !url.starts_with(GITHUB_NEW_ISSUE) && !url.starts_with("mailto:") {
+pub(crate) fn open_link(url: &str) -> Result<(), String> {
+    if !url.starts_with(GITHUB_NEW_ISSUE) && !url.starts_with("mailto:") && !crate::update_check::is_repository_url(url) {
         return Err("Unsupported report link.".into());
     }
     #[cfg(target_os = "windows")]
@@ -529,7 +529,7 @@ impl Plugin for ReportPlugin {
 ///
 /// Takes text, font size, and a color and returns a non-picking, wrapping
 /// text bundle.
-fn label(value: impl Into<String>, size: f32, color: u32) -> impl Bundle {
+pub(crate) fn label(value: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     (
         Text::new(value),
         TextFont { font_size: FontSize::Px(size), ..default() },

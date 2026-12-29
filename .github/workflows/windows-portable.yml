@@ -18,21 +18,24 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: visualizer
+          shared-key: bevy-client
 
-      - name: Build visualizer
-        run: cargo build --release --example visualizer
+      - name: Build Bevy client
+        run: cargo build --release -p bevy_client --bin bevy_client
 
       - name: Package portable
+        shell: pwsh
         run: |
-          mkdir dist
-          copy target\release\examples\visualizer.exe dist\
-          xcopy /E /I /Y data dist\data
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/bevy_client.exe dist/
+          Copy-Item -Recurse data dist/data
+          Copy-Item -Recurse crates/bevy_client/assets dist/assets
+          Copy-Item LICENSE dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v5
         with:
-          name: visualizer-windows
+          name: simplereconomy-windows
           path: dist
           retention-days: 30
 
@@ -45,25 +48,32 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          pkg-config libudev-dev libasound2-dev
+          libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+          libgl1-mesa-dev libvulkan1 mesa-vulkan-drivers xdg-utils
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: visualizer
+          shared-key: bevy-client
 
-      - name: Build visualizer
-        run: cargo build --release --example visualizer
+      - name: Build Bevy client
+        run: cargo build --release -p bevy_client --bin bevy_client
 
       - name: Package portable
         run: |
-          mkdir dist
-          cp target/release/examples/visualizer dist/
-          cp -r data dist/
+          mkdir -p dist
+          cp target/release/bevy_client dist/
+          cp -r data dist/data
+          cp -r crates/bevy_client/assets dist/assets
+          cp LICENSE dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v5
         with:
-          name: visualizer-linux
+          name: simplereconomy-linux
           path: dist
           retention-days: 30
