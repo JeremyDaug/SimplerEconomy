@@ -2939,7 +2939,7 @@ mod religion_should {
             sinks += flows.sinks();
         }
         let end: f64 = state.coin_holdings().values().sum();
-        let expected = start + 20.0 + minted - sinks; // +20 for player seeding
+        let expected = start + minted - sinks; // player seed is booked in minted
         assert!((end - expected).abs() <= 1e-9 * start.max(end), "{end} != {expected}");
     }
 
@@ -4536,7 +4536,7 @@ mod econ_module_should {
         state.actors.firms.get_mut(&id).expect("firm").starting_capital = Some(0.0);
         let start = state.coin_holdings()[&DUCKATS];
         state.advance_turn();
-        let start = start + 20.0; // player seeding
+        let start = start; // player seed is booked in the day
         let firm = &state.actors.firms[&id];
         assert!(!firm.is_dead(), "no line is not starving while a module is active");
         assert!(
@@ -4553,7 +4553,7 @@ mod econ_module_should {
     fn wind_down_an_idle_domestic_merchant_and_pay_its_cash_to_its_owners() {
         let mut state = dip_market(1.0);
         let id = state.open_domestic_merchant(2, 2, 500.0, false);
-        let start = state.coin_holdings()[&DUCKATS] + 20.0; // player seeding
+        let start = state.coin_holdings()[&DUCKATS]; // player seed is booked in the day
         let mut gone = false;
         for _ in 0..400 {
             state.advance_turn();
