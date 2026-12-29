@@ -3598,7 +3598,9 @@ fn settle_synthesized_labor(result: &mut ProcessResult, synth: &[(usize, f64, f6
     }
 }
 
-pub(crate) use plan::{optional_gain, optional_keeps_value, optional_keeps_value_by};
+#[cfg(test)]
+pub(crate) use plan::optional_keeps_value;
+pub(crate) use plan::{optional_gain, optional_keeps_value_by};
 pub(crate) use shop::{
     OfferIndex,
     ShopBook,

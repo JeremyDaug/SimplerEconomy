@@ -1,7 +1,6 @@
 //! Research window: tech tree and tech details.
 
 use super::*;
-use std::collections::BTreeMap;
 
 impl Visualizer {
     pub(super) fn show_research_window(&mut self, ctx: &egui::Context) {

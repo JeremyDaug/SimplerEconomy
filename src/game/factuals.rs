@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::game::{
     config::{ConfigLoadError, GameConfig},
@@ -153,6 +154,10 @@ pub struct Factuals {
     /// scenario's own file, see [`Self::merge_external_market`]. `None` means
     /// no file was loaded, so the game does not trade across the border.
     pub external_market: Option<crate::game::trade::ExternalMarketData>,
+    /// Cached `good -> time per unit` for base labor processes, keyed by
+    /// `processes.len()` so unit tests that insert processes after a query
+    /// still see up-to-date results.
+    labor_time_cache: OnceLock<(usize, HashMap<usize, f64>)>,
 }
 
 
@@ -184,6 +189,7 @@ impl Factuals {
             auction_uses: HashMap::new(),
             bucket_salt: 0,
             external_market: None,
+            labor_time_cache: OnceLock::new(),
         }
     }
 
@@ -844,14 +850,26 @@ impl Factuals {
     ///
     /// Time required to produce one unit of labor good `good`.
     ///
-    /// Looks for a [`Process::is_labor`] process whose only required input is
-    /// [`TIME`] and whose non-fixed output includes `good`. When several exist,
-    /// the lowest process id wins. Returns `None` when `good` is not such a
-    /// labor good.
+    /// Looks for a start-unlocked (`tech_source == 0` or a `start` tech) [`Process::is_labor`]
+    /// process whose only required input is [`TIME`] and whose non-fixed
+    /// output includes `good`. When several exist, the lowest process id wins.
+    /// Returns `None` when `good` is not such a labor good.
     pub fn labor_time_per_unit(&self, good: usize) -> Option<f64> {
-        let mut best: Option<(usize, f64)> = None;
+        let (cached_len, table) = self
+            .labor_time_cache
+            .get_or_init(|| (self.processes.len(), self.build_labor_time_table()));
+        if *cached_len == self.processes.len() {
+            return table.get(&good).copied();
+        }
+        self.build_labor_time_table().get(&good).copied()
+    }
+
+    fn build_labor_time_table(&self) -> HashMap<usize, f64> {
+        let mut best: HashMap<usize, (usize, f64)> = HashMap::new();
         for (&id, process) in &self.processes {
-            if !process.is_labor() {
+            let open_at_start = process.tech_source == 0
+                || self.tech_tree.techs.get(&process.tech_source).is_some_and(|t| t.start);
+            if !process.is_labor() || !open_at_start {
                 continue;
             }
             let time = process.required_time();
@@ -865,21 +883,22 @@ impl Factuals {
             if !only_time {
                 continue;
             }
-            let made: f64 = process
-                .outputs
-                .iter()
-                .filter(|row| !row.fixed && row.good == good)
-                .map(|row| row.amount)
-                .sum();
-            if made > 0.0 {
+            let mut made_by_good: HashMap<usize, f64> = HashMap::new();
+            for row in &process.outputs {
+                if !row.fixed && row.amount > 0.0 {
+                    *made_by_good.entry(row.good).or_insert(0.0) += row.amount;
+                }
+            }
+            for (good, made) in made_by_good {
                 let per_unit = time / made;
                 debug_assert!(per_unit.is_finite() && per_unit > 0.0);
-                if best.is_none_or(|(best_id, _)| id < best_id) {
-                    best = Some((id, per_unit));
+                let replace = best.get(&good).is_none_or(|&(best_id, _)| id < best_id);
+                if replace {
+                    best.insert(good, (id, per_unit));
                 }
             }
         }
-        best.map(|(_, per_unit)| per_unit)
+        best.into_iter().map(|(g, (_, per))| (g, per)).collect()
     }
 
     /// # Land Use
@@ -954,6 +973,7 @@ impl Factuals {
     pub fn rebuild_auction_uses(&mut self) {
         use crate::game::process::InputType;
         use crate::game::good::TIME;
+        self.labor_time_cache = OnceLock::new();
         self.auction_uses.clear();
         for process in self.processes.values() {
             let capitals: Vec<usize> = process
@@ -1567,4 +1587,32 @@ categories = ["metal"]
         let _unreachable = factuals.unreachable_goods();
     }
 
+
+    #[test]
+    fn labor_time_per_unit_caches_and_ignores_tech_locked_labor() {
+        use crate::game::process::{InputType, ProcessInput, ProcessOutput, ProcessTag};
+        let mut factuals = Factuals::new();
+        let mut base = Process::new(10, "base_labor", 0)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 0.8, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(200, 1.0, false));
+        base.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(10, base);
+
+        let mut locked = Process::new(11, "locked_labor", 99)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 0.8, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(201, 1.0, false));
+        locked.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(11, locked);
+
+        assert!((factuals.labor_time_per_unit(200).unwrap() - 0.8).abs() < 1e-12);
+        assert!(factuals.labor_time_per_unit(201).is_none());
+
+        // Mutating processes after the first query still sees new labor processes.
+        let mut late = Process::new(12, "late_labor", 0)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 1.6, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(202, 2.0, false));
+        late.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(12, late);
+        assert!((factuals.labor_time_per_unit(202).unwrap() - 0.8).abs() < 1e-12);
+    }
 }

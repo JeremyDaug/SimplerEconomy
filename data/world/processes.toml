@@ -808,7 +808,6 @@ inputs = [
     { good = 57, amount = 2.0 },
     { good = 58, amount = 1.0, type = "capital" },
     { good = 46, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 1.1 } }, { output = 0.5 }] },
-    { good = 59, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 ]
 outputs = [
     { good = 59, amount = 1.0 },
