@@ -7,6 +7,8 @@
 pub mod actor_summary;
 pub mod boid_instances;
 pub mod boids;
+pub mod foreign_data;
+pub mod foreign_exchange;
 pub mod frame;
 pub mod framing;
 pub mod good_details;
@@ -169,6 +171,10 @@ pub struct TickerTrack;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct ModeRoot(pub AppMode);
 
+/// Marks the breadcrumb and screen-navigation row under the top bar.
+#[derive(Component)]
+pub struct CrumbBar;
+
 /// A menu or HUD button and what it does.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
@@ -267,6 +273,18 @@ pub enum UiAction {
     ToggleActorLegend,
     /// Show or hide all Market Lens good labels (selected good is always shown).
     ToggleLensLabels,
+    /// Open or close the Foreign Exchange screen.
+    ToggleForeign,
+    /// Leave the Foreign Exchange screen.
+    CloseForeign,
+    /// Sort the Foreign Exchange table by column.
+    ForeignSort(foreign_exchange::ForeignSortCol),
+    /// Toggle the Foreign Exchange screen between 10-day averages and daily values.
+    ForeignToggleMode,
+    /// A pooled Foreign Exchange row before it is bound to a good.
+    ForeignRow(usize),
+    /// Select the good of a Foreign Exchange row; a double-click opens its details.
+    ForeignGood(usize),
 }
 
 /// Text fields the UI refreshes.
@@ -362,14 +380,15 @@ pub fn build_app() -> App {
     .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, spawn_initial_lens).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_observer(on_extra_ui_button)
+    .add_observer(on_foreign_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -393,7 +412,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange).chain())
     .add_systems(Update, update_fps);
     app
 }
@@ -555,6 +574,8 @@ fn setup_ui(mut commands: Commands) {
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
+            CrumbBar,
+            GlobalZIndex(25),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(12),
@@ -572,6 +593,7 @@ fn setup_ui(mut commands: Commands) {
             p.spawn(Node { width: px(10), ..default() });
             spawn_button(p, "Tech Tree", UiAction::ToggleTechTree, true, 110.0);
             spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
+            spawn_button(p, "Foreign Exchange", UiAction::ToggleForeign, true, 180.0);
         });
 
     // Playing: shared left detail bar, hidden while nothing is selected.
@@ -1057,6 +1079,12 @@ fn on_button(
         UiAction::ToggleHidden(good) => hidden.toggle(good),
         UiAction::ShowGood(good) => hidden.show(good),
         UiAction::ShowAllGoods => hidden.show_all(),
+        UiAction::ToggleForeign
+        | UiAction::CloseForeign
+        | UiAction::ForeignSort(_)
+        | UiAction::ForeignToggleMode
+        | UiAction::ForeignRow(_)
+        | UiAction::ForeignGood(_) => {}
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
@@ -1099,6 +1127,7 @@ fn handle_keys(
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     if playing && keys.just_pressed(KeyCode::Slash) {
@@ -1128,6 +1157,11 @@ fn handle_keys(
         // Then Expanded Good Details returns to the screen it was opened from.
         expanded.good = None;
         bridge.send(SimCommand::InspectGood(None));
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && foreign.open {
+        // Then the Foreign Exchange screen returns to the view under it.
+        foreign.close();
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
@@ -1161,6 +1195,7 @@ fn on_popup_button(
     selected_good: Res<lens::SelectedGood>,
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -1186,6 +1221,7 @@ fn on_popup_button(
             } else {
                 tech_tree.begin_open();
             }
+            foreign.close();
             if tech_tree.open {
                 actors_screen.open = false;
             }
@@ -1197,6 +1233,7 @@ fn on_popup_button(
         UiAction::CloseTechTree => tech_tree.open = false,
         UiAction::ToggleActors => {
             actors_screen.open = !actors_screen.open;
+            foreign.close();
             if actors_screen.open {
                 tech_tree.open = false;
                 if expanded.is_open() {
@@ -1279,6 +1316,70 @@ fn on_popup_button(
             }
         }
         UiAction::SetTimeframe(tf) => expanded.timeframe = tf,
+        _ => {}
+    }
+}
+
+
+/// # On Foreign Button
+///
+/// Opens, closes, sorts, and selects on the Foreign Exchange screen.
+#[allow(clippy::too_many_arguments)]
+fn on_foreign_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    time: Res<Time>,
+    mode: Res<State<AppMode>>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+    view: Res<View>,
+    mut bridge: ResMut<ThreadedSim>,
+) {
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::CrumbHex | UiAction::CrumbLens | UiAction::MainMenu => foreign.close(),
+        UiAction::ToggleForeign => {
+            if foreign.open {
+                foreign.close();
+            } else if *mode.get() == AppMode::Playing {
+                foreign.open_screen();
+                tech_tree.open = false;
+                actors_screen.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::CloseForeign => foreign.close(),
+        UiAction::ForeignSort(col) => foreign.toggle_sort(col),
+        UiAction::ForeignToggleMode => foreign.use_daily = !foreign.use_daily,
+        UiAction::ForeignGood(good) => {
+            if foreign.click_row(good, time.elapsed_secs_f64()) {
+                // Double-click: open Expanded Good Details over this screen.
+                selected_good.0 = Some(good);
+                expanded.from_lens = *view == View::MarketLens;
+                expanded.good = Some(good);
+                bridge.send(SimCommand::InspectGood(Some(good)));
+            }
+        }
         _ => {}
     }
 }
@@ -1497,8 +1598,9 @@ fn pick_sector(
     mut next_view: ResMut<View>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     tech_tree: Res<tech_tree::TechTreeState>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
 ) {
-    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open {
+    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open || foreign.open {
         return;
     }
     if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
@@ -1538,6 +1640,7 @@ fn pick_sector(
                     actors_screen.overview = false;
                     actors_screen.open = true;
                 }
+                Sector::Harbor => foreign.open_screen(),
                 _ => {}
             }
         }
@@ -1855,6 +1958,7 @@ pub(crate) fn sync_view_lifecycle(
     expanded: Res<good_details::ExpandedDetails>,
     tech_tree: Res<tech_tree::TechTreeState>,
     actors_screen: Res<actor_summary::ActorSummaryState>,
+    foreign: Option<Res<foreign_exchange::ForeignExchangeState>>,
     mode: Res<State<AppMode>>,
     board_cache: Option<Res<scene::BoardCache>>,
     lens_cache: Option<Res<lens::LensCache>>,
@@ -1864,11 +1968,10 @@ pub(crate) fn sync_view_lifecycle(
     lens_pieces: Query<Entity, (With<LensPiece>, Without<ChildOf>)>,
     actor_pieces: Query<Entity, (With<actor_summary::ActorPiece>, Without<ChildOf>)>,
     actor_batches: Query<(), With<actor_summary::ActorBatch>>,
-    lens_cache2: Option<Res<lens::LensCache>>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     let actors_open = actors_screen.open && playing;
-    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open;
+    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open || foreign.as_deref().is_some_and(|f| f.open && playing);
     let want_board = board_wanted(*view, blend.0, covered);
     let board_live = !board.is_empty();
     if want_board && !board_live {
@@ -1908,7 +2011,7 @@ pub(crate) fn sync_view_lifecycle(
     // The Actor Summary stage: backdrop, instanced batches, labels, tooltip.
     let stage_live = !actor_batches.is_empty();
     if actors_open && !stage_live {
-        if let (Some(cache), Some(actors)) = (lens_cache2.as_deref(), actors.as_deref()) {
+        if let (Some(cache), Some(actors)) = (lens_cache.as_deref(), actors.as_deref()) {
             actor_summary::spawn_actor_stage(&mut commands, cache, actors);
         }
     } else if !actors_open && !actor_pieces.is_empty() {

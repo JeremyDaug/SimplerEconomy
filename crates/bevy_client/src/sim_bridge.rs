@@ -1066,6 +1066,10 @@ pub struct SimSnapshot {
     pub actor_history: std::sync::Arc<std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>>,
     /// Aggregate metrics of every actor category, for the overview.
     pub actor_overview: ActorOverviewSnapshot,
+    /// Daily foreign exchange history, carried from snapshot to snapshot.
+    pub foreign_history: std::sync::Arc<crate::foreign_data::ForeignHistory>,
+    /// The Foreign Exchange screen's data, built only while it is open.
+    pub foreign: Option<crate::foreign_data::ForeignScreenSnapshot>,
     /// Last simulation or load error reported by the worker, if any.
     pub last_error: Option<String>,
 }
@@ -1201,6 +1205,11 @@ impl SimSnapshot {
         // drop it from the lens.
         let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
         let detail_history = record_detail_history(state, previous);
+        let foreign_history = crate::foreign_data::ForeignHistory::record(
+            state,
+            previous.map(|p| &*p.foreign_history),
+            previous.is_none_or(|p| state.turn < p.day),
+        );
         // Time is the labor/utility unit, not a market good.
         let time_good = 0usize;
         let currency_or_money = |id: usize| {
@@ -1453,8 +1462,20 @@ impl SimSnapshot {
             actors,
             actor_history: std::sync::Arc::new(actor_history),
             actor_overview,
+            foreign_history: std::sync::Arc::new(foreign_history),
+            foreign: None,
             last_error: None,
         }
+    }
+
+    /// # Attach Detail
+    ///
+    /// # Attach Foreign
+    ///
+    /// Fills [SimSnapshot::foreign] from the foreign history while the
+    /// Foreign Exchange screen watches it, or clears it otherwise.
+    pub fn attach_foreign(&mut self, state: &PlayState, watching: bool) {
+        self.foreign = watching.then(|| self.foreign_history.screen(state));
     }
 
     /// # Attach Detail
@@ -1825,6 +1846,9 @@ pub enum SimCommand {
     /// The next published snapshot carries that good's detail, even while
     /// the clock is paused.
     InspectGood(Option<usize>),
+    /// Watch the foreign exchange (true) or stop (false). While watched,
+    /// each published snapshot carries the Foreign Exchange screen's data.
+    WatchForeign(bool),
 }
 
 /// # Sim Bridge
@@ -1936,8 +1960,8 @@ impl SimBridge {
                     replaced = true;
                 }
                 stub @ (SimCommand::Player(_) | SimCommand::Debug(_)) => self.deferred.push(stub),
-                // Inspection is tracked by the worker thread.
-                SimCommand::InspectGood(_) => {}
+                // Inspection and foreign watching are tracked by the worker thread.
+                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) => {}
             }
         }
         replaced
@@ -2110,7 +2134,7 @@ impl ThreadedSim {
                 self.example = i % EXAMPLES.len();
                 self.paused = false;
             }
-            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) => {}
+            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) => {}
         }
         self.commands_sent += 1;
         let _ = self.tx.send(WorkerMsg::Command(command));
@@ -2166,8 +2190,10 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
 
     let mut applied = 0u64;
     let mut inspected: Option<usize> = None;
+    let mut watching_foreign = false;
     let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
     snapshot.attach_detail(&bridge.state, inspected);
+    snapshot.attach_foreign(&bridge.state, watching_foreign);
                 bridge.stamp(&mut snapshot, applied);
     if tx.send(snapshot.clone()).is_err() {
         return;
@@ -2209,6 +2235,12 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 inspected = good;
                 // Refresh the detail right away, even while paused.
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+            }
+            if let SimCommand::WatchForeign(watch) = command {
+                watching_foreign = watch;
+                // Refresh the foreign data right away, even while paused.
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
             }
             bridge.send(command);
             let was_replaced = bridge.apply();
@@ -2218,6 +2250,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 // Publish the fresh world before later commands act on it.
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -2226,6 +2259,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             } else if bridge.days_run > 0 && snapshot.day != bridge.state.turn {
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -2244,6 +2278,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 days += 1;
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -2259,6 +2294,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
         }
         if changed {
             snapshot.attach_detail(&bridge.state, inspected);
+            snapshot.attach_foreign(&bridge.state, watching_foreign);
                 bridge.stamp(&mut snapshot, applied);
             if tx.send(snapshot.clone()).is_err() {
                 return;
