@@ -1915,7 +1915,11 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
             BackgroundColor(hex(bg)),
         ))
         .with_children(|row| {
-            row.spawn((label(&g.name, 13.0, INK), Node { width: px(130), ..default() }));
+            row.spawn((
+                label(&g.name, 13.0, INK),
+                TextLayout::new(Justify::Left, LineBreak::WordBoundary),
+                Node { width: px(130), max_width: px(130), overflow: Overflow::clip(), ..default() },
+            ));
             row.spawn((label("", 13.0, INK), FirmText::GoodStock(g.good_id), Node { width: px(64), ..default() }));
             row.spawn((label("", 13.0, MUTED), FirmText::GoodMarket(g.good_id), Node { width: px(68), ..default() }));
             row.spawn((label("", 12.0, MUTED), FirmText::GoodFlows(g.good_id), Node { width: px(155), ..default() }));

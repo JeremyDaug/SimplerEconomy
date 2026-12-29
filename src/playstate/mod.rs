@@ -417,15 +417,64 @@ impl PlayState {
         20.0
     }
 
+    /// # Player Commercial Process
+    ///
+    /// Whether process is an ordinary commercial production line the player
+    /// firm may run. This is the same filter as the production editor picker:
+    /// subsistence, labor, institution, internal, and research lines are out,
+    /// as are untradeable or auctioned outputs, labor outputs, minting and
+    /// administration, land or shoreline rent, and restricted service outputs.
+    /// Restricted immobile housing stays commercial.
+    pub fn is_player_commercial_process(&self, process: &crate::game::process::Process) -> bool {
+        use crate::game::good::GoodTag;
+        use crate::game::process::ProcessTag;
+        if process.outputs.is_empty() {
+            return false;
+        }
+        if process.process_tags.iter().any(|t| {
+            matches!(
+                t,
+                ProcessTag::Subsistence | ProcessTag::Labor | ProcessTag::Institution | ProcessTag::Internal
+            )
+        }) {
+            return false;
+        }
+        let out_good = process.outputs[0].good;
+        if self.factuals.is_untradeable(out_good) || self.factuals.is_auctioned(out_good) {
+            return false;
+        }
+        let non_commercial = self.factuals.get_good(out_good).is_some_and(|g| {
+            g.name.contains("labor")
+                || g.name.contains("work")
+                || g.name == "craftsmanship"
+                || g.name == "research"
+        });
+        if non_commercial {
+            return false;
+        }
+        if process.categories.iter().any(|c| c == "minting" || c == "admin") {
+            return false;
+        }
+        let service_or_rent = process.outputs.iter().any(|o| {
+            self.factuals.get_good(o.good).is_some_and(|g| {
+                let restricted = g.tags.contains(&GoodTag::Restricted);
+                let immobile = g.tags.contains(&GoodTag::Immobile);
+                g.tags.contains(&GoodTag::LandUse) || (restricted && !immobile)
+            })
+        });
+        !service_or_rent
+    }
+
     /// # Pick Starter Process
     ///
     /// Chooses an available, viable production process on the current market
-    /// for a newly seeded player firm. Prefers unlocked goods processes whose
-    /// inputs are obtainable and whose output value exceeds input cost.
-    /// Returns `Some((process_id, daily_running_cost))`, or `None` if no
+    /// for a newly seeded player firm. Only player-commercial processes are
+    /// eligible. Prefers lines whose output has real demand and whose required
+    /// inputs, including capital, are offered on the market.
+    /// Returns Some((process_id, daily_running_cost)), or None if no
     /// unlocked process exists.
     pub fn pick_starter_process(&self) -> Option<(usize, f64)> {
-        use crate::game::process::{InputType, ProcessTag};
+        use crate::game::process::InputType;
         let holders = [&self.market.tech];
         let mut best: Option<(i32, f64, usize, f64)> = None;
         let mut ids: Vec<usize> = self.factuals.processes.keys().copied().collect();
@@ -438,48 +487,51 @@ impl PlayState {
             if !self.factuals.tech_tree.is_process_open(process, &holders) {
                 continue;
             }
-            if process.outputs.is_empty() {
-                continue;
-            }
-            if process.process_tags.iter().any(|t| {
-                matches!(
-                    t,
-                    ProcessTag::Subsistence | ProcessTag::Labor | ProcessTag::Institution | ProcessTag::Internal
-                )
-            }) {
+            if !self.is_player_commercial_process(process) {
                 continue;
             }
             let out_good = process.outputs[0].good;
-            if self.factuals.is_untradeable(out_good) || self.factuals.is_auctioned(out_good) {
-                continue;
+            let out_row = self.market.goods.get(&out_good);
+            let demand = out_row.map_or(0.0, |mg| mg.sought.max(mg.volume));
+            let salability = out_row.map_or(0.0, |mg| mg.salability);
+            let active_sales = salability > 0.3 && demand > 0.0;
+            let mut inputs_offered = true;
+            let mut needs_auctioned = false;
+            for input in &process.inputs {
+                if input.is_optional() || input.good == TIME {
+                    continue;
+                }
+                if self.factuals.is_auctioned(input.good) {
+                    needs_auctioned = true;
+                }
+                let members: Vec<usize> = if input.is_bucket() {
+                    input.bucket.clone()
+                } else {
+                    vec![input.good]
+                };
+                let offered = members.iter().any(|&g| {
+                    self.market.goods.get(&g).is_some_and(|row| row.offered > 0.0 || row.volume > 0.0)
+                });
+                if !offered {
+                    inputs_offered = false;
+                }
             }
-            let is_non_commercial = self.factuals.get_good(out_good).is_some_and(|g| {
-                g.name.contains("labor")
-                    || g.name.contains("work")
-                    || g.name == "craftsmanship"
-                    || g.name == "research"
-                    || g.name == "bureaucracy"
-                    || g.name == "enforcement"
-                    || g.name == "military_supplies"
+            let needs_capital = process.inputs.iter().any(|i| {
+                !i.is_optional() && matches!(i.input_type, InputType::Capital | InputType::Factor)
             });
-            if is_non_commercial {
-                continue;
-            }
-            let active_sales = self.market.goods.get(&out_good).is_some_and(|mg| mg.salability > 0.3 && mg.offered > 0.0);
-            let needs_auctioned = process
-                .inputs
-                .iter()
-                .any(|i| !i.is_optional() && self.factuals.is_auctioned(i.good));
-            let needs_capital = process
-                .inputs
-                .iter()
-                .any(|i| !i.is_optional() && matches!(i.input_type, InputType::Capital | InputType::Factor));
-            let obtainable = crate::game::firm::inputs_obtainable(process, 1.0, None, &self.market, None, &self.factuals);
             let input_cost: f64 = process
                 .inputs
                 .iter()
                 .filter(|i| i.good != TIME && !i.is_optional())
-                .map(|i| i.amount * self.market.price(i.good).max(0.0))
+                .map(|i| {
+                    let price = if i.is_bucket() {
+                        i.bucket.iter().map(|&g| self.market.price(g)).filter(|p| p.is_finite() && *p > 0.0).fold(f64::INFINITY, f64::min)
+                    } else {
+                        self.market.price(i.good)
+                    };
+                    let price = if price.is_finite() { price.max(0.0) } else { 0.0 };
+                    i.amount * price
+                })
                 .sum();
             let output_val: f64 = process
                 .outputs
@@ -488,23 +540,22 @@ impl PlayState {
                 .sum();
             let margin = output_val - input_cost;
             let roi = if input_cost > 1e-6 { margin / input_cost } else { margin };
-            // Prefer modest, simple, non-auctioned processes that produce and sell reliably from day 1.
-            let tier = if !needs_auctioned && !needs_capital && obtainable && active_sales && margin > 0.0 {
+            let tier = if !needs_auctioned && inputs_offered && active_sales && margin > 0.0 && !needs_capital {
+                6
+            } else if !needs_auctioned && inputs_offered && active_sales && margin > 0.0 {
                 5
-            } else if !needs_auctioned && obtainable && active_sales && margin > 0.0 {
+            } else if !needs_auctioned && inputs_offered && margin > 0.0 {
                 4
-            } else if !needs_auctioned && !needs_capital && obtainable && margin > 0.0 {
+            } else if inputs_offered && margin > 0.0 {
                 3
-            } else if !needs_auctioned && obtainable {
+            } else if margin > 0.0 {
                 2
-            } else if obtainable {
-                1
             } else {
-                0
+                1
             };
-            // Among viable modest processes, prefer healthy ROI without huge capital requirements.
-            let modest_penalty = if input_cost > 25.0 { 25.0 / input_cost } else { 1.0 };
-            let score = roi.clamp(-5.0, 5.0) * modest_penalty;
+            let modest = (output_val / (output_val + input_cost).max(1e-6)).clamp(0.05, 1.0);
+            let demand_score = if demand > 0.0 { 1.0 } else { 0.0 };
+            let score = roi.clamp(-5.0, 5.0) * modest + demand_score + salability;
             let better = match best {
                 None => true,
                 Some((bt, bs, _, _)) => tier > bt || (tier == bt && score > bs),
@@ -514,6 +565,23 @@ impl PlayState {
             }
         }
         best.map(|(_, _, pid, cost)| (pid, cost))
+    }
+
+    /// Daily runs for a starter line. One run is kept unless that run's output
+    /// is larger than the market currently takes of that good, in which case
+    /// the target is the share of a run that matches that demand.
+    pub fn starter_target(&self, process_id: usize) -> f64 {
+        let Some(process) = self.factuals.get_process(process_id) else { return 1.0 };
+        let Some(output) = process.outputs.first() else { return 1.0 };
+        if output.amount <= 0.0 {
+            return 1.0;
+        }
+        let demand = self.market.goods.get(&output.good).map_or(0.0, |row| row.volume.max(row.sought));
+        if demand > 0.0 && output.amount > demand {
+            (demand / output.amount).clamp(0.1, 1.0)
+        } else {
+            1.0
+        }
     }
 
     /// # Seed Player Starter
@@ -563,12 +631,12 @@ impl PlayState {
                 .collect();
         }
 
-        let owner_basic = pop.day_savings(&self.market).max(0.5);
+        let owner_basic = pop.day_savings(&self.market).max(0.0);
         let starter = self.pick_starter_process();
-        let line_cost = starter.map(|(_, c)| c).unwrap_or(1.0).max(0.5);
+        let line_cost = starter.map(|(_, c)| c).unwrap_or(owner_basic).max(0.0);
 
-        let pop_coin = crate::game::share::round_coin((owner_basic * 5.0).clamp(10.0, 50.0));
-        let firm_coin = crate::game::share::round_coin(((line_cost + owner_basic) * days).clamp(40.0, 300.0));
+        let pop_coin = crate::game::share::round_coin(owner_basic * 5.0);
+        let firm_coin = crate::game::share::round_coin((line_cost + owner_basic) * days);
         let total_minted = pop_coin + firm_coin;
 
         if let Some(coin) = self.market.principal() {
@@ -609,7 +677,7 @@ impl PlayState {
         if let Some((pid, _)) = starter {
             firm.add_production_line(crate::game::econ_module::ProductionLine {
                 process: pid,
-                target: Some(1.0),
+                target: Some(self.starter_target(pid)),
                 inputs: Vec::new(),
                 attempted: 0.0,
                 completed: 0.0,

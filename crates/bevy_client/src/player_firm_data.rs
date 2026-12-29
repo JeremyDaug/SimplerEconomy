@@ -15,7 +15,6 @@ use simpler_economy::game::econ_module::{
 use simpler_economy::game::firm::{GoodPriceModes, PriceMode};
 use simpler_economy::game::good::{SHARES_PER_FIRM, TIME};
 
-use simpler_economy::game::process::ProcessTag;
 use simpler_economy::game::share::{blended, share_id, value_share};
 use simpler_economy::game::trade::is_tradeable;
 use simpler_economy::playstate::PlayState;
@@ -526,42 +525,10 @@ pub fn capture_firm_screen(
     let mut available_processes: Vec<ProcessOption> = Vec::new();
     for pid in proc_ids {
         let Some(proc) = state.factuals.get_process(pid) else { continue };
-        if proc.outputs.is_empty() || !state.factuals.tech_tree.is_process_open(proc, &holders) {
+        if !state.factuals.tech_tree.is_process_open(proc, &holders) {
             continue;
         }
-        if proc.process_tags.iter().any(|t| {
-            matches!(
-                t,
-                ProcessTag::Subsistence | ProcessTag::Labor | ProcessTag::Institution | ProcessTag::Internal
-            )
-        }) {
-            continue;
-        }
-        let out_g = proc.outputs[0].good;
-        if state.factuals.is_untradeable(out_g) || state.factuals.is_auctioned(out_g) {
-            continue;
-        }
-        let is_non_commercial = is_labor_good(state, out_g)
-            || state.factuals.get_good(out_g).is_some_and(|g| g.name == "research");
-        if is_non_commercial {
-            continue;
-        }
-        // Currency minting and institution/government administration are not
-        // ordinary commercial production lines.
-        if proc.categories.iter().any(|c| c == "minting" || c == "admin") {
-            continue;
-        }
-        // Rent lines sell land/shoreline use, and restricted service outputs
-        // (power, warehousing, messenger service) are infrastructure, not goods
-        // an ordinary firm sells. Restricted immobile housing stays commercial.
-        let service_or_rent = proc.outputs.iter().any(|o| {
-            state.factuals.get_good(o.good).is_some_and(|g| {
-                let restricted = g.tags.contains(&simpler_economy::game::good::GoodTag::Restricted);
-                let immobile = g.tags.contains(&simpler_economy::game::good::GoodTag::Immobile);
-                g.tags.contains(&simpler_economy::game::good::GoodTag::LandUse) || (restricted && !immobile)
-            })
-        });
-        if service_or_rent {
+        if !state.is_player_commercial_process(proc) {
             continue;
         }
         let industry = proc
@@ -1154,6 +1121,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
 mod tests {
     use super::*;
     use crate::scenario::load_example;
+    use simpler_economy::game::process::ProcessTag;
 
     #[test]
     fn add_configure_and_remove_all_module_types_and_respect_tech_lock() {
@@ -1297,7 +1265,8 @@ mod tests {
 
     #[test]
     fn starter_firm_owns_no_uncreated_subfirms_after_thirty_days() {
-        let mut state = load_example(0).expect("load market_town");
+      for example in 0..3 {
+        let mut state = load_example(example).expect("load market_town");
         for _ in 0..NEW_GAME_WARMUP_DAYS {
             state.advance_turn_with_player_seed(false);
         }
@@ -1341,11 +1310,12 @@ mod tests {
             assert_eq!(ui, held_other, "UI sub-firm list must match actual share holdings");
         }
         let firm = &state.actors.firms[&fid];
-        println!(
-            "cash start {start_cash:.2} end {:.2} completed {completed:.2} sold {sold:.2} div_income {div_income:.2} share_buys {share_buys}",
-            firm.holding(coin)
-        );
-        assert!(completed > 0.0, "starter production should complete");
+        let target_runs: f64 = state.actors.firms[&fid].production_lines().map(|l| l.target.unwrap_or(1.0).max(0.0)).sum::<f64>() * 30.0;
+        assert!(completed + 1e-9 >= 0.5 * target_runs, "example {example} starter completed {completed:.2} of target {target_runs:.2}");
+        let proc = state.actors.firms[&fid].production_lines().next().map(|l| l.process).unwrap();
+        let process = state.factuals.get_process(proc).unwrap();
+        assert!(state.is_player_commercial_process(process), "starter process {} is not commercial", process.name);
+        assert_ne!(process.name, "port handling");
         assert!(sold > 0.0, "starter output should sell");
         assert_eq!(share_buys, 0, "controlled firm should not buy shares at auction");
         assert!(div_income.abs() < 1e-6, "no dividend income from unowned firms, got {div_income}");
@@ -1353,7 +1323,6 @@ mod tests {
         let snap = capture_firm_screen(&state, fid, &FirmBudgetHistory::default()).unwrap();
         let ModuleDetailSnapshot::Production(p) = &snap.modules[0].detail else { panic!("production module") };
         let names: Vec<&str> = p.available_processes.iter().map(|o| o.name.as_str()).collect();
-        println!("picker {names:?}");
         for banned in [
             "make bureaucracy",
             "make duckats",
@@ -1376,5 +1345,7 @@ mod tests {
         for kept in ["brewery", "bakery", "hut builder", "make bread"] {
             assert!(names.contains(&kept), "{kept} should stay available");
         }
+        let _ = (start_cash, firm);
+      }
     }
 }
