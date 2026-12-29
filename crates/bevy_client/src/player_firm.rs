@@ -2082,9 +2082,12 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts
             row.spawn((
                 Button,
                 FirmUiAction::SelectGood(g.good_id),
+                Node { width: px(130), max_width: px(130), flex_shrink: 0.0, overflow: Overflow::clip(), ..default() },
+            ))
+            .with_child((
                 label(&g.name, 13.0, INK),
                 TextLayout::new(Justify::Left, LineBreak::WordBoundary),
-                Node { width: px(130), max_width: px(130), overflow: Overflow::clip(), ..default() },
+                Node { max_width: px(130), overflow: Overflow::clip(), ..default() },
             ));
             row.spawn((label("", 13.0, INK), FirmText::GoodStock(g.good_id), Node { width: px(64), ..default() }));
             row.spawn((label("", 13.0, MUTED), FirmText::GoodMarket(g.good_id), Node { width: px(68), ..default() }));
@@ -2127,12 +2130,19 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts
     }
     let chosen = selected.or_else(|| s.goods.first().map(|g| g.good_id));
     card(p, "Selected Good", |c| {
-        let name = chosen.and_then(|id| s.goods.iter().find(|g| g.good_id == id).map(|g| g.name.as_str())).unwrap_or("none");
-        c.spawn((label(format!("{name}. Click a good name to select it."), 12.0, MUTED), FirmText::GoodChartTitle));
+        let name = chosen.and_then(|id| s.goods.iter().find(|g| g.good_id == id).map(|g| g.name.as_str()));
+        c.spawn((label(good_chart_title(name), 12.0, MUTED), FirmText::GoodChartTitle));
         legend(c, &[("stock", SAGE), ("price", TERRACOTTA)]);
         chart_image(c, charts.good_chart.clone(), 520.0, 130.0);
         chart_note(c, ChartNote::GoodChart);
     });
+}
+
+fn good_chart_title(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{name}. Click a good name to select another good."),
+        None => "No good selected. Click a good name to select it.".into(),
+    }
 }
 
 const FLOW_LABELS: [&str; 9] = [
@@ -3041,7 +3051,10 @@ pub fn sync_player_firm(
                 }
                 msg
             }
-            FirmText::GoodChartTitle => String::new(),
+            FirmText::GoodChartTitle => {
+                let chosen = state.selected_good.or_else(|| s.goods.first().map(|g| g.good_id));
+                good_chart_title(chosen.and_then(|id| s.goods.iter().find(|g| g.good_id == id)).map(|g| g.name.as_str()))
+            },
 
             FirmText::ChartNote(note) => {
                 let vis = &s.visual;
