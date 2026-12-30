@@ -346,6 +346,20 @@ impl TechTree {
         locking.iter().any(|tech| tech.start || self.is_known(tech.id, holders))
     }
 
+    /// # Feature Unlock Tech
+    ///
+    /// The lowest-id non-start technology that unlocks `feature`, if any.
+    ///
+    /// Used by UI screens to explain which technology unlocks a locked
+    /// feature. Returns `None` when the feature is open from the start or
+    /// unlisted.
+    pub fn feature_unlock_tech(&self, feature: &str) -> Option<&Technology> {
+        self.techs
+            .values()
+            .filter(|tech| !tech.start && tech.features.iter().any(|f| f == feature))
+            .min_by_key(|tech| tech.id)
+    }
+
 
     /// # Category Yield Bonus
     ///

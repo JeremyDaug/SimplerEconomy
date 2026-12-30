@@ -79,6 +79,10 @@ features = [
   "gov:foreign_borrow",
   "gov:print",
   "gov:bonds",
+  "econ_module:production",
+  "econ_module:domestic_merchant",
+  "econ_module:border_merchant",
+  "econ_module:bank",
   "share_cap:+0",
 ]
 

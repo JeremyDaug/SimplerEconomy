@@ -304,6 +304,8 @@ pub struct BankStats {
 /// each counterparty's book claim.
 #[derive(Debug, Clone)]
 pub struct Bank {
+    /// Whether this bank accepts new deposits and originates new loans.
+    pub enabled: bool,
     /// Depositor claims by actor (deterministic order).
     pub deposits: BTreeMap<Actor, f64>,
     /// Active private loans to firms and pops.
@@ -351,6 +353,7 @@ impl Bank {
     /// Creates a new bank with default rates and fractional reserve ratio.
     pub fn new() -> Self {
         Self {
+            enabled: true,
             deposits: BTreeMap::new(),
             loans: Vec::new(),
             deposit_rate: BANK_INITIAL_DEPOSIT_RATE,

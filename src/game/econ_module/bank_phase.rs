@@ -526,7 +526,7 @@ fn bank_day(
             let cash = firms[idx].holding(coin);
             let held = bonds.get(&firms[idx].id).copied().unwrap_or(0.0);
             let bank = firm_bank(&firms[idx])?;
-            (bank.total_pending_withdrawals() <= BANK_MIN_AMOUNT).then(|| DepositSlot {
+            (bank.enabled && bank.total_pending_withdrawals() <= BANK_MIN_AMOUNT).then(|| DepositSlot {
                 idx,
                 rate: bank.deposit_rate,
                 room: bank.deposit_room(cash, held),
@@ -653,8 +653,12 @@ fn bank_day(
         }
     }
 
-    // Rank banks cheapest loan rate first.
-    let mut lending_banks = bank_indices.clone();
+    // Rank banks cheapest loan rate first (enabled banks only).
+    let mut lending_banks: Vec<usize> = bank_indices
+        .iter()
+        .copied()
+        .filter(|&idx| firm_bank(&firms[idx]).is_some_and(|b| b.enabled))
+        .collect();
     lending_banks.sort_by(|&a, &b| {
         let ra = firm_bank(&firms[a]).map(|bk| bk.loan_rate).unwrap_or(f64::INFINITY);
         let rb = firm_bank(&firms[b]).map(|bk| bk.loan_rate).unwrap_or(f64::INFINITY);
@@ -826,8 +830,11 @@ fn bank_day(
     for &bank_idx in &bank_indices {
         let cash = firms[bank_idx].holding(coin);
         let held = bonds.get(&firms[bank_idx].id).copied().unwrap_or(0.0);
+        let controlled = firms[bank_idx].controlled;
         if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-            bank.adjust_rates(cash, held);
+            if !controlled {
+                bank.adjust_rates(cash, held);
+            }
             bank.update_streaks(cash);
         }
     }

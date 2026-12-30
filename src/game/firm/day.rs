@@ -88,6 +88,9 @@ impl Firm {
         if self.is_dead() {
             return ShopBook::default();
         }
+        if self.controlled {
+            self.raise_controlled_input_bids(market, factuals);
+        }
         crate::game::pop::shop_firm_with(
             self,
             firms_before,
@@ -293,4 +296,54 @@ impl Firm {
         }
     }
 
+}
+
+impl Firm {
+    /// Raise bids for the inputs and capital a controlled firm's lines need,
+    /// so a missed purchase is bid above the market price the next day and
+    /// worn capital can be replaced.
+    fn raise_controlled_input_bids(&mut self, market: &Market, factuals: &Factuals) {
+        let mut goods = Vec::new();
+        for line in self.production_lines() {
+            let Some(process) = factuals.get_process(line.process) else { continue };
+            for input in &process.inputs {
+                if input.is_optional() || input.good == crate::game::good::TIME {
+                    continue;
+                }
+                if input.is_bucket() {
+                    goods.extend(input.bucket.iter().copied());
+                } else {
+                    goods.push(input.good);
+                }
+            }
+        }
+        // Haul is not a recipe input, but a missing transport good stops
+        // the firm from taking the inputs it needs.
+        for (&good, spec) in &factuals.goods {
+            if spec.is_transport() && spec.is_buyable() && good != crate::game::good::TIME {
+                goods.push(good);
+            }
+        }
+        goods.sort_unstable();
+        goods.dedup();
+        for good in goods {
+            if self.price_modes.get(&good).is_some_and(|m| m.bid.is_some()) {
+                continue;
+            }
+            let price = market.price(good);
+            if !(price.is_finite() && price > 0.0) {
+                continue;
+            }
+            let want = price * 1.25;
+            let bid = self.deal.bid_abs.entry(good).or_insert(want);
+            if *bid < want {
+                *bid = want;
+            }
+            if let Some(ceiling) = self.deal.ceiling.get_mut(&good) {
+                if *ceiling < want {
+                    *ceiling = want;
+                }
+            }
+        }
+    }
 }

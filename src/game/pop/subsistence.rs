@@ -819,6 +819,10 @@ impl Pop {
     /// [`Self::run_subsistence`] with the options and cost prices in
     /// `cache`, built on `market` for the day's runs.
     pub fn run_subsistence_in(&mut self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>) {
+        // Controlled owner pops buy their own needs and do not subsist.
+        if self.controlled {
+            return;
+        }
         let rate = self.subsistence_rate;
         debug_assert!(rate.is_finite() && rate >= 0.0);
         let day = self.household_day(factuals);

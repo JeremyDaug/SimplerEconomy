@@ -214,8 +214,11 @@ impl Actors {
             pop.planning(factuals, read);
         });
         par::for_each_mut(par::by_id(firms), |firm| {
-            if firm.controlled { return; }
             let read = market.firms.contains(&firm.id).then_some(market);
+            if firm.controlled {
+                firm.write_controlled_auction_intent(factuals, read);
+                return;
+            }
             firm.planning(factuals, read);
         });
     }

@@ -434,7 +434,7 @@ pub fn run_spinoffs(
 
     let mut to_spinoff: Vec<(usize, usize)> = Vec::new();
     for id in ids {
-        let Some(firm) = firms.get_mut(&id).filter(|f| !is_exempt(f, market) && !f.is_group_firm()) else {
+        let Some(firm) = firms.get_mut(&id).filter(|f| !f.controlled && !is_exempt(f, market) && !f.is_group_firm()) else {
             continue;
         };
         if firm.spinoff_cooldown > 0 {
@@ -628,7 +628,8 @@ pub fn run_direct_subfirm_founding(
         let Some(parent) = firms.get(&pid) else {
             continue;
         };
-        if is_exempt(parent, market)
+        if parent.controlled
+            || is_exempt(parent, market)
             || parent.is_group_firm()
             || parent.settling
             || parent.direct_found_cooldown > 0
@@ -879,7 +880,8 @@ pub fn run_rescue_buyouts(
         let Some(inv) = firms.get(&investor_id) else {
             continue;
         };
-        if is_exempt(inv, market)
+        if inv.controlled
+            || is_exempt(inv, market)
             || inv.is_dead()
             || inv.is_group_firm()
             || inv.rescue_cooldown > 0

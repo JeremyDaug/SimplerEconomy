@@ -96,6 +96,52 @@ pub use management::{
 pub(crate) use management_phase::run_management_phase;
 pub(crate) use market_phase::{run_market_phase, settle_market_day};
 
+/// # Economic Module Kind
+///
+/// The four pluggable economic module types a firm can host, with their
+/// display names and tech feature keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EconomicModuleKind {
+    Production,
+    DomesticMerchant,
+    BorderMerchant,
+    Bank,
+}
+
+impl EconomicModuleKind {
+    /// Every module kind in UI display order.
+    pub const ALL: [Self; 4] = [
+        Self::Production,
+        Self::DomesticMerchant,
+        Self::BorderMerchant,
+        Self::Bank,
+    ];
+
+    /// # Name
+    ///
+    /// Display name for this module kind. Returns a static label.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Production => "Production",
+            Self::DomesticMerchant => "Domestic Merchant",
+            Self::BorderMerchant => "Border Merchant",
+            Self::Bank => "Bank",
+        }
+    }
+
+    /// # Feature Key
+    ///
+    /// Stable tech feature key checked by [`crate::game::techtree::TechTree::is_feature_open`].
+    pub fn feature_key(self) -> &'static str {
+        match self {
+            Self::Production => "econ_module:production",
+            Self::DomesticMerchant => "econ_module:domestic_merchant",
+            Self::BorderMerchant => "econ_module:border_merchant",
+            Self::Bank => "econ_module:bank",
+        }
+    }
+}
+
 /// # Economic Module
 ///
 /// One pluggable economic activity of a host actor. See the module docs.
@@ -148,6 +194,18 @@ impl EconomicModule {
     /// A production module around `line`.
     pub fn new_production(line: ProductionLine) -> Self {
         Self::Production(line)
+    }
+
+    /// # Kind
+    ///
+    /// The [`EconomicModuleKind`] of this module. Returns that kind.
+    pub fn kind(&self) -> EconomicModuleKind {
+        match self {
+            Self::Production(_) => EconomicModuleKind::Production,
+            Self::DomesticMerchant(_) => EconomicModuleKind::DomesticMerchant,
+            Self::BorderMerchant(_) => EconomicModuleKind::BorderMerchant,
+            Self::Bank(_) => EconomicModuleKind::Bank,
+        }
     }
 
     /// # Label

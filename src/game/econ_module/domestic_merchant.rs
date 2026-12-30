@@ -241,8 +241,17 @@ impl MerchantStats {
 /// The books of a merchant that buys dips in storable goods on the home
 /// market and resells them. See the module docs for the mechanics and
 /// [`super::constants`] for every knob.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DomesticMerchant {
+    /// Whether this merchant trades today. Disabled modules hold their books
+    /// without posting offers or buying.
+    pub enabled: bool,
+    /// Optional coin cap on total working capital (cash spent + held stock
+    /// cost). `None` uses the host firm's available cash.
+    pub capital_budget: Option<f64>,
+    /// Optional whitelist of good ids this merchant may buy. Empty allows
+    /// every storable good.
+    pub allowed_goods: Vec<usize>,
     /// Slow average price by good, the fair price a dip is measured against.
     /// A good is seeded from the market's reference price the first day the
     /// module sees it, see [`Market::reference_price`], then follows its price
@@ -286,6 +295,35 @@ pub struct DomesticMerchant {
     overnight_seen: Option<f64>,
     /// The lifetime trading record.
     pub stats: MerchantStats,
+}
+
+impl Default for DomesticMerchant {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capital_budget: None,
+            allowed_goods: Vec::new(),
+            references: BTreeMap::new(),
+            lots: BTreeMap::new(),
+            idle_days: 0,
+            loss_days: 0,
+            age_days: 0,
+            low_capital_days: 0,
+            ema_profit: 0.0,
+            day_net: 0.0,
+            lifetime_net: 0.0,
+            bought_units: 0.0,
+            sold_units: 0.0,
+            pending_loss: 0.0,
+            pending_storage: 0.0,
+            traded_today: false,
+            bought_today: BTreeMap::new(),
+            carried_age: BTreeMap::new(),
+            stock_at_storage: 0.0,
+            overnight_seen: None,
+            stats: MerchantStats::default(),
+        }
+    }
 }
 
 impl DomesticMerchant {
@@ -405,6 +443,9 @@ impl DomesticMerchant {
     /// stock never freezes. Only whole units are offered, and a good that is
     /// no longer storable is left out.
     pub fn sale_plans(&self, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
+        if !self.enabled {
+            return Vec::new();
+        }
         let mut plans = Vec::new();
         for (&good, lot) in &self.lots {
             let units = lot.held_qty.floor();
@@ -442,6 +483,9 @@ impl DomesticMerchant {
     /// Units that do not sell stay in the lot and are aged and offered as any
     /// held stock from tomorrow. Returns the plans, lowest good id first.
     pub fn same_day_plans(&self, bought: &BTreeMap<usize, f64>, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
+        if !self.enabled {
+            return Vec::new();
+        }
         let mut plans = Vec::new();
         for (&good, &units) in bought {
             let Some(lot) = self.lots.get(&good) else { continue };
@@ -510,12 +554,23 @@ impl DomesticMerchant {
         factuals: &Factuals,
         supply: &dyn Fn(usize) -> f64,
     ) -> Vec<BuyOrder> {
-        let capital = cash + self.stock_cost();
+        if !self.enabled {
+            return Vec::new();
+        }
+        let stock_cost = self.stock_cost();
+        let budgeted_cash = match self.capital_budget {
+            Some(cap) => cash.min((cap.max(0.0) - stock_cost).max(0.0)),
+            None => cash,
+        };
+        let capital = budgeted_cash.max(0.0) + stock_cost;
         let mut bulk_left = (STORAGE_BULK_CAPACITY - self.stock_bulk(factuals)).max(0.0);
-        let mut cash_left = cash.max(0.0);
+        let mut cash_left = budgeted_cash.max(0.0);
         let mut candidates: Vec<(f64, usize, f64)> = Vec::new();
         for (&good, &reference) in &self.references {
             if !is_storable(factuals, market, good) || self.is_stale(good) {
+                continue;
+            }
+            if !self.allowed_goods.is_empty() && !self.allowed_goods.contains(&good) {
                 continue;
             }
             let Some(row) = factuals.get_good(good) else { continue };
@@ -613,6 +668,9 @@ impl DomesticMerchant {
     pub fn storage_orders(
         &mut self, cash: f64, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64,
     ) -> Vec<BuyOrder> {
+        if !self.enabled {
+            return Vec::new();
+        }
         self.stock_at_storage = self.stock_units();
         let share = self.overnight_share();
         let mut stock: Vec<(usize, f64)> = self
@@ -773,7 +831,13 @@ impl DomesticMerchant {
     /// the host's `cash` plus the held stock at today's prices, never more than
     /// `cash`. A good `factuals` does not know counts for nothing.
     pub fn reserve_need(&self, cash: f64, market: &Market, factuals: &Factuals) -> f64 {
-        let cash = cash.max(0.0);
+        if !self.enabled {
+            return 0.0;
+        }
+        let cash = match self.capital_budget {
+            Some(cap) => cash.max(0.0).min(cap.max(0.0)),
+            None => cash.max(0.0),
+        };
         let stock: f64 = self
             .lots
             .iter()

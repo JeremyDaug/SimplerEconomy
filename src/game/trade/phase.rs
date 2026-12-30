@@ -285,6 +285,11 @@ impl Phase<'_> {
     /// `trader` (the firm at `at`) trades up to `max_units` of one
     /// candidate. Returns the units traded.
     pub(super) fn trade_one(&mut self, at: usize, cand: &Candidate, max_units: f64) -> f64 {
+        if let Some(m) = self.firms[at].border_merchant() {
+            if !m.enabled || (!m.allowed_goods.is_empty() && !m.allowed_goods.contains(&cand.op.good)) {
+                return 0.0;
+            }
+        }
         let mut trader = std::mem::replace(&mut self.firms[at], Firm::new(usize::MAX, String::new()));
         let done = match cand.op.direction {
             TradeDirection::Import => self.import_inner(&mut trader, cand, max_units),
@@ -336,7 +341,12 @@ impl Phase<'_> {
     ) -> Option<(f64, f64)> {
         let buyer = Actor::Firm(trader.id);
         let need_h = units * handling;
-        let cash = if foreign { f64::INFINITY } else { trader.holding(self.coin) };
+        let cash = if foreign {
+            f64::INFINITY
+        } else {
+            let cap = trader.border_merchant().and_then(|m| m.capital_budget).unwrap_or(f64::INFINITY).max(0.0);
+            trader.holding(self.coin).min(cap)
+        };
         let plan_h = self.plan_buy(PORT_HANDLING, need_h, None, cash, buyer, false);
         let (got_h, cost_h) = Self::fills_total(&plan_h);
         if got_h + EPS < need_h {
@@ -417,7 +427,8 @@ impl Phase<'_> {
             return 0.0;
         }
         if !foreign {
-            let cash = trader.holding(self.coin);
+            let cap = trader.border_merchant().and_then(|m| m.capital_budget).unwrap_or(f64::INFINITY).max(0.0);
+            let cash = trader.holding(self.coin).min(cap);
             // A unit also costs the handling and crew; the plan checks them in full.
             // The subsidy comes after the purchase, so it is not counted on to pay for it.
             let cash_unit = (unit_cost + subvention_unit).max(MIN_PRICE);
@@ -492,6 +503,7 @@ impl Phase<'_> {
         stats.by_good.entry(good).or_default().import_units += units;
         if let Some(m) = trader.border_merchant_mut() {
             m.imported += units;
+            m.day_imported += units;
             m.idle_days = 0;
         }
         units
@@ -601,6 +613,7 @@ impl Phase<'_> {
         stats.by_good.entry(good).or_default().export_units += taken;
         if let Some(m) = trader.border_merchant_mut() {
             m.exported += taken;
+            m.day_exported += taken;
             m.idle_days = 0;
         }
         taken

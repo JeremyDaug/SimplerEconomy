@@ -36,11 +36,21 @@ pub const MAX_MERCHANTS: usize = 6;
 /// A merchant has no production line. It spends its coin on port handling,
 /// crew, tariffs and the goods themselves, see
 /// [`crate::game::trade::run_trade_phase`].
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BorderMerchant {
     /// True for the transient foreign trader, which has no owners and works
     /// on coin paid in from the border.
     pub foreign: bool,
+    /// Whether this border merchant trades today.
+    pub enabled: bool,
+    /// Optional per-trade coin budget cap. `None` uses the firm's available cash.
+    pub capital_budget: Option<f64>,
+    /// Optional whitelist of good ids this merchant may trade. Empty allows all.
+    pub allowed_goods: Vec<usize>,
+    /// Units imported on the most recent trade phase.
+    pub day_imported: f64,
+    /// Units exported on the most recent trade phase.
+    pub day_exported: f64,
     /// Days in a row this merchant traded nothing and held no stock.
     pub idle_days: u32,
     /// Idle days after which this merchant winds up. 0 means never. The trade
@@ -51,6 +61,23 @@ pub struct BorderMerchant {
     pub imported: f64,
     /// Units this merchant has exported, over its life.
     pub exported: f64,
+}
+
+impl Default for BorderMerchant {
+    fn default() -> Self {
+        Self {
+            foreign: false,
+            enabled: true,
+            capital_budget: None,
+            allowed_goods: Vec::new(),
+            day_imported: 0.0,
+            day_exported: 0.0,
+            idle_days: 0,
+            idle_limit: 0,
+            imported: 0.0,
+            exported: 0.0,
+        }
+    }
 }
 
 impl BorderMerchant {

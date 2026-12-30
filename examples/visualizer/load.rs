@@ -1261,6 +1261,7 @@ fn build_module(path: &Path, row: &ModuleRow) -> Result<simpler_economy::game::e
             idle_limit: row.idle_limit,
             imported: row.imported,
             exported: row.exported,
+            ..BorderMerchant::default()
         })),
         "bank" => {
             let mut bank = Bank::default();
