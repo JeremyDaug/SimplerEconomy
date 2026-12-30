@@ -18,6 +18,7 @@ pub mod hex;
 pub mod lens;
 pub mod lens_ui;
 pub mod palette;
+pub mod report;
 pub mod scenario;
 pub mod scene;
 pub mod sim_bridge;
@@ -426,6 +427,7 @@ pub fn build_app() -> App {
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
+    app.add_plugins(report::ReportPlugin);
     app
 }
 
@@ -556,7 +558,7 @@ fn setup_ui(mut commands: Commands) {
                 flex_wrap: FlexWrap::NoWrap,
                 overflow: Overflow::clip(),
                 align_items: AlignItems::Center,
-                column_gap: px(8),
+                column_gap: px(5),
                 padding: UiRect::horizontal(px(12)),
                 border: UiRect::bottom(px(2)),
                 ..default()
@@ -579,6 +581,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Mood: Neutral", UiAction::CycleMood, true, 130.0);
             spawn_button(p, "Flows: On", UiAction::ToggleFlows, true, 100.0);
             spawn_button(p, "Main Menu", UiAction::MainMenu, true, 110.0);
+            report::spawn_report_button(p);
             spawn_button(p, "?", UiAction::ToggleHelp, true, 40.0);
         });
 
