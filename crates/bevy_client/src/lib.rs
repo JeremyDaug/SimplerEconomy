@@ -19,6 +19,7 @@ pub mod lens;
 pub mod lens_ui;
 pub mod palette;
 pub mod report;
+pub mod update_check;
 pub mod scenario;
 pub mod scene;
 pub mod sim_bridge;
@@ -428,6 +429,7 @@ pub fn build_app() -> App {
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
     app.add_plugins(report::ReportPlugin);
+    app.add_plugins(update_check::UpdateCheckPlugin);
     app
 }
 
