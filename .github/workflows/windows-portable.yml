@@ -58,7 +58,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: bevy-client
+          shared-key: bevy-client-ubuntu-22.04
 
       - name: Build Bevy client
         run: cargo build --release -p bevy_client --bin bevy_client
