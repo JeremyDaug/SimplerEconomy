@@ -30,6 +30,10 @@ pub const HEX_EYE_OFFSET: Vec3 = Vec3::new(0.0, 26.0, 24.0);
 
 /// Height of the in-game top bar, in logical pixels.
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
+/// Height of the dedicated navigation bar directly beneath the top bar.
+pub const NAV_BAR_HEIGHT: f32 = 48.0;
+/// Top of every in-game screen and side panel, below both bars.
+pub const CONTENT_TOP: f32 = TOP_BAR_HEIGHT + NAV_BAR_HEIGHT;
 
 /// Bottom point of the core hex (south corner), plus a small margin.
 pub const SOUTH_POINT: Vec3 = Vec3::new(0.0, 0.0, HEX_RADIUS + 0.3);
@@ -38,8 +42,8 @@ pub const SOUTH_POINT: Vec3 = Vec3::new(0.0, 0.0, HEX_RADIUS + 0.3);
 /// label sits just south of this.
 pub const HARBOR_TOP: Vec3 = Vec3::new(0.0, 0.0, -16.9);
 
-/// Gap between the top bar and the top of Global Harbor, in pixels.
-pub const HUB_TOP_GAP: f32 = 10.0;
+/// Gap between the navigation bar and the top of Global Harbor, in pixels.
+pub const HUB_TOP_GAP: f32 = 12.0;
 /// Gap between the bottom point of the hex and the bottom ticker, in pixels.
 pub const HUB_BOTTOM_GAP: f32 = 10.0;
 /// Title screen margins, in pixels, from the top and bottom screen edges.
@@ -70,7 +74,7 @@ pub fn vertical_band(window_height: f32, menu: bool, bottom_bar: f32) -> (f32, f
     if menu {
         (MENU_TOP_GAP, window_height - MENU_BOTTOM_GAP)
     } else {
-        (TOP_BAR_HEIGHT + HUB_TOP_GAP, window_height - bottom_bar - HUB_BOTTOM_GAP)
+        (CONTENT_TOP + HUB_TOP_GAP, window_height - bottom_bar - HUB_BOTTOM_GAP)
     }
 }
 
@@ -207,7 +211,7 @@ mod tests {
         let (_, south_y) = project_home(SOUTH_POINT, look, h, WIN);
         let (_, north_y) = project_home(HARBOR_TOP, look, h, WIN);
         assert!((south_y - (WIN.1 - bottom_bar - HUB_BOTTOM_GAP)).abs() < 0.5, "south {south_y}");
-        assert!((north_y - (TOP_BAR_HEIGHT + HUB_TOP_GAP)).abs() < 0.5, "north {north_y}");
+        assert!((north_y - (CONTENT_TOP + HUB_TOP_GAP)).abs() < 0.5, "north {north_y}");
         assert!(h < 34.0, "framed view is closer than the old 34-unit view: {h}");
 
         let band_m = vertical_band(WIN.1, true, bottom_bar);

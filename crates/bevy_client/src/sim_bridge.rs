@@ -482,6 +482,64 @@ pub fn capture_techs(state: &PlayState) -> Vec<TechSnapshot> {
         .collect()
 }
 
+/// # Tech Details Snapshot
+///
+/// Research leaders and holders of the one tech selected in the Tech Tree.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TechDetailsSnapshot {
+    pub tech: usize,
+    pub cost: f64,
+    pub start: bool,
+    /// The market (named "Market") and live firms tied for the most
+    /// experience toward this tech. Empty when nobody has any.
+    pub leaders: Vec<String>,
+    pub experience: f64,
+    /// The market knows it, or it is a start tech: everyone holds it.
+    pub everyone: bool,
+    /// Live firms holding it, filled only when not everyone holds it.
+    pub holders: Vec<String>,
+    /// Market spread progress, only when firms alone hold it.
+    pub spread: Option<f64>,
+}
+
+impl TechDetailsSnapshot {
+    /// # Capture
+    ///
+    /// Reads the research and holders of [tech] from the market and live
+    /// firms. Returns None when the world has no such tech.
+    pub fn capture(state: &PlayState, tech: usize) -> Option<Self> {
+        let row = state.factuals.tech_tree.get_tech(tech)?;
+        let everyone = row.start || state.market.tech.knows(tech);
+        let mut out = Self { tech, cost: row.cost, start: row.start, everyone, ..default() };
+        let market_exp = state.market.tech.experience_toward(tech);
+        if market_exp > 0.0 {
+            out.experience = market_exp;
+            out.leaders.push("Market".into());
+        }
+        let mut firms: Vec<_> = state.actors.firms.values().filter(|f| !f.dead).collect();
+        firms.sort_by_key(|f| f.id);
+        for f in firms {
+            let exp = f.tech.experience_toward(tech);
+            if exp > 0.0 {
+                if exp > out.experience {
+                    out.experience = exp;
+                    out.leaders.clear();
+                    out.leaders.push(f.name.clone());
+                } else if exp == out.experience {
+                    out.leaders.push(f.name.clone());
+                }
+            }
+            if !everyone && f.tech.knows(tech) {
+                out.holders.push(f.name.clone());
+            }
+        }
+        if !everyone && !out.holders.is_empty() {
+            out.spread = Some(state.market.tech_spread.get(&tech).copied().unwrap_or(0.0));
+        }
+        Some(out)
+    }
+}
+
 /// # Actor Key
 ///
 /// Identifies one actor across the four actor kinds.
@@ -1058,6 +1116,9 @@ pub struct SimSnapshot {
     pub good_detail: Option<GoodDetailSnapshot>,
     /// Every tech of the world's tech tree with its standing, for the Tech Tree screen.
     pub techs: Vec<TechSnapshot>,
+    /// Research and holders of the selected Tech Tree tech, captured only
+    /// while the Tech Tree is open with a tech selected.
+    pub tech_details: Option<TechDetailsSnapshot>,
     /// Every live actor with its wealth, work mode, and parent, for the
     /// Actor Summary screen.
     pub actors: Vec<ActorNodeSnapshot>,
@@ -1066,6 +1127,10 @@ pub struct SimSnapshot {
     pub actor_history: std::sync::Arc<std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>>,
     /// Aggregate metrics of every actor category, for the overview.
     pub actor_overview: ActorOverviewSnapshot,
+    /// Daily foreign exchange history, carried from snapshot to snapshot.
+    pub foreign_history: std::sync::Arc<crate::foreign_data::ForeignHistory>,
+    /// The Foreign Exchange screen's data, built only while it is open.
+    pub foreign: Option<crate::foreign_data::ForeignScreenSnapshot>,
     /// Last simulation or load error reported by the worker, if any.
     pub last_error: Option<String>,
 }
@@ -1201,6 +1266,11 @@ impl SimSnapshot {
         // drop it from the lens.
         let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
         let detail_history = record_detail_history(state, previous);
+        let foreign_history = crate::foreign_data::ForeignHistory::record(
+            state,
+            previous.map(|p| &*p.foreign_history),
+            previous.is_none_or(|p| state.turn < p.day),
+        );
         // Time is the labor/utility unit, not a market good.
         let time_good = 0usize;
         let currency_or_money = |id: usize| {
@@ -1450,11 +1520,30 @@ impl SimSnapshot {
             inspected_good: None,
             good_detail: None,
             techs: capture_techs(state),
+            tech_details: None,
             actors,
             actor_history: std::sync::Arc::new(actor_history),
             actor_overview,
+            foreign_history: std::sync::Arc::new(foreign_history),
+            foreign: None,
             last_error: None,
         }
+    }
+
+    /// # Attach Tech Details
+    ///
+    /// Captures research and holders only for [tech], or clears them when
+    /// no Tech Tree tech is being watched.
+    pub fn attach_tech_details(&mut self, state: &PlayState, tech: Option<usize>) {
+        self.tech_details = tech.and_then(|id| TechDetailsSnapshot::capture(state, id));
+    }
+
+    /// # Attach Foreign
+    ///
+    /// Fills [SimSnapshot::foreign] from the foreign history while the
+    /// Foreign Exchange screen watches it, or clears it otherwise.
+    pub fn attach_foreign(&mut self, state: &PlayState, watching: bool) {
+        self.foreign = watching.then(|| self.foreign_history.screen(state));
     }
 
     /// # Attach Detail
@@ -1825,6 +1914,12 @@ pub enum SimCommand {
     /// The next published snapshot carries that good's detail, even while
     /// the clock is paused.
     InspectGood(Option<usize>),
+    /// Watch the foreign exchange (true) or stop (false). While watched,
+    /// each published snapshot carries the Foreign Exchange screen's data.
+    WatchForeign(bool),
+    /// Watch one selected tech (None stops). The next snapshot carries its
+    /// research and holders, even while paused.
+    WatchTech(Option<usize>),
 }
 
 /// # Sim Bridge
@@ -1936,8 +2031,8 @@ impl SimBridge {
                     replaced = true;
                 }
                 stub @ (SimCommand::Player(_) | SimCommand::Debug(_)) => self.deferred.push(stub),
-                // Inspection is tracked by the worker thread.
-                SimCommand::InspectGood(_) => {}
+                // Inspection and foreign watching are tracked by the worker thread.
+                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchTech(_) => {}
             }
         }
         replaced
@@ -2045,6 +2140,53 @@ enum WorkerMsg {
     Shutdown,
 }
 
+/// # Completed Read
+///
+/// A read-only copy of the last completed simulation state. The UI can read
+/// one good from it while the simulation thread is busy advancing a day.
+struct CompletedRead {
+    state: PlayState,
+    snapshot: SimSnapshot,
+}
+
+type SharedRead = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<CompletedRead>>>>;
+
+/// # Save Completed Read
+///
+/// Copies the completed [state] and retains its matching [snapshot] for
+/// immediate detail reads. The previous copy is dropped outside the lock.
+fn save_completed_read(shared: &SharedRead, state: &PlayState, snapshot: &SimSnapshot) {
+    let copy = PlayState {
+        factuals: state.factuals.clone(),
+        player_pop: state.player_pop,
+        player_firm: state.player_firm,
+        market: state.market.clone(),
+        actors: simpler_economy::game::actors::Actors {
+            pops: state.actors.pops.clone(),
+            firms: state.actors.firms.clone(),
+            institutions: state.actors.institutions.clone(),
+            nations: state.actors.nations.clone(),
+        },
+        ledger: state.ledger.clone(),
+        turn: state.turn,
+        is_paused: state.is_paused,
+    };
+    let retained = snapshot.clone();
+    let next = std::sync::Arc::new(CompletedRead { state: copy, snapshot: retained });
+    let previous = shared.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
+    drop(previous);
+}
+
+/// # Pending Detail
+///
+/// An inspection request the simulation thread has not yet acknowledged.
+struct PendingDetail {
+    good: usize,
+    command: u64,
+    world_barrier: u64,
+    delivered: bool,
+}
+
 /// # Threaded Sim
 ///
 /// A [SimBridge] running on its own thread. The UI sends [SimCommand]s
@@ -2061,6 +2203,10 @@ pub struct ThreadedSim {
     handle: Option<std::thread::JoinHandle<()>>,
     /// Commands sent so far.
     commands_sent: u64,
+    completed: SharedRead,
+    latest: Option<SimSnapshot>,
+    pending_detail: Option<PendingDetail>,
+    world_barrier: u64,
     /// Clock mirror, updated when commands are sent and reconciled from
     /// snapshots that reflect every command sent so far.
     pub paused: bool,
@@ -2080,15 +2226,21 @@ impl ThreadedSim {
         let bridge = SimBridge::new(example, paused);
         let example = bridge.example;
         let last_error = bridge.last_error.clone();
+        let completed: SharedRead = Default::default();
+        let worker_completed = completed.clone();
         let handle = std::thread::Builder::new()
             .name("simpler-economy-sim".into())
-            .spawn(move || run_worker(bridge, cmd_rx, snap_tx))
+            .spawn(move || run_worker(bridge, cmd_rx, snap_tx, worker_completed))
             .expect("spawn the simulation thread");
         ThreadedSim {
             tx,
             rx: std::sync::Mutex::new(rx),
             handle: Some(handle),
             commands_sent: 0,
+            completed,
+            latest: None,
+            pending_detail: None,
+            world_barrier: 0,
             paused,
             speed: 1.0,
             example,
@@ -2110,16 +2262,34 @@ impl ThreadedSim {
                 self.example = i % EXAMPLES.len();
                 self.paused = false;
             }
-            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) => {}
+            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchTech(_) => {}
         }
         self.commands_sent += 1;
+        match command {
+            SimCommand::InspectGood(Some(good)) => {
+                self.pending_detail = Some(PendingDetail {
+                    good,
+                    command: self.commands_sent,
+                    world_barrier: self.world_barrier,
+                    delivered: false,
+                });
+            }
+            SimCommand::InspectGood(None) => self.pending_detail = None,
+            SimCommand::Reset | SimCommand::SwitchExample(_) | SimCommand::NewGame(_) => {
+                self.world_barrier = self.commands_sent;
+                self.pending_detail = None;
+            }
+            _ => {}
+        }
         let _ = self.tx.send(WorkerMsg::Command(command));
     }
 
     /// # Poll
     ///
     /// Takes the newest snapshot the thread has published since the last
-    /// poll, if any. Never blocks.
+    /// poll, if any. Never blocks. A requested good's detail is read from
+    /// the last completed state when the simulation thread has not yet
+    /// acknowledged the request.
     pub fn poll(&mut self) -> Option<SimSnapshot> {
         let mut newest = None;
         let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -2133,11 +2303,42 @@ impl ThreadedSim {
                 self.example = s.example;
             }
             self.last_error = s.last_error.clone();
+            self.latest = Some(s.clone());
         } else if !self.is_running() && self.last_error.is_none() {
             self.paused = true;
             self.last_error = Some("Simulation worker stopped unexpectedly".into());
         }
-        newest
+
+        let Some(request) = self.pending_detail.as_ref() else { return newest };
+        let Some(latest) = self.latest.as_ref() else { return newest };
+        if latest.commands_applied >= request.command {
+            self.pending_detail = None;
+            return newest;
+        }
+        if request.delivered && newest.is_none() {
+            return None;
+        }
+        if latest.commands_applied < request.world_barrier {
+            return newest;
+        }
+        let completed = self.completed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(completed) = completed else { return newest };
+        if completed.snapshot.commands_applied < request.world_barrier {
+            return newest;
+        }
+
+        // Use the matching completed snapshot if the worker copied a newer
+        // day just before this poll read the cache.
+        let same = std::sync::Arc::ptr_eq(&latest.detail_history, &completed.snapshot.detail_history);
+        let mut out = if same { latest.clone() } else { completed.snapshot.clone() };
+        out.attach_detail(&completed.state, Some(request.good));
+        if !same {
+            self.latest = Some(completed.snapshot.clone());
+        }
+        if let Some(request) = self.pending_detail.as_mut() {
+            request.delivered = true;
+        }
+        Some(out)
     }
 
     /// # Is Running
@@ -2160,15 +2361,20 @@ impl Drop for ThreadedSim {
 /// # Run Worker
 ///
 /// The simulation thread body.
-fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, tx: std::sync::mpsc::Sender<SimSnapshot>) {
+fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, tx: std::sync::mpsc::Sender<SimSnapshot>, completed: SharedRead) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
 
     let mut applied = 0u64;
     let mut inspected: Option<usize> = None;
+    let mut watching_foreign = false;
+    let mut watched_tech: Option<usize> = None;
     let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
     snapshot.attach_detail(&bridge.state, inspected);
-                bridge.stamp(&mut snapshot, applied);
+    snapshot.attach_foreign(&bridge.state, watching_foreign);
+    snapshot.attach_tech_details(&bridge.state, watched_tech);
+    bridge.stamp(&mut snapshot, applied);
+    save_completed_read(&completed, &bridge.state, &snapshot);
     if tx.send(snapshot.clone()).is_err() {
         return;
     }
@@ -2209,6 +2415,18 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 inspected = good;
                 // Refresh the detail right away, even while paused.
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
+            }
+            if let SimCommand::WatchTech(tech) = command {
+                watched_tech = tech;
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
+            }
+            if let SimCommand::WatchForeign(watch) = command {
+                watching_foreign = watch;
+                // Refresh the foreign data right away, even while paused.
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
             }
             bridge.send(command);
             let was_replaced = bridge.apply();
@@ -2218,7 +2436,10 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 // Publish the fresh world before later commands act on it.
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
                 bridge.stamp(&mut snapshot, applied);
+                save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
                 }
@@ -2226,12 +2447,28 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             } else if bridge.days_run > 0 && snapshot.day != bridge.state.turn {
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
                 bridge.stamp(&mut snapshot, applied);
+                save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
                 }
                 changed = false;
             }
+        }
+
+        // Publish command results, including inspection requests, before
+        // starting any due days, so the UI does not wait for those days.
+        if changed && !bridge.paused && bridge.accumulator + dt * bridge.base_days_per_second * bridge.speed >= 1.0 {
+            snapshot.attach_detail(&bridge.state, inspected);
+            snapshot.attach_foreign(&bridge.state, watching_foreign);
+            snapshot.attach_tech_details(&bridge.state, watched_tech);
+            bridge.stamp(&mut snapshot, applied);
+            if tx.send(snapshot.clone()).is_err() {
+                return;
+            }
+            changed = false;
         }
 
         // Run due days one at a time so every day enters the rolling window.
@@ -2244,7 +2481,10 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 days += 1;
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
+                snapshot.attach_foreign(&bridge.state, watching_foreign);
+                snapshot.attach_tech_details(&bridge.state, watched_tech);
                 bridge.stamp(&mut snapshot, applied);
+                save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
                 }
@@ -2259,6 +2499,8 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
         }
         if changed {
             snapshot.attach_detail(&bridge.state, inspected);
+            snapshot.attach_foreign(&bridge.state, watching_foreign);
+            snapshot.attach_tech_details(&bridge.state, watched_tech);
                 bridge.stamp(&mut snapshot, applied);
             if tx.send(snapshot.clone()).is_err() {
                 return;
@@ -2277,6 +2519,18 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
 pub fn poll_sim(mut sim: ResMut<ThreadedSim>, mut snapshot: ResMut<SimSnapshot>) {
     if let Some(newest) = sim.poll() {
         *snapshot = newest;
+    }
+}
+
+/// # Poll Requested Detail
+///
+/// Delivers a detail request made earlier in this frame before Expanded
+/// Good Details refreshes, without waiting for another frame.
+pub fn poll_requested_detail(mut sim: ResMut<ThreadedSim>, mut snapshot: ResMut<SimSnapshot>) {
+    if sim.pending_detail.as_ref().is_some_and(|request| !request.delivered) {
+        if let Some(newest) = sim.poll() {
+            *snapshot = newest;
+        }
     }
 }
 
@@ -2628,6 +2882,52 @@ mod good_detail_tests {
         sim.send(SimCommand::InspectGood(None));
         s = wait_for(&mut sim, |s| s.commands_applied > applied && s.good_detail.is_none());
         assert!(s.good_detail.is_none());
+    }
+
+    #[test]
+    fn detail_reads_completed_state_without_waiting_for_worker() {
+        let mut sim = ThreadedSim::new(0, true);
+        wait_for(&mut sim, |s| s.commands_applied == 0);
+        for _ in 0..3 {
+            sim.send(SimCommand::StepOnce);
+        }
+        let initial = wait_for(&mut sim, |s| s.commands_applied == 3);
+        let good = initial.top_goods.first().map(|q| q.good).unwrap_or(initial.auction_goods[0].good);
+
+        // Hold back worker publications, as if the worker were still busy.
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+        let original = std::mem::replace(sim.rx.get_mut().unwrap(), hold_rx);
+        sim.send(SimCommand::InspectGood(Some(good)));
+        let fast = sim.poll().expect("detail is available from the completed state");
+        assert_eq!(fast.commands_applied, 3);
+        assert!(fast.paused);
+        assert_eq!(fast.day, initial.day);
+        assert_eq!(fast.inspected_good, Some(good));
+        let detail = fast.good_detail.clone().expect("requested detail");
+        assert_eq!(detail.good, good);
+
+        // Closing cancels any outstanding fast read.
+        sim.send(SimCommand::InspectGood(None));
+        assert!(sim.pending_detail.is_none());
+        sim.send(SimCommand::InspectGood(Some(good)));
+        assert_eq!(sim.poll().unwrap().good_detail, Some(detail.clone()));
+
+        *sim.rx.get_mut().unwrap() = original;
+        let command = sim.commands_sent;
+        let normal = wait_for(&mut sim, |s| s.commands_applied == command);
+        assert_eq!(normal.good_detail, Some(detail));
+        assert!(sim.pending_detail.is_none());
+
+        // A request after resetting must not reuse the previous world.
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+        let original = std::mem::replace(sim.rx.get_mut().unwrap(), hold_rx);
+        sim.send(SimCommand::Reset);
+        sim.send(SimCommand::InspectGood(Some(good)));
+        assert!(sim.poll().is_none());
+        *sim.rx.get_mut().unwrap() = original;
+        let command = sim.commands_sent;
+        let reset = wait_for(&mut sim, |s| s.commands_applied == command && s.day == 0);
+        assert_eq!(reset.good_detail.as_ref().map(|d| d.good), Some(good));
     }
 
     #[test]

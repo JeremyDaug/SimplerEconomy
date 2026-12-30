@@ -52,7 +52,7 @@ pub const BAND_WASHES: [u32; 8] = [
 
 // ---------- layout constants (logical px) ----------
 
-/// Smallest Ctrl+wheel zoom. Low enough to fit the full comprehensive
+/// Smallest Tech Tree zoom. Low enough to fit the full comprehensive
 /// tree (about 8,500 px wide) into the chart viewport.
 pub const MIN_ZOOM: f32 = 0.1;
 
@@ -89,6 +89,8 @@ pub struct TechTreeState {
     pub hidden_categories: BTreeSet<String>,
     /// Request a fresh default pan (bottom-aligned) on next layout pass.
     pub reset_pending: bool,
+    /// Tech to center on the next layout pass, after following a detail link.
+    pub center_pending: Option<usize>,
 }
 
 impl Default for TechTreeState {
@@ -101,6 +103,7 @@ impl Default for TechTreeState {
             category_order: Vec::new(),
             hidden_categories: BTreeSet::new(),
             reset_pending: false,
+            center_pending: None,
         }
     }
 }
@@ -165,6 +168,7 @@ impl TechTreeState {
         self.pan = Vec2::ZERO;
         self.zoom = 1.0;
         self.reset_pending = true;
+        self.center_pending = None;
     }
 
     /// # Begin Open
@@ -191,6 +195,25 @@ pub struct TechTreeRoot;
 /// The scrollable viewport holding the chart.
 #[derive(Component)]
 pub struct TechTreeScroll;
+
+/// The scrollable Tech details panel.
+#[derive(Component)]
+pub struct TechInspector;
+
+/// Research and holder section of the Tech details panel.
+#[derive(Component)]
+pub struct TechInspectorKnowledge;
+
+/// Text showing the selected tech's research or holders.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechKnowledgeText {
+    Research,
+    Holders,
+}
+
+/// A prerequisite or unlock link inside the Tech details panel.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TechLink(pub usize);
 
 /// The chart content (canvas image plus cards and labels).
 #[derive(Component)]
@@ -247,6 +270,10 @@ pub struct InspectorChips(pub InspectorSection);
 /// Header summary line.
 #[derive(Component)]
 pub struct TechTreeSummary;
+
+/// Current Tech Tree zoom level in the header.
+#[derive(Component)]
+pub struct TechTreeZoomLabel;
 
 /// Host for the industry category reorder & visibility controls.
 #[derive(Component)]
@@ -858,7 +885,7 @@ pub fn tech_tree_root_bundle() -> impl Bundle {
             position_type: PositionType::Absolute,
             left: px(0),
             right: px(crate::FAVORITES_WIDTH),
-            top: px(52),
+            top: px(crate::framing::CONTENT_TOP),
             bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
             flex_direction: FlexDirection::Column,
             padding: UiRect::axes(px(16), px(10)),
@@ -988,6 +1015,8 @@ fn section_title(p: &mut ChildSpawnerCommands, title: &str, section: InspectorSe
 
 fn build_inspector(p: &mut ChildSpawnerCommands) {
     p.spawn((
+        TechInspector,
+        ScrollPosition::default(),
         Node {
             width: px(312),
             flex_shrink: 0.0,
@@ -995,13 +1024,17 @@ fn build_inspector(p: &mut ChildSpawnerCommands) {
             row_gap: px(4),
             padding: UiRect::all(px(12)),
             border: UiRect::all(px(2)),
+            min_height: px(0),
             overflow: Overflow::scroll_y(),
             ..default()
         },
         BackgroundColor(hex(CREAM)),
         BorderColor::all(hex(INK)),
     ))
-    .with_children(|d| {
+    .with_children(|outer| {
+        // Keep the contents at their natural height so the panel can scroll.
+        outer.spawn(Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0, ..default() })
+            .with_children(|d| {
         d.spawn((label("Tech details", 20.0, INK), InspectorText::Title));
         d.spawn((
             Node { align_self: AlignSelf::FlexStart, padding: UiRect::axes(px(6), px(1)), border: UiRect::all(px(1)), display: Display::None, ..default() },
@@ -1012,6 +1045,18 @@ fn build_inspector(p: &mut ChildSpawnerCommands) {
         .with_child((label("", 12.0, INK), InspectorText::Status));
         d.spawn((label("Click a tech card to trace its prerequisites and unlocks.", 13.0, MUTED), InspectorText::Meta));
         d.spawn((label("", 13.0, INK), InspectorText::Description));
+        d.spawn((
+            TechInspectorKnowledge,
+            Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(3), display: Display::None, margin: UiRect::top(px(6)), ..default() },
+        ))
+        .with_children(|k| {
+            k.spawn((Node { padding: UiRect::bottom(px(2)), border: UiRect::bottom(px(1)), width: percent(100), ..default() }, BorderColor::all(hex(RULE_INK))))
+                .with_child(label("Most research", 13.0, MUTED));
+            k.spawn((label("", 12.0, INK), TechKnowledgeText::Research));
+            k.spawn((Node { margin: UiRect::top(px(6)), padding: UiRect::bottom(px(2)), border: UiRect::bottom(px(1)), width: percent(100), ..default() }, BorderColor::all(hex(RULE_INK))))
+                .with_child(label("Held by", 13.0, MUTED));
+            k.spawn((label("", 12.0, INK), TechKnowledgeText::Holders));
+        });
         for (title, section, empty) in [
             ("Prerequisites", InspectorSection::Prerequisites, "None: a root tech"),
             ("Unlocks", InspectorSection::Unlocks, "No further techs"),
@@ -1023,11 +1068,6 @@ fn build_inspector(p: &mut ChildSpawnerCommands) {
             d.spawn((InspectorChips(section), Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), width: percent(100), ..default() }));
             d.spawn((label(empty, 12.0, MUTED), InspectorText::Empty(section)));
         }
-        d.spawn(Node { margin: UiRect::top(px(10)), flex_direction: FlexDirection::Column, row_gap: px(3), ..default() })
-            .with_children(|k| {
-                k.spawn(label("Curves run upward from a prerequisite to the tech it unlocks.", 11.0, MUTED));
-                k.spawn(label("Dark ink: prerequisite discovered.  Grey: not yet.", 11.0, MUTED));
-                k.spawn(label("Terracotta: the selected tech's paths.", 11.0, HIGHLIGHT));
             });
     });
 }
@@ -1087,7 +1127,7 @@ fn build_categories_bar(p: &mut ChildSpawnerCommands, order: &[String], hidden: 
         small_cat_button(p, "Show All", UiAction::TechCategoriesShowAll, CREAM, INK);
     }
     p.spawn(Node { flex_grow: 1.0, ..default() });
-    p.spawn(label("Drag canvas to pan  |  Wheel: scroll / Ctrl+Wheel: zoom", 11.0, MUTED));
+    p.spawn(label("Drag to pan  |  Wheel: zoom  |  Shift+Wheel: scroll  |  Alt+Wheel: scroll sideways", 11.0, MUTED));
 }
 
 /// Spawns the whole Tech Tree screen.
@@ -1105,7 +1145,7 @@ pub fn spawn_tech_tree_screen(
     commands.spawn(tech_tree_root_bundle()).with_children(|root| {
         // Header.
         root.spawn((
-            Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(10), padding: UiRect::bottom(px(6)), border: UiRect::bottom(px(2)), ..default() },
+            Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(6), padding: UiRect::bottom(px(6)), border: UiRect::bottom(px(2)), ..default() },
             BorderColor::all(hex(INK)),
         ))
         .with_children(|h| {
@@ -1115,8 +1155,34 @@ pub fn spawn_tech_tree_screen(
                 // The full tree's summary is long; keep the title on one line.
                 TextLayout::no_wrap(),
             ));
-            h.spawn((label("", 13.0, MUTED), TechTreeSummary));
-            h.spawn(Node { flex_grow: 1.0, ..default() });
+            h.spawn((label("", 13.0, MUTED), TechTreeSummary, Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), ..default() }));
+            h.spawn(Node { align_items: AlignItems::Center, column_gap: px(4), flex_shrink: 0.0, ..default() })
+                .with_children(|z| {
+                    for (text, factor) in [("-", 0.8), ("+", 1.25)] {
+                        if factor > 1.0 {
+                            z.spawn((
+                                Node { width: px(52), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                                children![(Text::new(format!("{:.0}%", zoom * 100.0)), TextLayout::no_wrap(), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(hex(INK)), TechTreeZoomLabel)],
+                            ));
+                        }
+                        let mut b = z.spawn((
+                            Button,
+                            UiAction::TechZoom(factor > 1.0),
+                            Node {
+                                width: px(32),
+                                height: px(34),
+                                border: UiRect::all(px(2)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            BorderColor::all(hex(INK)),
+                            BackgroundColor(hex(CREAM)),
+                        ));
+                        b.with_child((Text::new(text), TextLayout::no_wrap(), TextFont { font_size: FontSize::Px(20.0), ..default() }, TextColor(hex(INK)), bevy::picking::Pickable::IGNORE));
+                    }
+                });
             button(h, "Reset View", UiAction::TechResetView, 98.0);
             legend_item(h, TechStatus::Discovered);
             legend_item(h, TechStatus::Available);
@@ -1226,6 +1292,7 @@ pub struct TechTreeUi<'w, 's> {
     status_badge: Query<'w, 's, (&'static mut BackgroundColor, &'static mut Node), With<InspectorStatusBadge>>,
     chips: Query<'w, 's, (Entity, &'static InspectorChips)>,
     summaries: Query<'w, 's, &'static mut Text, (With<TechTreeSummary>, Without<TechCardText>, Without<InspectorText>)>,
+    zoom_labels: Query<'w, 's, &'static mut Text, (With<TechTreeZoomLabel>, Without<TechTreeSummary>, Without<TechCardText>, Without<InspectorText>)>,
 }
 
 fn set_text(t: &mut Text, s: &str) {
@@ -1239,6 +1306,7 @@ fn chip(p: &mut ChildSpawnerCommands, t: &TechSnapshot) {
     p.spawn((
         Button,
         UiAction::SelectTech(t.id),
+        TechLink(t.id),
         Node { align_items: AlignItems::Center, column_gap: px(5), padding: UiRect::axes(px(7), px(3)), border: UiRect::all(px(1)), ..default() },
         BorderColor::all(hex(INK)),
         BackgroundColor(hex(CREAM)),
@@ -1280,6 +1348,9 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
         }
         mem.spawned = false;
         mem.was_open = false;
+        if ui.state.center_pending.is_some() {
+            ui.state.center_pending = None;
+        }
         return;
     }
     let techs = &ui.snapshot.techs;
@@ -1442,6 +1513,22 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
         }
     }
 
+    if let Some(id) = ui.state.center_pending {
+        if let Some(card) = mem.layout.card(id).copied() {
+            for computed in ui.scrolls.iter() {
+                let view = computed.size * computed.inverse_scale_factor;
+                if view.x > 1.0 && view.y > 1.0 {
+                    let chart = Vec2::new(mem.layout.width, mem.layout.height);
+                    ui.state.pan = pan_to_center(&card, ui.state.zoom, chart, view);
+                    mem.bottom_pending = false;
+                    ui.state.center_pending = None;
+                }
+            }
+        } else {
+            ui.state.center_pending = None;
+        }
+    }
+
     for computed in ui.scrolls.iter() {
         let view = Vec2::new(computed.size.x, computed.size.y) * computed.inverse_scale_factor;
         if view.x > 1.0 && view.y > 1.0 {
@@ -1469,6 +1556,10 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
     );
     for mut t in ui.summaries.iter_mut() {
         set_text(&mut t, &summary);
+    }
+    let zoom_label = format!("{:.0}%", ui.state.zoom * 100.0);
+    for mut t in ui.zoom_labels.iter_mut() {
+        set_text(&mut t, &zoom_label);
     }
 
     // Inspector, rebuilt only when the selection or statuses change.
@@ -1586,11 +1677,65 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
     }
 }
 
+/// # Zoom Tech Tree
+///
+/// Multiplies the Tech Tree zoom by [factor], clamps it to [MIN_ZOOM]..=2,
+/// and keeps the chart point under the viewport center fixed. [view] and
+/// [chart] measure the viewport and chart for the anchor.
+fn apply_zoom(
+    state: &mut TechTreeState,
+    factor: f32,
+    scrolls: &Query<(&ComputedNode, &UiGlobalTransform), With<TechTreeScroll>>,
+    contents: &Query<&ComputedNode, With<TechTreeContent>>,
+) {
+    let old_zoom = state.zoom;
+    let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, 2.0);
+    if new_zoom == old_zoom {
+        return;
+    }
+    if let (Some(view), Some(chart)) = (scrolls.iter().next(), contents.iter().next()) {
+        let scale = view.0.inverse_scale_factor;
+        state.pan = pan_after_zoom(state.pan, old_zoom, new_zoom, chart.size * chart.inverse_scale_factor, view.0.size * scale);
+    }
+    state.zoom = new_zoom;
+}
+
+/// # Zoom Buttons
+///
+/// Handles the header's zoom out and zoom in buttons while the Tech Tree
+/// is open. [activate] identifies the clicked button through its parents.
+pub fn on_zoom_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mut state: ResMut<TechTreeState>,
+    scrolls: Query<(&ComputedNode, &UiGlobalTransform), With<TechTreeScroll>>,
+    contents: Query<&ComputedNode, With<TechTreeContent>>,
+) {
+    if activate.original_event_target() != activate.entity || activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    if let Ok(UiAction::TechZoom(zoom_in)) = actions.get(entity) {
+        if state.open {
+            apply_zoom(&mut state, if *zoom_in { 1.25 } else { 0.8 }, &scrolls, &contents);
+        }
+    }
+}
+
+/// # Scroll Tech Tree
+///
 /// Pans and zooms the Tech Tree chart with mouse drag and mouse wheel.
 ///
 /// Dragging inside the chart viewport with left, middle, or right mouse
-/// button pans freely; mouse wheel scrolls vertically (Shift+wheel
-/// horizontally, Ctrl+wheel zooms 0.1x..2.0x).
+/// button pans freely; mouse wheel over the chart zooms 0.1x..2.0x.
+/// Shift+wheel scrolls vertically and Alt+wheel scrolls horizontally.
 #[allow(clippy::too_many_arguments)]
 pub fn scroll_tech_tree(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
@@ -1637,7 +1782,7 @@ pub fn scroll_tech_tree(
         *drag_last = None;
     }
 
-    // Wheel pan / Ctrl+wheel zoom.
+    // The wheel zooms over the chart; Shift and Alt scroll instead.
     let (mut dx, mut dy) = (0.0, 0.0);
     for w in wheel.read() {
         let scale = match w.unit {
@@ -1647,29 +1792,197 @@ pub fn scroll_tech_tree(
         dx += w.x * scale;
         dy += w.y * scale;
     }
-    if dx == 0.0 && dy == 0.0 {
+    if !in_viewport || (dx == 0.0 && dy == 0.0) {
         return;
     }
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    if ctrl {
-        let factor = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
-        let old_zoom = state.zoom;
-        let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, 2.0);
-        // Keep the chart point under the viewport center fixed.
-        if let (Some(view), Some(chart)) = (scrolls.iter().next(), contents.iter().next()) {
-            let scale = view.0.inverse_scale_factor;
-            state.pan = pan_after_zoom(state.pan, old_zoom, new_zoom, chart.size * chart.inverse_scale_factor, view.0.size * scale);
-        }
-        state.zoom = new_zoom;
-        return;
-    }
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)
+        || keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    if shift && dx == 0.0 {
-        dx = dy;
-        dy = 0.0;
+    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    if !ctrl && (shift || alt) {
+        if alt && dx == 0.0 {
+            dx = dy;
+            dy = 0.0;
+        }
+        state.pan.x += dx;
+        state.pan.y += dy;
+        return;
     }
+    // Horizontal trackpad or tilt-wheel movement scrolls sideways.
     state.pan.x += dx;
-    state.pan.y += dy;
+    if dy != 0.0 {
+        let factor = 1.15_f32.powf(dy / 28.0);
+        apply_zoom(&mut state, factor, &scrolls, &contents);
+    }
+}
+
+/// # Pan To Center
+///
+/// Pan that puts [card] at the center of the viewport at [zoom], clamped
+/// to the chart's edges as every other pan is.
+pub fn pan_to_center(card: &CardRect, zoom: f32, chart: Vec2, view: Vec2) -> Vec2 {
+    let center = chart * 0.5;
+    let point = Vec2::new(card.x + card.w * 0.5, card.y + card.h * 0.5);
+    clamp_chart_pan(view * 0.5 - center - (point - center) * zoom, zoom, chart, view)
+}
+
+/// # Follow Tech Link
+///
+/// Selects the tech of a clicked prerequisite or unlock link in the
+/// details panel and requests that the chart center on it. Shows the
+/// tech's industry again if that industry was hidden.
+pub fn follow_tech_link(state: &mut TechTreeState, techs: &[TechSnapshot], id: usize) {
+    let Some(t) = techs.iter().find(|t| t.id == id) else { return };
+    state.selected = Some(id);
+    state.hidden_categories.remove(&industry_of(t));
+    state.center_pending = Some(id);
+}
+
+/// # Tech Link Click
+///
+/// Handles clicks on prerequisite and unlock links inside Tech details.
+/// Clicking a card on the chart only selects that card.
+pub fn on_tech_link(
+    activate: On<bevy::picking::events::PointerClick>,
+    links: Query<&TechLink>,
+    parents: Query<&ChildOf>,
+    mut state: ResMut<TechTreeState>,
+    snapshot: Res<SimSnapshot>,
+) {
+    if !state.open || activate.original_event_target() != activate.entity || activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    let mut entity = activate.entity;
+    loop {
+        if let Ok(link) = links.get(entity) {
+            follow_tech_link(&mut state, &snapshot.techs, link.0);
+            return;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+}
+
+/// # Knowledge Lines
+///
+/// The research and holder text for [d], in that order.
+pub fn knowledge_lines(d: &crate::sim_bridge::TechDetailsSnapshot) -> (String, String) {
+    let research = if d.start {
+        "Known from the start".to_string()
+    } else if d.leaders.is_empty() {
+        "No experience gathered".to_string()
+    } else {
+        let progress = if d.cost > 0.0 { (d.experience / d.cost * 100.0).clamp(0.0, 100.0) } else { 100.0 };
+        let amount = format!("{} / {} ({:.0}%)", fmt_num(d.experience), fmt_num(d.cost), progress);
+        d.leaders.iter().map(|name| format!("{name}\n{amount}")).collect::<Vec<_>>().join("\n")
+    };
+    let holders = if d.everyone {
+        "Everyone".to_string()
+    } else if d.holders.is_empty() {
+        "Nobody yet".to_string()
+    } else {
+        let mut s = d.holders.join("\n");
+        if let Some(spread) = d.spread {
+            s.push_str(&format!("\nSpreading to the market: {:.0}%", (spread * 100.0).clamp(0.0, 100.0)));
+        }
+        s
+    };
+    (research, holders)
+}
+
+/// # Watch Tech Details
+///
+/// Tells the simulation thread which tech to capture when the open Tech
+/// Tree's selection changes, and to stop when it closes.
+pub fn sync_tech_details(
+    state: Res<TechTreeState>,
+    mode: Res<State<crate::AppMode>>,
+    bridge: Option<ResMut<crate::sim_bridge::ThreadedSim>>,
+    mut watched: Local<Option<usize>>,
+) {
+    let Some(mut bridge) = bridge else { return };
+    let want = if state.open && *mode.get() == crate::AppMode::Playing { state.selected } else { None };
+    if *watched != want {
+        *watched = want;
+        bridge.send(crate::sim_bridge::SimCommand::WatchTech(want));
+    }
+}
+
+/// # Refresh Tech Knowledge
+///
+/// Updates the details panel's research and holders in place, only showing
+/// data captured for the currently selected tech. Starts the panel at the
+/// top when the selection changes.
+#[allow(clippy::type_complexity)]
+pub fn refresh_tech_knowledge(
+    state: Res<TechTreeState>,
+    snapshot: Res<SimSnapshot>,
+    mut sections: Query<(Entity, &mut Node, Ref<TechInspectorKnowledge>)>,
+    mut texts: Query<(&TechKnowledgeText, &mut Text)>,
+    mut inspectors: Query<(Entity, &mut ScrollPosition), With<TechInspector>>,
+    mut last: Local<(Option<usize>, Option<Entity>)>,
+) {
+    if !state.open {
+        *last = (None, None);
+        return;
+    }
+    let entity = inspectors.iter().next().map(|(e, _)| e);
+    if *last != (state.selected, entity) {
+        *last = (state.selected, entity);
+        for (_, mut scroll) in inspectors.iter_mut() {
+            scroll.0 = Vec2::ZERO;
+        }
+    }
+    for (_, mut node, _) in sections.iter_mut() {
+        let want = if state.selected.is_some() { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+    let details = snapshot.tech_details.as_ref().filter(|d| Some(d.tech) == state.selected);
+    let (research, holders) = details.map(knowledge_lines).unwrap_or_else(|| ("Loading...".into(), "Loading...".into()));
+    for (kind, mut text) in texts.iter_mut() {
+        set_text(&mut text, match kind {
+            TechKnowledgeText::Research => &research,
+            TechKnowledgeText::Holders => &holders,
+        });
+    }
+}
+
+/// # Scroll Tech Details
+///
+/// Scrolls the Tech details panel when the wheel turns over it. The chart
+/// handles its own wheel events for zooming.
+pub fn scroll_tech_details(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    state: Res<TechTreeState>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut inspectors: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<TechInspector>>,
+) {
+    let mut dy = 0.0;
+    for w in wheel.read() {
+        dy += match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 28.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        };
+    }
+    if dy == 0.0 || !state.open {
+        return;
+    }
+    let Some(c) = windows.single().ok().and_then(|w| w.cursor_position()) else { return };
+    for (node, tf, mut scroll) in inspectors.iter_mut() {
+        let half = node.size * node.inverse_scale_factor * 0.5;
+        let center = tf.translation * node.inverse_scale_factor;
+        if (c.x - center.x).abs() <= half.x && (c.y - center.y).abs() <= half.y {
+            let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0);
+            let next = (scroll.0.y - dy).clamp(0.0, max);
+            if scroll.0.y != next {
+                scroll.0.y = next;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2102,4 +2415,260 @@ mod pass2_polish_tests {
         assert!(st.reset_pending);
     }
 
+}
+
+#[cfg(test)]
+mod details_tests {
+    use super::*;
+    use crate::sim_bridge::{SimCommand, TechDetailsSnapshot, ThreadedSim};
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn selected_tech_captures_live_research_leaders_and_holders() {
+        let mut state = crate::scenario::load_example(0).unwrap();
+        let techs = crate::sim_bridge::capture_techs(&state);
+        let id = techs.iter().find(|t| !t.start).unwrap().id;
+        let start = techs.iter().find(|t| t.start).unwrap().id;
+        let mut ids: Vec<usize> = state.actors.firms.keys().copied().collect();
+        ids.sort_unstable();
+        assert!(ids.len() >= 3);
+        state.factuals.tech_tree.techs.get_mut(&id).unwrap().cost = 100.0;
+        state.market.tech.unlocked.remove(&id);
+        state.market.tech.experience.insert(id, 10.0);
+        for f in state.actors.firms.values_mut() {
+            f.dead = false;
+            f.tech.unlocked.remove(&id);
+            f.tech.experience.remove(&id);
+        }
+        let mut snap = SimSnapshot::capture(&state, "test", None);
+        assert!(snap.tech_details.is_none(), "no detail in a plain capture");
+
+        let a = state.actors.firms.get_mut(&ids[0]).unwrap();
+        a.tech.experience.insert(id, 25.0);
+        let a_name = a.name.clone();
+        let d = TechDetailsSnapshot::capture(&state, id).unwrap();
+        assert_eq!(d.leaders, vec![a_name.clone()]);
+        assert_eq!(d.experience, 25.0);
+        assert!(d.holders.is_empty());
+        assert_eq!(d.spread, None);
+        assert!(knowledge_lines(&d).0.contains("25 / 100 (25%)"));
+
+        state.market.tech.experience.insert(id, 40.0);
+        let d = TechDetailsSnapshot::capture(&state, id).unwrap();
+        assert_eq!(d.leaders, vec!["Market".to_string()]);
+        assert_eq!(d.experience, 40.0);
+
+        // A dead firm neither leads the research nor holds the tech.
+        let dead = state.actors.firms.get_mut(&ids[1]).unwrap();
+        dead.dead = true;
+        dead.tech.experience.insert(id, 90.0);
+        dead.tech.unlocked.insert(id);
+        let holder = state.actors.firms.get_mut(&ids[2]).unwrap();
+        holder.tech.unlocked.insert(id);
+        let holder_name = holder.name.clone();
+        state.market.tech_spread.insert(id, 0.35);
+        snap.attach_tech_details(&state, Some(id));
+        let d = snap.tech_details.clone().unwrap();
+        assert_eq!(d.tech, id);
+        assert_eq!(d.leaders, vec!["Market".to_string()]);
+        assert_eq!(d.holders, vec![holder_name.clone()]);
+        assert_eq!(d.spread, Some(0.35));
+        assert_eq!(knowledge_lines(&d).1, format!("{holder_name}\nSpreading to the market: 35%"));
+
+        state.market.tech.unlocked.insert(id);
+        let d = TechDetailsSnapshot::capture(&state, id).unwrap();
+        assert!(d.everyone && d.holders.is_empty());
+        assert_eq!(d.spread, None);
+        assert_eq!(knowledge_lines(&d).1, "Everyone");
+        let d = TechDetailsSnapshot::capture(&state, start).unwrap();
+        assert_eq!(knowledge_lines(&d).1, "Everyone");
+
+        snap.attach_tech_details(&state, None);
+        assert!(snap.tech_details.is_none());
+        assert!(TechDetailsSnapshot::capture(&state, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn worker_sends_tech_details_only_while_watched() {
+        let mut sim = ThreadedSim::new(0, true);
+        let wait = |sim: &mut ThreadedSim, pred: &dyn Fn(&SimSnapshot) -> bool| {
+            for _ in 0..1000 {
+                if let Some(s) = sim.poll() {
+                    if pred(&s) {
+                        return s;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("timed out waiting for the simulation thread");
+        };
+        let s = wait(&mut sim, &|_| true);
+        assert!(s.tech_details.is_none());
+        let id = s.techs[0].id;
+        sim.send(SimCommand::WatchTech(Some(id)));
+        let s = wait(&mut sim, &|s| s.tech_details.as_ref().is_some_and(|d| d.tech == id));
+        assert!(s.paused);
+        sim.send(SimCommand::StepOnce);
+        let day = s.day;
+        wait(&mut sim, &|s| s.day > day && s.tech_details.as_ref().is_some_and(|d| d.tech == id));
+        sim.send(SimCommand::WatchTech(None));
+        wait(&mut sim, &|s| s.tech_details.is_none());
+    }
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let state = crate::scenario::load_example(0).unwrap();
+        let mut snapshot = SimSnapshot::default();
+        snapshot.techs = crate::sim_bridge::capture_techs(&state);
+        world.insert_resource(snapshot);
+        world.insert_resource(TechTreeState::default());
+        world.init_resource::<TechTreeMemory>();
+        world.insert_resource(State::new(crate::AppMode::Playing));
+        world.run_system_once(setup_tech_tree).unwrap();
+        world.resource_mut::<TechTreeState>().open = true;
+        world.run_system_once(refresh_tech_tree).unwrap();
+        world.run_system_once(refresh_tech_tree).unwrap();
+        world
+    }
+
+    #[test]
+    fn following_a_detail_link_selects_and_centers_its_tech() {
+        let mut w = world();
+        let techs = w.resource::<SimSnapshot>().techs.clone();
+        let source = techs.iter().find(|t| !t.parents.is_empty()).unwrap().clone();
+        w.resource_mut::<TechTreeState>().selected = Some(source.id);
+        w.run_system_once(refresh_tech_tree).unwrap();
+        let parent = source.parents[0];
+        let links: Vec<TechLink> = w.query::<&TechLink>().iter(&w).copied().collect();
+        assert!(links.contains(&TechLink(parent)));
+
+        let view = Vec2::new(500.0, 400.0);
+        let chart_view = w.query_filtered::<Entity, With<TechTreeScroll>>().single(&w).unwrap();
+        w.entity_mut(chart_view).insert(ComputedNode {
+            size: view,
+            inverse_scale_factor: 1.0,
+            ..ComputedNode::DEFAULT
+        });
+        {
+            let mut state = w.resource_mut::<TechTreeState>();
+            state.zoom = 2.0;
+            state.hidden_categories.insert(industry_of(techs.iter().find(|t| t.id == parent).unwrap()));
+        }
+        w.resource_scope(|w: &mut World, mut state: Mut<TechTreeState>| {
+            follow_tech_link(&mut state, &w.resource::<SimSnapshot>().techs, parent);
+        });
+        assert_eq!(w.resource::<TechTreeState>().selected, Some(parent));
+        w.run_system_once(refresh_tech_tree).unwrap();
+        let state = w.resource::<TechTreeState>();
+        let mem = w.resource::<TechTreeMemory>();
+        let card = *mem.layout.card(parent).expect("hidden industry is shown again");
+        let chart = Vec2::new(mem.layout.width, mem.layout.height);
+        assert_eq!(state.center_pending, None);
+        assert_eq!(state.zoom, 2.0, "following a link keeps the zoom");
+        assert_eq!(state.pan, pan_to_center(&card, 2.0, chart, view));
+
+        // A card well inside a large chart lands exactly at the center.
+        let middle = CardRect { tech: 0, tier: 0, x: 900.0, y: 700.0, w: 200.0, h: 100.0 };
+        for zoom in [0.5, 1.0, 2.0] {
+            let chart = Vec2::new(3000.0, 2000.0);
+            let pan = pan_to_center(&middle, zoom, chart, view);
+            let shown = pan + chart * 0.5 + (Vec2::new(1000.0, 750.0) - chart * 0.5) * zoom;
+            assert!((shown - view * 0.5).length() < 0.01, "zoom {zoom}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn details_panel_shows_only_the_selected_tech_and_has_no_footer() {
+        let mut w = world();
+        let techs = w.resource::<SimSnapshot>().techs.clone();
+        let id = techs[0].id;
+        w.resource_mut::<TechTreeState>().selected = Some(id);
+        w.resource_mut::<SimSnapshot>().tech_details = Some(TechDetailsSnapshot {
+            tech: id,
+            everyone: true,
+            ..default()
+        });
+        w.run_system_once(refresh_tech_tree).unwrap();
+        w.run_system_once(refresh_tech_knowledge).unwrap();
+        let holder = |w: &mut World| {
+            w.query::<(&TechKnowledgeText, &Text)>()
+                .iter(w)
+                .find(|(k, _)| **k == TechKnowledgeText::Holders)
+                .unwrap()
+                .1
+                .0
+                .clone()
+        };
+        assert_eq!(holder(&mut w), "Everyone");
+        assert!(w.query::<&Text>().iter(&w).all(|t| !t.0.contains("Curves run upward") && !t.0.contains("Dark ink:")));
+
+        let inspector = w.query_filtered::<Entity, With<TechInspector>>().single(&w).unwrap();
+        w.entity_mut(inspector).get_mut::<ScrollPosition>().unwrap().0.y = 80.0;
+        w.resource_mut::<TechTreeState>().selected = Some(techs[1].id);
+        w.run_system_once(refresh_tech_knowledge).unwrap();
+        assert_eq!(holder(&mut w), "Loading...", "stale data from another tech is hidden");
+    }
+
+    #[test]
+    fn wheel_scrolls_details_only_when_over_the_details_panel() {
+        use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+        let mut app = App::new();
+        app.add_message::<MouseWheel>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(TechTreeState { open: true, ..default() })
+            .add_systems(Update, (scroll_tech_details, scroll_tech_tree).chain());
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::new(850.0, 300.0)));
+        let win = app.world_mut().spawn((window, bevy::window::PrimaryWindow)).id();
+        let details = app
+            .world_mut()
+            .spawn((
+                TechInspector,
+                ScrollPosition::default(),
+                ComputedNode {
+                    size: Vec2::new(300.0, 400.0),
+                    content_size: Vec2::new(300.0, 500.0),
+                    inverse_scale_factor: 1.0,
+                    ..ComputedNode::DEFAULT
+                },
+                UiGlobalTransform::from_xy(850.0, 300.0),
+            ))
+            .id();
+        app.world_mut().spawn((
+            TechTreeScroll,
+            ComputedNode { size: Vec2::new(600.0, 400.0), inverse_scale_factor: 1.0, ..ComputedNode::DEFAULT },
+            UiGlobalTransform::from_xy(300.0, 300.0),
+        ));
+        let send = |app: &mut App, unit: MouseScrollUnit, y: f32| {
+            app.world_mut().write_message(MouseWheel {
+                unit,
+                x: 0.0,
+                y,
+                window: win,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+            app.update();
+        };
+        let offset = |app: &App| app.world().get::<ScrollPosition>(details).unwrap().0.y;
+
+        send(&mut app, MouseScrollUnit::Line, -1.0);
+        assert_eq!(offset(&app), 28.0);
+        assert_eq!(app.world().resource::<TechTreeState>().zoom, 1.0);
+        send(&mut app, MouseScrollUnit::Pixel, -500.0);
+        assert_eq!(offset(&app), 100.0, "clamped at the bottom");
+        send(&mut app, MouseScrollUnit::Line, 1.0);
+        assert_eq!(offset(&app), 72.0);
+
+        app.world_mut().get_mut::<Window>(win).unwrap().set_cursor_position(Some(Vec2::new(300.0, 300.0)));
+        send(&mut app, MouseScrollUnit::Line, 1.0);
+        assert_eq!(offset(&app), 72.0, "wheel over the chart leaves details alone");
+        assert!(app.world().resource::<TechTreeState>().zoom > 1.0);
+
+        app.world_mut().get_mut::<Window>(win).unwrap().set_cursor_position(Some(Vec2::new(850.0, 300.0)));
+        app.world_mut().get_mut::<ComputedNode>(details).unwrap().content_size.y = 300.0;
+        send(&mut app, MouseScrollUnit::Line, -1.0);
+        assert_eq!(offset(&app), 0.0, "content shorter than the panel does not scroll");
+    }
 }

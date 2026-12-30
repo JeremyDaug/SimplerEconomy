@@ -158,7 +158,7 @@ fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32
             border: UiRect::all(px(1)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            padding: UiRect::horizontal(px(8)),
+            padding: UiRect::horizontal(px(5)),
             flex_shrink: 0.0,
             ..default()
         },
@@ -534,7 +534,7 @@ pub fn expanded_root_bundle() -> impl Bundle {
             position_type: PositionType::Absolute,
             left: px(0),
             right: px(crate::FAVORITES_WIDTH),
-            top: px(52),
+            top: px(crate::framing::CONTENT_TOP),
             bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
             display: Display::Flex,
             flex_direction: FlexDirection::Column,
@@ -609,6 +609,7 @@ fn kpi_card(p: &mut ChildSpawnerCommands, title: &str, i: usize) {
         Node {
             flex_grow: 1.0,
             flex_basis: px(0),
+            min_width: px(0),
             flex_direction: FlexDirection::Column,
             padding: UiRect::axes(px(10), px(6)),
             row_gap: px(2),
@@ -622,7 +623,13 @@ fn kpi_card(p: &mut ChildSpawnerCommands, title: &str, i: usize) {
     .with_children(|c| {
         c.spawn(label(title, 12.0, MUTED));
         c.spawn((label("-", 22.0, INK), ExpandedText::Kpi(i)));
-        c.spawn((label("", 12.0, MUTED), ExpandedText::KpiSub(i)));
+        c.spawn((
+            Text::new(""),
+            TextFont { font_size: FontSize::Px(11.0), ..default() },
+            TextColor(hex(MUTED)),
+            bevy::picking::Pickable::IGNORE,
+            ExpandedText::KpiSub(i),
+        ));
     });
 }
 
@@ -993,7 +1000,9 @@ pub fn build_expanded(
         Node {
             width: percent(100),
             align_items: AlignItems::Center,
-            column_gap: px(6),
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(3),
+            row_gap: px(4),
             padding: UiRect::bottom(px(6)),
             border: UiRect::bottom(px(2)),
             ..default()

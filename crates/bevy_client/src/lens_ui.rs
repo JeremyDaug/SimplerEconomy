@@ -296,7 +296,7 @@ pub fn refresh_lens_ui(
     for (kind, mut tf, mut vis) in labels.iter_mut() {
         if let UiText::FlockLabel(slot) = kind {
             match flock_place.get(slot).copied().flatten() {
-                Some((x, y)) if lens_on => {
+                Some((x, y)) if lens_on && y >= crate::framing::CONTENT_TOP => {
                     crate::move_label(&mut tf, x, y);
                     if *vis != Visibility::Inherited {
                         *vis = Visibility::Inherited;
