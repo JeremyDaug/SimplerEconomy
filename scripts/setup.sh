@@ -3,6 +3,13 @@
 # Checks for Rust, installs if needed, builds, tests, and runs the visualizer.
 set -e
 
+with_bevy=0
+for arg in "$@"; do
+    if [ "$arg" = "--bevy" ]; then
+        with_bevy=1
+    fi
+done
+
 echo "=== SimplerEconomy Setup ==="
 
 # Check for Rust
@@ -23,6 +30,12 @@ fi
 echo ""
 echo "=== Building ==="
 cargo build --release --example visualizer
+
+if [ "$with_bevy" -eq 1 ]; then
+    echo ""
+    echo "=== Building Bevy Client ==="
+    cargo build --release -p bevy_client --bin bevy_client
+fi
 
 echo ""
 echo "=== Testing ==="
