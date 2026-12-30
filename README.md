@@ -37,6 +37,8 @@ Cargo runs use the source tree's `data` and `assets` folders when those folders 
 cargo run --release -p bevy_client
 ```
 
+To run an existing release build, use `./scripts/run-bevy.sh` or `scripts\run-bevy.bat`. `./scripts/setup.sh --bevy` and `scripts\setup.bat --bevy` also build the Bevy client during setup.
+
 You can also build a portable Bevy package in `dist-bevy-client/`:
 
 - Linux/macOS: `./scripts/build-portable-bevy.sh`, then `./dist-bevy-client/bevy_client`
@@ -55,7 +57,7 @@ See [scripts/README.md](scripts/README.md) for all Bevy and visualizer scripts.
 - **Tech Tree**: view technologies and their prerequisites.
 - **Actors**: view households, firms, governments, and institutions and their relationships.
 
-The **Report** button prepares a bug report or suggestion as a GitHub issue or an email. You review and send it yourself; the game does not send reports automatically. At startup, the game checks GitHub for a newer release and shows a dismissible notice on the title screen if one is available.
+The **Report** button prepares a bug report or suggestion as a GitHub issue. You review and send it yourself; the game does not send reports automatically. At startup, the game checks GitHub for a newer release and shows a dismissible notice on the title screen if one is available.
 
 ## Running the visualizer
 
