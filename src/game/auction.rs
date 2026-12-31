@@ -344,7 +344,7 @@ pub fn default_intents(
     // Each actor's coin is read once for the day, not once per good.
     let pop_coin: Vec<f64> = pops.iter().map(|pop| principal.map(|c| pop.holding(c)).unwrap_or(0.0)).collect();
     let firm_coin: Vec<f64> = firms.iter().map(|firm| principal.map(|c| firm.holding(c)).unwrap_or(0.0)).collect();
-    let restricted_shares: std::collections::HashSet<usize> = firms
+    let restricted_shares: crate::game::util::HashSet<usize> = firms
         .iter()
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))
@@ -501,7 +501,7 @@ pub fn run_auctions_with(
         by_good.entry(intent.good).or_default().push(intent);
     }
 
-    let restricted_shares: std::collections::HashSet<usize> = firms
+    let restricted_shares: crate::game::util::HashSet<usize> = firms
         .iter()
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))

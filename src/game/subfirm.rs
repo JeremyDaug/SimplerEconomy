@@ -4,7 +4,8 @@
 //! ascending-id iteration order, and mint subsidiary shares directly to the
 //! owning firm via live share units.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::config::SubfirmConfig;
 use crate::game::econ_module::{complexity, is_exempt, is_support_process, oversight_complexity};
@@ -57,8 +58,8 @@ pub fn firm_io_goods(
     factuals: &Factuals,
     currencies: &[usize],
 ) -> (HashSet<usize>, HashSet<usize>) {
-    let mut inputs = HashSet::new();
-    let mut outputs = HashSet::new();
+    let mut inputs = HashSet::default();
+    let mut outputs = HashSet::default();
     for line in firm.production_lines() {
         let Some(proc) = factuals.get_process(line.process) else {
             continue;
@@ -382,7 +383,7 @@ pub fn execute_spinoff(
 
     // Transfer proportional required input stock for this process.
     if let Some(proc) = factuals.get_process(proc_id).cloned() {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for inp in &proc.inputs {
             if inp.good == TIME || inp.good == coin || !seen.insert(inp.good) {
                 continue;
@@ -425,7 +426,7 @@ pub fn run_spinoffs(
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
 
-    let mut own_complexities: HashMap<usize, f64> = HashMap::new();
+    let mut own_complexities: HashMap<usize, f64> = HashMap::default();
     for &id in &ids {
         if let Some(f) = firms.get(&id).filter(|f| !is_exempt(f, market)) {
             own_complexities.insert(id, complexity(f, factuals, None).total);
@@ -871,7 +872,7 @@ pub fn run_rescue_buyouts(
     };
 
     let mut results = Vec::new();
-    let mut handled: HashSet<usize> = HashSet::new();
+    let mut handled: HashSet<usize> = HashSet::default();
 
     for investor_id in ids {
         if handled.len() == distressed.len() {
@@ -1265,7 +1266,7 @@ pub fn absorb_parent_collapse_losses(
 pub fn liquidation_order(dead_ids: &[usize], firms: &HashMap<usize, Firm>) -> Vec<usize> {
     let dead_set: HashSet<usize> = dead_ids.iter().copied().collect();
     let mut in_degree: HashMap<usize, usize> = dead_ids.iter().map(|&id| (id, 0)).collect();
-    let mut edges: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut edges: HashMap<usize, Vec<usize>> = HashMap::default();
 
     for &parent_id in dead_ids {
         let Some(parent) = firms.get(&parent_id) else {
@@ -1502,7 +1503,7 @@ mod tests {
             parent
         };
         let pick = |factuals: &Factuals, market: &Market, parent: &Firm| {
-            let mut own = HashMap::new();
+            let mut own = HashMap::default();
             own.insert(1, complexity(parent, factuals, None).total);
             best_spinoff_candidate(parent, factuals, &market.ownership_graph, &own, &factuals.config.firm.subfirm, &market.currencies)
         };
@@ -1535,7 +1536,7 @@ mod tests {
         let mut firms: HashMap<usize, Firm> = [(1, centralized)].into_iter().collect();
         let child = execute_spinoff(1, c_idx, 7, &mut factuals, &mut market, &mut firms).expect("spinoff");
         assert_eq!(firms[&child].production_line_at(0).process, 10);
-        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::default(), &firms);
         let ctrl = graph.effective_control.get(&(1, child)).copied().unwrap_or(0.0);
         assert!(
             ctrl + 1e-12 >= factuals.config.firm.subfirm.internal_transfer_min_control,
@@ -1566,7 +1567,7 @@ mod tests {
         assert_eq!(created.len(), 1, "centralized parent directly founds a subsidiary");
         let child = created[0];
         assert_eq!(firms[&child].production_line_at(0).process, 10, "centralized parent founds its vertical plank supplier");
-        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::default(), &firms);
         let ctrl = graph.effective_control.get(&(1, child)).copied().unwrap_or(0.0);
         assert!(ctrl + 1e-12 >= factuals.config.firm.subfirm.internal_transfer_min_control, "ctrl {ctrl}");
 
@@ -1787,7 +1788,7 @@ mod tests {
         market.firms.insert(1);
         market.firms.insert(2);
         let mut firms: HashMap<usize, Firm> = [(1, parent), (2, child)].into_iter().collect();
-        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::default(), &firms);
 
         let before = firms[&1].holding(1) + firms[&2].holding(1);
         let moved = run_integrated_bailouts(&factuals, &market, &mut firms);

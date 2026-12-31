@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 
 #[allow(unused_imports)]
@@ -518,7 +518,7 @@ pub struct Firm {
     ///
     /// Keyed by the auctioned good. Updated after the day from sold +
     /// personal use of the derived good, capital cost 0.
-    pub auction_notes: std::collections::HashMap<usize, crate::game::auction_note::AuctionNote>,
+    pub auction_notes: crate::game::util::HashMap<usize, crate::game::auction_note::AuctionNote>,
     /// Intent this firm recorded for the next auction. Planning writes it.
     pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
     /// Shares currently issued. Whole units only. Set when shares are minted.
@@ -822,16 +822,16 @@ impl Firm {
             name,
             controlled: false,
             tech: crate::game::techtree::TechState::default(),
-            property: HashMap::new(),
+            property: HashMap::default(),
             pending_tax: 0.0,
             budget: FirmBudget::default(),
             last_budget: FirmBudget::default(),
             dead: false,
             starve_days: 0,
             reserve_target: 0.0,
-            day_offered: HashMap::new(),
-            day_sought: HashMap::new(),
-            day_bought: HashMap::new(),
+            day_offered: HashMap::default(),
+            day_sought: HashMap::default(),
+            day_bought: HashMap::default(),
             last_reserve_rate: 0.0,
             margins: Vec::new(),
             idle_run_days: 0,
@@ -840,38 +840,38 @@ impl Firm {
             costs: Vec::new(),
             capital_costs: Vec::new(),
             capital_seeded: false,
-            own_capital: HashMap::new(),
+            own_capital: HashMap::default(),
             starting_capital: None,
             held_days: 0,
             buffer_cost: 0.0,
             unmet_trend: None,
-            yields: HashMap::new(),
+            yields: HashMap::default(),
             strategy: FirmStrategy::default(),
             purse_cut: 0.0,
-            line_idle_days: HashMap::new(),
-            line_loss_days: HashMap::new(),
-            held_lines: HashMap::new(),
-            below_cost: HashSet::new(),
+            line_idle_days: HashMap::default(),
+            line_loss_days: HashMap::default(),
+            held_lines: HashMap::default(),
+            below_cost: HashSet::default(),
             deal: crate::game::deal::DealBook::default(),
-            price_modes: HashMap::new(),
+            price_modes: HashMap::default(),
             owner_pay: 0.0,
             owner_pay_multiple: None,
             profit_payout_share: None,
             excess_payout_share: None,
             reserve_days: None,
             prestige: 0.0,
-            quiet_days: HashMap::new(),
-            line_books: HashMap::new(),
+            quiet_days: HashMap::default(),
+            line_books: HashMap::default(),
             age: 0,
             calm_days: 0,
             settling: false,
             line_fund: 0.0,
             owner_funded: 0.0,
-            line_age: HashMap::new(),
+            line_age: HashMap::default(),
             research_budget: 0.0,
             research_focus: 1,
             profit_avg: None,
-            auction_notes: std::collections::HashMap::new(),
+            auction_notes: crate::game::util::HashMap::default(),
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
             draw_subfirm_dividends: true,
@@ -886,16 +886,16 @@ impl Firm {
             personality: crate::game::personality::Personality::default(),
             plan: crate::game::personality::FirmPlan::default(),
             line_log: Vec::new(),
-            input_gap: HashMap::new(),
+            input_gap: HashMap::default(),
             death: None,
             lines_added: 0,
             lines_dropped_idle: 0,
             lines_dropped_loss: 0,
-            batch_runs: HashMap::new(),
-            batch_tally: HashMap::new(),
-            catch_up: HashMap::new(),
-            catch_up_order: HashMap::new(),
-            chronic: HashMap::new(),
+            batch_runs: HashMap::default(),
+            batch_tally: HashMap::default(),
+            catch_up: HashMap::default(),
+            catch_up_order: HashMap::default(),
+            chronic: HashMap::default(),
             econ_modules: Vec::new(),
             storage_log: Default::default(),
             management: Default::default(),
@@ -1050,7 +1050,7 @@ impl Firm {
     /// lines can take. A missing process adds and takes nothing. A firm
     /// with fewer than two lines has none. Returns the units taken by good.
     pub fn own_supply(&self, factuals: &Factuals) -> HashMap<usize, f64> {
-        let mut total: HashMap<usize, f64> = HashMap::new();
+        let mut total: HashMap<usize, f64> = HashMap::default();
         for (_, good, units) in self.own_takes(factuals) {
             *total.entry(good).or_insert(0.0) += units;
         }
@@ -1066,7 +1066,7 @@ impl Firm {
     /// [`Self::own_supply`] that fall to that line. A process the firm does
     /// not run takes nothing. Returns the units by good.
     pub fn own_cover(&self, factuals: &Factuals, process: usize) -> HashMap<usize, f64> {
-        let mut cover: HashMap<usize, f64> = HashMap::new();
+        let mut cover: HashMap<usize, f64> = HashMap::default();
         for (taker, good, units) in self.own_takes(factuals) {
             if taker == process {
                 *cover.entry(good).or_insert(0.0) += units;
@@ -1088,7 +1088,7 @@ impl Firm {
         if self.production_line_count() < 2 {
             return taken;
         }
-        let mut pool: HashMap<usize, f64> = HashMap::new();
+        let mut pool: HashMap<usize, f64> = HashMap::default();
         for at in self.line_order(factuals) {
             let line = &self.production_line_at(at);
             let Some(process) = factuals.get_process(line.process) else {
@@ -1179,7 +1179,7 @@ impl Firm {
     /// `factuals` supplies the processes. A missing process adds nothing.
     /// Returns the sum.
     pub fn input_reserve(&self, factuals: &Factuals, market: &Market, floor: f64, days: f64) -> f64 {
-        let mut units: HashMap<usize, f64> = HashMap::new();
+        let mut units: HashMap<usize, f64> = HashMap::default();
         for (at, line) in self.production_lines().enumerate() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
@@ -1365,7 +1365,7 @@ impl Firm {
     /// Moves this firm's personality 10% of the way toward the
     /// share-weighted average of its current owners.
     pub fn produced_goods(&self, factuals: &Factuals) -> HashSet<usize> {
-        let mut goods = HashSet::new();
+        let mut goods = HashSet::default();
         for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
@@ -1835,7 +1835,7 @@ impl Firm {
     /// same way, and an optional bucket is listed when any member is. Any
     /// other good is left out.
     fn line_inputs(&self, process: &Process, optional: &[usize]) -> HashMap<usize, f64> {
-        let mut inputs = HashMap::new();
+        let mut inputs = HashMap::default();
         for input in &process.inputs {
             let listed = !input.is_optional() || input.members().iter().any(|good| optional.contains(good));
             if !listed {

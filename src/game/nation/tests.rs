@@ -1,6 +1,6 @@
 //! Tests for the nation.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
@@ -177,7 +177,7 @@ fn early_buy_and_firm_creation() {
     use crate::game::pop::SellOffer;
     use crate::game::market::Market;
     use crate::game::factuals::Factuals;
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     let mut nation = Nation::new(1, "Test");
     nation.modules.push(Module::PublicProvision {
@@ -204,7 +204,7 @@ fn early_buy_and_firm_creation() {
         SellOffer { seller: crate::game::actor::Actor::Pop(11), good: 1, amount: 3.0 },
     ];
     let factuals = Factuals::new();
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
 
     nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut [], &mut sales);
     assert!((nation.holding(1) - 4.0).abs() < 1e-9, "nation should have bought 4 units");
@@ -216,7 +216,7 @@ fn early_buy_and_firm_creation() {
     let mut proc = crate::game::process::Process::new(42, "make grain", 0);
     proc.outputs.push(crate::game::process::ProcessOutput::new(1, 1.0, false));
     factuals.processes.insert(42, proc);
-    let mut firms_map = HashMap::new();
+    let mut firms_map = HashMap::default();
     let mut next = 100;
     nation.ensure_owned_firms(&mut factuals, &mut market, &mut firms_map, &mut next);
     assert!(firms_map.is_empty(), "buy-and-resell module should not spawn a firm");
@@ -282,7 +282,7 @@ fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
         SellOffer { seller: Actor::Pop(10), good: bureaucracy, amount: 5.0 },
         SellOffer { seller: Actor::Firm(20), good: blades, amount: 5.0 },
     ];
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
 
     // 1. early_market_day clamps to pop's actual 4 units and deducts them.
     nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales);
@@ -382,7 +382,7 @@ fn missing_ruler_and_invalid_seller_do_not_destroy_coin() {
         SellOffer { seller: Actor::Institution(5), good: 1, amount: 5.0 },
         SellOffer { seller: Actor::Pop(999), good: 1, amount: 5.0 },
     ];
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let minted = nation.early_market_day(&market, &Factuals::new(), &mut offers, &mut [], &mut [], &mut sales);
     assert_eq!(minted, 0.0);
     assert_eq!(nation.debt, 0.0);
@@ -406,7 +406,7 @@ fn nation_property_decays_by_good_decay_rate() {
                 class: None,
                 decay_rate: rate,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 1.0,
                 volume: 0.0,
                 tags: Default::default(),
@@ -794,7 +794,7 @@ fn early_market_day_subtracts_existing_holding_and_partial_buys_when_short_on_co
     pop10.property.insert(grain, PopPRow::new(10.0));
     let mut pops = vec![pop10];
     let mut offers = vec![SellOffer { seller: Actor::Pop(10), good: grain, amount: 10.0 }];
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
 
     nation.early_market_day(&market, &Factuals::new(), &mut offers, &mut pops, &mut [], &mut sales);
     // Should partial-buy 2.5 units (spending all 5.0 coin) => holds 4.5 grain total.
@@ -968,7 +968,7 @@ fn repeated_military_purchases_do_not_ratchet_force() {
     firm.property.insert(blades, FirmPRow { quantity: 50.0, ..Default::default() });
     let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
     let mut firms = vec![firm];
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     for _ in 0..10 {
         let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: blades, amount: 50.0 }];
         nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None);
@@ -1022,7 +1022,7 @@ fn nation_market_day(
 ) {
     let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
     let mut firms: Vec<crate::game::firm::Firm> = Vec::new();
-    market.market_day(factuals, &mut pops, &mut firms, rng, &std::collections::HashSet::new(), Some(nation));
+    market.market_day(factuals, &mut pops, &mut firms, rng, &crate::game::util::HashSet::default(), Some(nation));
     market.move_prices(factuals);
 }
 
@@ -1112,7 +1112,7 @@ fn nation_military_buy_respects_asks_and_logs_bought_units() {
     // Day 1: the seller asks 1.5, above the nation's bid at the market price 1.0.
     let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: TEST_ARMOR, amount: 10.0 }];
     market.deal_asks.insert((Actor::Firm(20), TEST_ARMOR), 1.25);
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = crate::game::pop::ShopBook::default();
     nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, Some(&mut book));
     assert_eq!(nation.holding(TEST_ARMOR), 0.0, "priced out by an ask above its bid");
@@ -1587,7 +1587,7 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
     let mut offers = Vec::new();
     let mut pops = Vec::new();
     let mut firms = Vec::new();
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = crate::game::pop::ShopBook::default();
 
     nation.buy_admin_goods_booked(
@@ -1640,7 +1640,7 @@ fn review_laws_personality_spectrum_neutral_small_state_and_centralizing_interve
                 class: None,
                 decay_rate: 0.05,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 1.0,
                 volume: 0.0,
                 tags: Default::default(),
@@ -1757,7 +1757,7 @@ fn internal_bureaucracy_firm_spawns_syncs_target_and_has_losses_covered() {
         bureaucracy_cost: 0.0,
     });
 
-    let mut firms = HashMap::new();
+    let mut firms = HashMap::default();
     let mut next = 50usize;
     nation.ensure_owned_firms(&mut factuals, &mut market, &mut firms, &mut next);
     let b_id = nation.bureaucracy_firm.expect("bureaucracy firm spawned");
@@ -1910,7 +1910,7 @@ fn four_decrees_conserve_coin_apply_buffs_use_shorter_recess_and_lockout() {
     nation.personality.novelty = 0.0; // peacetime cooldown = 35 => decree recess = 17, lockout = 105
     nation.receive(coin, 1000.0); // safety_buffer = 30 * 10 = 300 => surplus = 700
 
-    let mut pops = HashMap::new();
+    let mut pops = HashMap::default();
     for (pid, hh, cash) in [(1usize, 10.0, 100.0), (2usize, 30.0, 200.0)] {
         let mut pop = crate::game::pop::Pop::new(pid);
         pop.demographics.household.count = hh;
@@ -1997,7 +1997,7 @@ fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
     }];
     let mut pops = Vec::new();
     let mut firms = vec![make_seller_firm()];
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let minted = nation.early_market_day_booked(
         &market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None,
     );
@@ -2027,7 +2027,7 @@ fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
         amount: 500.0,
     }];
     let mut firms2 = vec![make_seller_firm()];
-    let mut sales2 = HashMap::new();
+    let mut sales2 = HashMap::default();
     let _ = nation2.early_market_day_booked(
         &market, &factuals, &mut offers2, &mut pops, &mut firms2, &mut sales2, None,
     );
@@ -2060,7 +2060,7 @@ fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
         amount: 500.0,
     }];
     let mut firms3 = vec![make_seller_firm()];
-    let mut sales3 = HashMap::new();
+    let mut sales3 = HashMap::default();
     let debt_before = nation3.debt;
     let minted3 = nation3.early_market_day_booked(
         &market, &factuals, &mut offers3, &mut pops, &mut firms3, &mut sales3, None,
@@ -2277,7 +2277,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     assert!(crisis.in_budgetary_crisis() && !crisis.in_full_default());
     let mut pops = vec![seller.clone()];
     let mut firms = Vec::new();
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut offers = mk_offers();
     let debt_before = crisis.debt;
     let minted = crisis.buy_admin_goods_booked(
@@ -2325,7 +2325,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
         owned_firm: None,
         allow_debt: true,
     });
-    let mut firms_map = HashMap::new();
+    let mut firms_map = HashMap::default();
     let mut next = 50usize;
     nation.ensure_owned_firms(&mut factuals2, &mut market2, &mut firms_map, &mut next);
     // Attach a state-owned firm to the PublicProvision module directly.
@@ -2368,7 +2368,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     assert!(minted > 0.0, "outside crisis loss coverage may borrow");
 
     // (c) pay_soldiers_bounded
-    let mut soldiers = HashMap::new();
+    let mut soldiers = HashMap::default();
     let mut soldier = crate::game::pop::Pop::new(7);
     soldier.role = crate::game::pop::PopRole::Soldier;
     soldiers.insert(7, soldier);
@@ -2463,7 +2463,7 @@ fn goodwill_disbursement_still_reachable_after_daily_ruler_dividends() {
         st.revenue_ema = 5.0;
     }
 
-    let mut pops: HashMap<usize, crate::game::pop::Pop> = HashMap::new();
+    let mut pops: HashMap<usize, crate::game::pop::Pop> = HashMap::default();
     pops.insert(9, crate::game::pop::Pop::new(9));
 
     let buffer_target = (nation.revenue_ema * nation.personality.gov_buffer_days()).max(10.0);
@@ -2506,7 +2506,7 @@ fn provision_resale_counts_as_listed_when_the_nation_also_keeps_the_same_good() 
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
             tags: Default::default(),
@@ -2549,7 +2549,7 @@ fn provision_resale_counts_as_listed_when_the_nation_also_keeps_the_same_good() 
     let mut firms: Vec<crate::game::firm::Firm> = Vec::new();
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
     // Panicked at deals.rs salability assert before the early_sales fix.
-    market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), Some(&mut nation));
+    market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), Some(&mut nation));
     let row = &market.goods[&17];
     assert!(pops[1].holding(17) > 0.0, "the buyer bought the nation's re-listed blades");
     assert!(row.volume > row.offered, "volume {} counts the re-listed units twice, offered {}", row.volume, row.offered);
@@ -2571,7 +2571,7 @@ fn locked_foreign_borrow_prints_then_unlock_switches() {
     tree.insert_techs(BTreeMap::from([(100, root), (2, locked)])).unwrap();
 
     let mut market = Market::new(1);
-    let mut firms: HashMap<usize, crate::game::firm::Firm> = HashMap::new();
+    let mut firms: HashMap<usize, crate::game::firm::Firm> = HashMap::default();
     let mut nation = Nation::new(1, "test");
     nation.receive(9, 20.0); // thin treasury
     nation.revenue_ema = 200.0; // room to borrow before the cap

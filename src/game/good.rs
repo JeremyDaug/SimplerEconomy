@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -607,7 +607,7 @@ impl Good {
     /// Returns the goods keyed by id. A repeated id is [`GoodLoadError::Duplicate`].
     pub fn load_from_toml(text: &str) -> Result<HashMap<usize, Good>, GoodLoadError> {
         let file: GoodsFile = toml::from_str(text).map_err(GoodLoadError::Toml)?;
-        let mut goods = HashMap::new();
+        let mut goods = HashMap::default();
         for good in file.goods {
             if goods.contains_key(&good.id) {
                 return Err(GoodLoadError::Duplicate(good.id));

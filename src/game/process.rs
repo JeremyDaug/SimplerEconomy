@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -625,11 +625,11 @@ impl Process {
         let (mut input_bonus, mut throughput_bonus, mut output_bonus) = bonuses;
         // Go through optionals, finding the shortest possible and collecting bonuses along
         // the way.
-        let mut optional_iters = HashMap::new();
+        let mut optional_iters = HashMap::default();
         let mut shortest = target.unwrap_or(f64::INFINITY);
         // The one member each optional bucket slot with effects draws this
         // leg, by the slot's place in the recipe.
-        let mut leads: HashMap<usize, usize> = HashMap::new();
+        let mut leads: HashMap<usize, usize> = HashMap::default();
         for (at, optional) in self.inputs.iter().enumerate() {
             if !optional.is_optional() || matches!(optional.input_type, InputType::Factor) {
                 continue;
@@ -692,9 +692,9 @@ impl Process {
         // With final target gotten after bonuses, complete up to that shortest step.
         let mut result = ProcessResult {
             iterations: shortest,
-            changes: HashMap::new(),
-            spent: HashMap::new(),
-            used_inputs: HashMap::new(),
+            changes: HashMap::default(),
+            spent: HashMap::default(),
+            used_inputs: HashMap::default(),
             effects: Vec::new(),
             missing_goods: Vec::new(),
         };
@@ -887,7 +887,7 @@ fn draw(buyer: u64, good: u64, salt: u64) -> f64 {
 pub fn fold_bucket_claims<'a>(
     processes: impl IntoIterator<Item = &'a Process>, claimed: &mut HashMap<usize, f64>,
 ) {
-    let mut done: HashSet<Vec<usize>> = HashSet::new();
+    let mut done: HashSet<Vec<usize>> = HashSet::default();
     for process in processes {
         for input in &process.inputs {
             if !input.is_bucket() || !done.insert(input.bucket.clone()) {
@@ -993,9 +993,9 @@ impl ProcessResult {
     pub fn empty() -> Self {
         Self {
             iterations: 0.0,
-            changes: HashMap::new(),
-            spent: HashMap::new(),
-            used_inputs: HashMap::new(),
+            changes: HashMap::default(),
+            spent: HashMap::default(),
+            used_inputs: HashMap::default(),
             effects: Vec::new(),
             missing_goods: Vec::new(),
         }
@@ -1584,7 +1584,7 @@ impl Process {
         goods: &HashMap<usize, Good>,
     ) -> Result<HashMap<usize, Process>, ProcessLoadError> {
         let file: ProcessesFile = toml::from_str(text).map_err(ProcessLoadError::Toml)?;
-        let mut processes = HashMap::new();
+        let mut processes = HashMap::default();
         for row in file.processes {
             if processes.contains_key(&row.id) {
                 return Err(ProcessLoadError::Duplicate(row.id));
@@ -1625,7 +1625,7 @@ impl ProcessFile {
 /// [`Process::categories`]. Each is trimmed. A blank tag or a repeat is an
 /// invalid process. Returns the trimmed tags.
 fn check_categories(process: usize, categories: Vec<String>) -> Result<Vec<String>, ProcessLoadError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut tags = Vec::with_capacity(categories.len());
     for tag in categories {
         let tag = tag.trim().to_string();
@@ -1683,7 +1683,7 @@ impl ProcessInputFile {
                 )));
             }
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for &good in &members {
             check_process_good(process, good, goods)?;
             if !seen.insert(good) {
@@ -1833,7 +1833,7 @@ mod processes {
             InputEffect, InputType, Process, ProcessEffect, ProcessInput, ProcessOutput, ProcessTag,
         },
     };
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
     // --- Minimal helpers to keep tests readable ---
 
     static REQ_GOOD: usize = 10;
@@ -1906,7 +1906,7 @@ mod processes {
         fn test_without_factors() {
             let process = make_process();
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(FACTOR_GOOD, 1.0);
 
@@ -1926,7 +1926,7 @@ mod processes {
             let process =
                 make_process().with_input(make_input(FACTOR_GOOD, 1.0, false, InputType::Factor));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             // Initial check, no factors, returns None
@@ -1975,7 +1975,7 @@ mod processes {
                     vec![OPTOUT_EFFECT.clone()],
                 ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             // Initial check, no factors, returns baseline.
@@ -2031,7 +2031,7 @@ mod processes {
         fn return_empty_result_correctly() {
             let process = make_process();
 
-            let available = HashMap::new();
+            let available = HashMap::default();
 
             let factuals = make_factuals(vec![]);
             let result = process.do_process_leg(&available, None, (1.0, 1.0, 1.0), &factuals);
@@ -2046,7 +2046,7 @@ mod processes {
         fn return_complete_success_on_simple_process() {
             let process = make_process();
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             let factuals = make_factuals(vec![]);
@@ -2065,7 +2065,7 @@ mod processes {
             let process =
                 make_process().with_input(make_input(CAPITAL_GOOD, 1.0, true, InputType::Capital));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(CAPITAL_GOOD, 100.0);
 
@@ -2090,7 +2090,7 @@ mod processes {
                 InputType::Consumed,
             ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(CONSUMED_GOOD, 100.0);
 
@@ -2120,7 +2120,7 @@ mod processes {
                 InputType::Destroyed,
             ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 50.0);
             available.insert(CAPITAL_GOOD, 100.0);
 
@@ -2146,7 +2146,7 @@ mod processes {
                 vec![OPTIN_EFFECT.clone()],
             ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             let factuals = make_factuals(vec![]);
@@ -2166,7 +2166,7 @@ mod processes {
                 .with_input(make_input(FIXED_GOOD, 1.0, true, InputType::Destroyed))
                 .with_output(ProcessOutput::new(FACTOR_GOOD, 1.0, true));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(FIXED_GOOD, 100.0);
 
@@ -2227,7 +2227,7 @@ mod processes {
                 .with_input(make_input(FIXED_GOOD, 1.0, true, InputType::Destroyed))
                 .with_output(ProcessOutput::new(FACTOR_GOOD, 1.0, true));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(FIXED_GOOD, 100.0);
             available.insert(OPTIN_GOOD, 100.0);
@@ -2354,7 +2354,7 @@ mod processes {
                 ))
                 .with_effect(ProcessEffect::Development(100.0));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(CONSUMED_GOOD, 100.0);
             available.insert(FACTOR_GOOD, 100.0);
@@ -2403,7 +2403,7 @@ mod processes {
                 ))
                 .with_output(ProcessOutput::new(FACTOR_GOOD, 1.0, true));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 150.0);
             available.insert(CAPITAL_GOOD, 140.0);
             available.insert(FIXED_GOOD, 190.0);
@@ -2534,7 +2534,7 @@ mod processes {
         fn basic_process_and_target_plus_capital_and_fixed_good_check() {
             let process = make_process();
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             let factuals = make_factuals(vec![]);
@@ -2635,7 +2635,7 @@ mod processes {
             let process =
                 make_process().with_input(make_input(FACTOR_GOOD, 1.0, true, InputType::Factor));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             let factuals = make_factuals(vec![]);
@@ -2692,14 +2692,14 @@ mod processes {
                 InputType::Consumed,
             ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(CONSUMED_GOOD, 100.0);
 
             let factuals = make_factuals(vec![make_good(
                 CONSUMED_GOOD,
                 "Consumed",
-                HashMap::from([(DECAY_OUTPUT, 1.0)]),
+                [(DECAY_OUTPUT, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(),
             )]);
             let result = process.do_process(&available, None, &factuals);
 
@@ -2736,7 +2736,7 @@ mod processes {
                 vec![OPTIN_EFFECT.clone()],
             ));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
 
             let factuals = make_factuals(vec![]);
@@ -2772,7 +2772,7 @@ mod processes {
             let process = make_process()
                 .with_input(make_input(CAPITAL_GOOD, 1.0, true, InputType::Capital))
                 .with_input(make_input(FIXED_GOOD, 1.0, true, InputType::Destroyed));
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
 
             available.insert(REQ_GOOD, 100.0);
             available.insert(CAPITAL_GOOD, 30.0);
@@ -2823,7 +2823,7 @@ mod processes {
                 InputType::Destroyed,
                 vec![OPTIN_EFFECT.clone()],
             ));
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
 
             available.insert(REQ_GOOD, 100.0);
             available.insert(OPTIN_GOOD, 50.0); // only half the optional provided
@@ -2872,7 +2872,7 @@ mod processes {
                 ))
                 .with_output(ProcessOutput::new(OUT_GOOD, 1.0, true))
                 .with_output(ProcessOutput::new(skill, 0.01, true));
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 2.0);
             available.insert(skill, 1.0);
 
@@ -2941,7 +2941,7 @@ mod processes {
                 ))
                 .with_output(ProcessOutput::new(DECAY_OUTPUT, 1.0, true));
 
-            let mut available = HashMap::new();
+            let mut available = HashMap::default();
             available.insert(REQ_GOOD, 100.0);
             available.insert(FIXED_GOOD, 100.0);
 
@@ -3087,7 +3087,7 @@ id = 9
 name = "plain"
 outputs = [{ good = 1, amount = 1.0 }]
 "#,
-            &HashMap::new(),
+            &HashMap::default(),
         )
         .expect("tags");
         assert!(loaded[&7].is_labor());
@@ -3109,7 +3109,7 @@ tags = ["subsistence"]
 inputs = [{ good = 0, amount = 0.25 }]
 outputs = [{ good = 1, amount = 5.0 }]
 "#,
-            &HashMap::new(),
+            &HashMap::default(),
         )
         .expect("subsistence");
         assert!(loaded[&7].is_subsistence());
@@ -3143,7 +3143,7 @@ outputs = [{ good = 1, amount = 5.0 }]
                 "labor",
             ),
         ] {
-            match Process::load_from_toml(text, &HashMap::new()) {
+            match Process::load_from_toml(text, &HashMap::default()) {
                 Err(super::ProcessLoadError::Invalid(msg)) => assert!(msg.contains(word), "{msg}"),
                 other => panic!("expected an invalid process, got {other:?}"),
             }
@@ -3188,7 +3188,7 @@ mod fit_removal_should {
 
 #[cfg(test)]
 mod bucket_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::{fold_bucket_claims, split_units, InputType, Process, ProcessInput, ProcessLoadError, ProcessOutput};
     use crate::game::config::ProcessConfig;
@@ -3210,10 +3210,10 @@ mod bucket_should {
             id,
             name: format!("good {id}"),
             class: None,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
             categories: vec![],
@@ -3263,7 +3263,7 @@ mod bucket_should {
         // wood, is taken first.
         let factuals = world();
         let process = tooled();
-        let inputs = HashMap::from([(TIME, 10.0), (WOOD, 1.0), (IRON, 2.0)]);
+        let inputs = [(TIME, 10.0), (WOOD, 1.0), (IRON, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let result = process.do_process(&inputs, None, &factuals);
         near(result.iterations, 3.0);
         near(result.used_inputs[&WOOD], 1.0);
@@ -3272,7 +3272,7 @@ mod bucket_should {
         near(result.used_inputs[&WOOD], 1.0);
         assert!(!result.used_inputs.contains_key(&IRON), "{:?}", result.used_inputs);
         // With no member held the slot is missing, named by its current good.
-        let result = process.do_process(&HashMap::from([(TIME, 10.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 10.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.iterations, 0.0);
         assert_eq!(result.missing_goods, vec![WOOD]);
     }
@@ -3354,11 +3354,11 @@ mod bucket_should {
         let factuals = world();
         let mut process = tooled();
         process.inputs[1] = tools(false).with_efficiency(vec![1.0, 1.0, 2.0]);
-        let inputs = HashMap::from([(TIME, 10.0), (WOOD, 2.0), (BRONZE, 2.0)]);
+        let inputs = [(TIME, 10.0), (WOOD, 2.0), (BRONZE, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let result = process.do_process(&inputs, Some(4.0), &factuals);
         near(result.iterations, 4.0);
         near(result.changes[&MADE], 4.0);
-        let result = process.do_process(&HashMap::from([(TIME, 10.0), (BRONZE, 3.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 10.0), (BRONZE, 3.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.iterations, 3.0);
         near(result.changes[&MADE], 3.0);
         // With no efficiency given every member is 1.
@@ -3374,12 +3374,12 @@ mod bucket_should {
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
             .with_input(tools(true).with_efficiency(vec![1.0, 1.0, 1.5]).with_optional(super::InputEffect::Output(0.5)))
             .with_output(ProcessOutput::new(MADE, 1.0, false));
-        let result = process.do_process(&HashMap::from([(TIME, 1.0), (BRONZE, 1.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 1.0), (BRONZE, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.changes[&MADE], 1.75);
-        let result = process.do_process(&HashMap::from([(TIME, 1.0), (WOOD, 1.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 1.0), (WOOD, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.changes[&MADE], 1.5);
         // A wood and a bronze tool serve one run each, in draw order.
-        let result = process.do_process(&HashMap::from([(TIME, 2.0), (WOOD, 1.0), (BRONZE, 1.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 2.0), (WOOD, 1.0), (BRONZE, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.iterations, 2.0);
         near(result.changes[&MADE], 3.25);
         near(result.used_inputs[&WOOD], 1.0);
@@ -3399,12 +3399,12 @@ mod bucket_should {
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
             .with_input(tools(true).with_efficiency(vec![1.0, 1.0, 1.5]).with_optional(super::InputEffect::Throughput(0.2)))
             .with_output(ProcessOutput::new(MADE, 1.0, false));
-        let result = process.do_process(&HashMap::from([(TIME, 1.3), (BRONZE, 1.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 1.3), (BRONZE, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.iterations, 1.0);
         near(result.changes[&MADE], 1.3);
         near(result.changes[&TIME], -1.3);
         // Wood at 1 keeps the bonus at 0.2.
-        let result = process.do_process(&HashMap::from([(TIME, 1.2), (WOOD, 1.0)]), None, &factuals);
+        let result = process.do_process(&[(TIME, 1.2), (WOOD, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>(), None, &factuals);
         near(result.iterations, 1.0);
         near(result.changes[&MADE], 1.2);
     }
@@ -3809,13 +3809,13 @@ outputs = [{ good = 4, amount = 1.0 }]
         let first = tooled();
         let mut second = tooled();
         second.id = 2;
-        let mut claimed = HashMap::from([(IRON, 2.0), (BRONZE, 0.5)]);
+        let mut claimed = [(IRON, 2.0), (BRONZE, 0.5)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         fold_bucket_claims([&first, &second], &mut claimed);
         near(claimed[&WOOD], 2.5);
         near(claimed[&IRON], 2.0);
         // A process with no bucket leaves the claims as they are.
         let plain = Process::new(3, "plain", 0).with_input(ProcessInput::new(WOOD, 1.0, false, InputType::Capital, false));
-        let mut claimed = HashMap::from([(IRON, 2.0)]);
+        let mut claimed = [(IRON, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         fold_bucket_claims([&plain], &mut claimed);
         assert!(!claimed.contains_key(&WOOD));
     }

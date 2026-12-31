@@ -1,6 +1,6 @@
 //! Tests for the nation.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
@@ -36,7 +36,7 @@ fn world(external: bool) -> Factuals {
                 class: None,
                 decay_rate: 0.0,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 1.0,
                 volume: 0.0,
                 tags: Default::default(),

@@ -1,7 +1,7 @@
 //! Tests for managerial complexity: the share-weighted score, support lines,
 //! the daily managerial work, fulfillment and the throttle, and exemptions.
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
@@ -45,10 +45,10 @@ fn good(id: usize, name: &str) -> Good {
         class: None,
         decay_rate: 0.0,
         wear_rate: 0.0,
-        decay_result: HashMap::new(),
+        decay_result: HashMap::default(),
         mass: 1.0,
         volume: 0.0,
-        tags: HashSet::new(),
+        tags: HashSet::default(),
         categories: vec![],
         storage: Default::default(),
     }
@@ -146,8 +146,8 @@ fn offers_of(seller: usize, units: f64) -> Vec<SellOffer> {
 /// it first with their owner pops.
 fn day(market: &Market, factuals: &Factuals, firms: &mut [Firm], offers: &mut Vec<SellOffer>) {
     let mut pops: Vec<Pop> = Vec::new();
-    let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
-    run_management_phase(market, factuals, &mut pops, firms, offers, &HashSet::new(), &mut sales, &mut book);
+    let (mut sales, mut book) = (HashMap::default(), ShopBook::default());
+    run_management_phase(market, factuals, &mut pops, firms, offers, &HashSet::default(), &mut sales, &mut book);
 }
 
 /// A pop with `time` units of time and `coin` coin.
@@ -735,8 +735,8 @@ fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear
         firms[0].receive_good(COIN, cash);
         let mut offers: Vec<SellOffer> = Vec::new();
         let mut pops: Vec<Pop> = Vec::new();
-        let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
-        run_management_phase(&market, &factuals, &mut pops, &mut firms, &mut offers, &HashSet::new(), &mut sales, &mut book);
+        let (mut sales, mut book) = (HashMap::default(), ShopBook::default());
+        run_management_phase(&market, &factuals, &mut pops, &mut firms, &mut offers, &HashSet::default(), &mut sales, &mut book);
         let short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
         (book.deal.stand_in.get(&MANAGERIAL).copied(), short, firms[0].holding(COIN))
     };
@@ -763,7 +763,7 @@ fn oversight_complexity_ignores_tiny_stakes_scales_with_control_and_handles_cycl
     use crate::game::firm::FirmPRow;
     use crate::game::ownership_graph::OwnershipGraph;
     use crate::game::share::share_id;
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     let cfg = SubfirmConfig::default();
     let market = Market::new(1);

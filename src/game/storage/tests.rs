@@ -1,6 +1,6 @@
 //! Tests for storage services.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::firm::{Firm, FirmPRow};
@@ -24,7 +24,7 @@ fn good(id: usize, decay_rate: f64, classes: &[&str]) -> Good {
         class: None,
         decay_rate,
         wear_rate: 0.0,
-        decay_result: HashMap::new(),
+        decay_result: HashMap::default(),
         mass: 1.0,
         volume: 0.0,
         tags: Default::default(),

@@ -12,7 +12,8 @@
 //!
 //! All trades strictly conserve coin and goods.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::HashSet;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
@@ -224,7 +225,7 @@ pub fn run_off_market_supply_with_ties(
     // strip a supplier of goods it needs for its own production lines.
     let mut own_inputs: BTreeMap<usize, HashSet<usize>> = BTreeMap::new();
     for (&fid, &at) in &idx_of {
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         for line in firms[at].production_lines() {
             if let Some(proc) = factuals.get_process(line.process) {
                 for inp in &proc.inputs {
@@ -412,7 +413,7 @@ mod tests {
         let before_coin = firms[0].holding(1) + firms[1].holding(1);
         let before_iron = firms[0].holding(2) + firms[1].holding(2);
 
-        let sum = run_off_market_supply(&market, &factuals, &mut firms, &mut offers, &HashSet::new());
+        let sum = run_off_market_supply(&market, &factuals, &mut firms, &mut offers, &HashSet::default());
         assert_eq!(sum.internal_transfers, 1);
         assert_eq!(sum.first_dibs_trades, 0);
         assert_eq!(sum.units_moved, 15.0);
@@ -453,7 +454,7 @@ mod tests {
             good: 2,
             amount: 8.0,
         }];
-        let sum = run_off_market_supply(&market, &factuals, &mut firms, &mut offers, &HashSet::new());
+        let sum = run_off_market_supply(&market, &factuals, &mut firms, &mut offers, &HashSet::default());
         assert_eq!(sum.internal_transfers, 0);
         assert_eq!(sum.first_dibs_trades, 1);
         assert_eq!(sum.units_moved, 8.0, "first dibs takes only posted offers");
@@ -468,7 +469,7 @@ mod tests {
             good: 2,
             amount: 5.0,
         }];
-        let sum2 = run_off_market_supply(&market, &factuals, &mut firms, &mut offers2, &HashSet::new());
+        let sum2 = run_off_market_supply(&market, &factuals, &mut firms, &mut offers2, &HashSet::default());
         assert_eq!(sum2.units_moved, 0.0);
         assert_eq!(offers2.len(), 1);
     }

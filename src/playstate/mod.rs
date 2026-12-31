@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::game::util::{HashMap, HashSet};
 
 use rand::rngs::StdRng;
 use rand::Rng;
@@ -1271,7 +1272,7 @@ impl PlayState {
         *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);
         // Banned goods from the nation's Ban modules (V1 has one nation).
-        let mut banned = std::collections::HashSet::new();
+        let mut banned = crate::game::util::HashSet::default();
         if let Some(nation) = self.actors.nations.values().next() {
             for (id, good) in &self.factuals.goods {
                 if nation.is_banned(*id, &good.categories) {
@@ -2515,7 +2516,7 @@ impl PlayState {
         labors.sort_unstable();
         let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
         firm_ids.sort_unstable();
-        let mut counts: HashMap<(usize, usize), u32> = HashMap::new();
+        let mut counts: HashMap<(usize, usize), u32> = HashMap::default();
         for id in firm_ids {
             let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
                 continue;
@@ -2564,7 +2565,7 @@ impl PlayState {
     /// the line under one household's worth of its time. A labor nobody has
     /// a line for has no keeper.
     fn mark_labor_keepers(&mut self) {
-        let mut best: HashMap<usize, (f64, usize)> = HashMap::new();
+        let mut best: HashMap<usize, (f64, usize)> = HashMap::default();
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         for &id in &ids {
@@ -2601,9 +2602,9 @@ impl PlayState {
     /// [`crate::game::market::MarketGood::firm_gap`], the units a day they
     /// sought of it and did not get, summed, see [`Firm::input_gap_units`].
     fn count_makers(&mut self) {
-        let mut counts: HashMap<usize, u32> = HashMap::new();
-        let mut chronic: HashMap<usize, u32> = HashMap::new();
-        let mut gaps: HashMap<usize, f64> = HashMap::new();
+        let mut counts: HashMap<usize, u32> = HashMap::default();
+        let mut chronic: HashMap<usize, u32> = HashMap::default();
+        let mut gaps: HashMap<usize, f64> = HashMap::default();
         for id in &self.market.firms {
             let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) else {
                 continue;
@@ -2731,8 +2732,8 @@ impl PlayState {
     fn migrate(&mut self) {
         let currencies = self.market.currencies.clone();
         let ids: Vec<usize> = self.market.pops.iter().copied().collect();
-        let mut groups: std::collections::HashMap<(usize, usize, usize, usize), Vec<usize>> =
-            std::collections::HashMap::new();
+        let mut groups: crate::game::util::HashMap<(usize, usize, usize, usize), Vec<usize>> =
+            crate::game::util::HashMap::default();
         for id in ids {
             let Some(pop) = self.actors.pops.get(&id) else { continue };
             if self.market.holds_shares(id) {

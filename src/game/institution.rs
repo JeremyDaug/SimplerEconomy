@@ -4,7 +4,8 @@
 //! Every coin an institution takes or gives moves between it and a pop. No
 //! institution mints or destroys coin.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 
 use rand::seq::SliceRandom;
 use rand::rngs::StdRng;
@@ -891,7 +892,7 @@ impl Institution {
 
 #[cfg(test)]
 mod church_should {
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     use super::{Institution, InstitutionData};
             use crate::game::factuals::Factuals;

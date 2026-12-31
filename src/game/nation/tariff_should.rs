@@ -1,6 +1,6 @@
 //! Tests for the nation.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
@@ -31,7 +31,7 @@ fn with_external(on: bool) -> Factuals {
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
             tags: Default::default(),
@@ -118,7 +118,7 @@ fn count_a_tariff_as_a_revenue_tax_needing_bureaucracy_and_enforcement() {
 
 #[test]
 fn lock_out_each_tariff_by_its_scope_and_direction() {
-    let keys: std::collections::HashSet<String> = [
+    let keys: crate::game::util::HashSet<String> = [
         tariff(None, 0.1, true, false),
         tariff(None, 0.1, false, true),
         tariff(None, 0.1, true, true),

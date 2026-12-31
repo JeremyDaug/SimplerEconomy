@@ -6,7 +6,7 @@
 //! for VAT ([`Nation::fill_vat`]). Each walk visits an actor once and applies the
 //! active taxes to it in module order, so no collection is swept once per tax.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;

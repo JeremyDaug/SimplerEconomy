@@ -5,7 +5,8 @@
 //! All coin and share movements strictly conserve coin and goods and iterate in
 //! deterministic ascending-id order.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::econ_module::{is_exempt, EconomicModule};
@@ -1938,7 +1939,7 @@ mod tests {
         group.receive_good(1, 300.0);
 
         let firms_map: HashMap<usize, Firm> = [(1, member), (2, group)].into_iter().collect();
-        let pops: HashMap<usize, Pop> = HashMap::new();
+        let pops: HashMap<usize, Pop> = HashMap::default();
         market.firms.extend([1, 2]);
         let g = OwnershipGraph::build_from_maps(&market, &pops, &firms_map);
 
@@ -1995,7 +1996,7 @@ mod tests {
 
         // Association -> Trust upgrade test across 3 same-industry firms + hub firm 20.
         let mut pops2_extra: Vec<(usize, Pop)> = Vec::new();
-        let mut firms2: HashMap<usize, Firm> = HashMap::new();
+        let mut firms2: HashMap<usize, Firm> = HashMap::default();
         let mut market2 = market.clone();
         market2.firms.clear();
         let mut hub = Firm::new(20, "Hub".into());
@@ -2233,7 +2234,7 @@ mod tests {
     #[test]
     fn seeding_works_at_load_when_pops_hold_no_coin() {
         let (mut factuals, mut market) = base_world();
-        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut pops: HashMap<usize, Pop> = HashMap::default();
         for id in 1..=3 {
             pops.insert(id, worker_pop(id, 0.0));
         }
@@ -2428,7 +2429,7 @@ mod tests {
     fn one_way_owner_holding_does_not_make_an_association_hub() {
         let (factuals, mut market) = base_world();
         // Firm A and firms B, C, D all in smithing.
-        let mut firms: HashMap<usize, Firm> = HashMap::new();
+        let mut firms: HashMap<usize, Firm> = HashMap::default();
         for id in [1usize, 2, 3, 4] {
             let mut f = Firm::new(id, format!("F{}", id));
             f.shares_outstanding = 10.0;
@@ -2474,7 +2475,7 @@ mod tests {
     #[test]
     fn two_way_mutual_cluster_co_founds_restricted_association_conserving_coin() {
         let (mut factuals, mut market) = base_world();
-        let mut firms: HashMap<usize, Firm> = HashMap::new();
+        let mut firms: HashMap<usize, Firm> = HashMap::default();
         for id in [1usize, 2, 3] {
             let mut f = Firm::new(id, format!("F{}", id));
             f.shares_outstanding = 10.0;
@@ -2494,7 +2495,7 @@ mod tests {
             }
         }
         // Widely held firms: each pop owns 20% (<= 0.20), so look-through adds nothing.
-        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut pops: HashMap<usize, Pop> = HashMap::default();
         for (k, id) in [1usize, 2, 3].into_iter().enumerate() {
             for j in 0..5usize {
                 let pid = 10 + k * 5 + j;
@@ -2557,7 +2558,7 @@ mod tests {
         b.receive_good(1, 100.0);
         b.property.insert(sg, FirmPRow::new().with_quantity(1.0));
         group.property.insert(sg, FirmPRow::new().with_quantity(1.0));
-        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut pops: HashMap<usize, Pop> = HashMap::default();
         let coin_before = a.holding(1) + b.holding(1) + group.holding(1);
         let mut firms: HashMap<usize, Firm> = [(1, a), (2, b), (10, group)].into_iter().collect();
         market.firms.extend([1, 2, 10]);
@@ -2575,7 +2576,7 @@ mod tests {
         coop.structure = FirmStructure::Cooperative;
         coop.max_shares_per_member = 1.0;
         coop.add_production_line(ProductionLine { process: 102, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
-        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut pops: HashMap<usize, Pop> = HashMap::default();
         let mut out = 0.0;
         for &(pid, sh) in holders {
             let mut p = worker_pop(pid, 0.0);
@@ -2628,7 +2629,7 @@ mod tests {
             market.firms.insert(mid);
         }
         firms.get_mut(&20).unwrap().shares_outstanding = members.len() as f64;
-        let pops: HashMap<usize, Pop> = HashMap::new();
+        let pops: HashMap<usize, Pop> = HashMap::default();
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
         (factuals, market, pops, firms)
     }
@@ -2659,7 +2660,7 @@ mod tests {
     fn cofounding_contribution_scales_with_founder_purse() {
         let run = |purse: f64| -> (f64, f64) {
             let (mut factuals, mut market) = base_world();
-            let mut firms: HashMap<usize, Firm> = HashMap::new();
+            let mut firms: HashMap<usize, Firm> = HashMap::default();
             for id in [1usize, 2, 3] {
                 let mut f = Firm::new(id, format!("F{}", id));
                 f.shares_outstanding = 10.0;
@@ -2677,7 +2678,7 @@ mod tests {
                     }
                 }
             }
-            let mut pops: HashMap<usize, Pop> = HashMap::new();
+            let mut pops: HashMap<usize, Pop> = HashMap::default();
             for (k, id) in [1usize, 2, 3].into_iter().enumerate() {
                 for j in 0..2usize {
                     let pid = 10 + k * 2 + j;
@@ -2733,7 +2734,7 @@ mod tests {
 
         let mut firms: HashMap<usize, Firm> = [(10, group), (11, profitable), (12, viable_squeezed), (13, zombie)].into_iter().collect();
         market.firms.extend([10, 11, 12, 13]);
-        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::default(), &firms);
 
         let coin_before: f64 = firms.values().map(|f| f.holding(1)).sum();
         let fin = run_group_dues_and_support(&factuals, &market, &mut firms);
@@ -2846,7 +2847,7 @@ mod tests {
         // Firm 1: pop 1 holds `owner_a_of_a`, pop 3 the rest.
         // Firm 2: pop 2 holds the same `owner_a_of_a` share, pop 4 the rest.
         // Cross stakes: pop 1 holds `cross` of firm 2, pop 2 holds `cross` of firm 1.
-        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut pops: HashMap<usize, Pop> = HashMap::default();
         let mut p1 = Pop::new(1);
         p1.property.insert(share_id(1), PopPRow::new(owner_a_of_a));
         p1.property.insert(share_id(2), PopPRow::new(cross));

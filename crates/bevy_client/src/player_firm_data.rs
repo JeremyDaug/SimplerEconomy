@@ -1548,4 +1548,83 @@ mod tests {
         assert_eq!(snap.visual.len(), vis.len());
         assert!(snap.visual.last().is_some_and(|d| d.cash.is_finite()));
     }
+
+    /// # State Fingerprint
+    ///
+    /// Debug text of `state`, with the actor maps listed by ascending id.
+    ///
+    /// Two runs give the same text only when their pops, firms,
+    /// institutions, nations, market, ledger, turn and player ids match.
+    /// The fixed hasher keeps each inner map's own print order stable too.
+    fn state_fingerprint(state: &simpler_economy::playstate::PlayState) -> String {
+        // List each actor map by id, since the map's own order is not the state.
+        fn by_id<T: std::fmt::Debug>(map: &simpler_economy::game::util::HashMap<usize, T>) -> String {
+            let mut entries: Vec<(&usize, &T)> = map.iter().collect();
+            entries.sort_by_key(|(id, _)| **id);
+            format!("{entries:?}")
+        }
+        let actors = &state.actors;
+        format!(
+            "turn {} player {:?} {:?}\\npops {}\\nfirms {}\\ninstitutions {}\\nnations {}\\nmarket {:?}\\nledger {:?}",
+            state.turn,
+            state.player_pop,
+            state.player_firm,
+            by_id(&actors.pops),
+            by_id(&actors.firms),
+            by_id(&actors.institutions),
+            by_id(&actors.nations),
+            state.market,
+            state.ledger,
+        )
+    }
+
+    /// # Repeat Fingerprint
+    ///
+    /// Loads example 0, runs it for `days` days, seeds the starter player
+    /// firm halfway through, and returns [`state_fingerprint`] of the result.
+    fn repeat_fingerprint(days: u32) -> String {
+        let mut state = load_example(0).expect("load market_town");
+        for day in 0..days {
+            state.advance_turn_with_player_seed(false);
+            // Seed the starter player firm halfway, as a new game does after warmup.
+            if day == days / 2 {
+                state.seed_player_starter(STARTER_COIN_DAYS);
+            }
+        }
+        state_fingerprint(&state)
+    }
+
+    /// # Same Setup Repeats Across Processes
+    ///
+    /// Runs the same example with the same seed in this process and in two
+    /// child processes, and checks that all three end in the same state.
+    ///
+    /// Each child is this test binary run again with only this test, told by
+    /// `SIMPLER_ECONOMY_REPEAT_FINGERPRINT` to write its fingerprint to that
+    /// file instead of spawning children of its own. A fresh process draws
+    /// fresh random hash keys, so this catches walk orders that differ from
+    /// process to process.
+    #[test]
+    fn same_setup_repeats_across_processes() {
+        const DAYS: u32 = 60;
+        const CHILD_OUT: &str = "SIMPLER_ECONOMY_REPEAT_FINGERPRINT";
+        if let Ok(out) = std::env::var(CHILD_OUT) {
+            std::fs::write(out, repeat_fingerprint(DAYS)).expect("write fingerprint");
+            return;
+        }
+        let own = repeat_fingerprint(DAYS);
+        assert!(own.contains("player Some"), "starter player firm should be seeded");
+        let exe = std::env::current_exe().expect("test binary");
+        for child in 0..2 {
+            let out = std::env::temp_dir().join(format!("simpler_economy_repeat_{}_{child}.txt", std::process::id()));
+            let status = std::process::Command::new(&exe)
+                .args(["--exact", "player_firm_data::tests::same_setup_repeats_across_processes"])
+                .env(CHILD_OUT, &out)
+                .status()
+                .expect("run child test process");
+            assert!(status.success(), "child process {child} failed");
+            let theirs = std::fs::read_to_string(&out).expect("child fingerprint");
+            assert!(theirs == own, "child process {child} reached a different state after {DAYS} days");
+        }
+    }
 }

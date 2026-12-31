@@ -7,7 +7,7 @@ use super::found::{add_line_chance, founding_margin, line_candidates, line_candi
 
 #[cfg(test)]
 mod coin_ledger_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::{founding_margin, split_households, PlayState};
     use crate::game::market::OwnershipSubject;
@@ -39,7 +39,7 @@ mod coin_ledger_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
             tags,
@@ -86,9 +86,9 @@ mod coin_ledger_should {
         // These pops hold ten households, so founding here splits one off and the sums stay small.
         factuals.config.firm.found_share = 0.1;
         factuals.config.pop.split_min_households = 0.0;
-        factuals.goods.insert(TIME, good(TIME, 1.0, HashSet::new()));
-        factuals.goods.insert(DUCKATS, good(DUCKATS, 0.001, HashSet::from([GoodTag::Money])));
-        factuals.goods.insert(BREAD, good(BREAD, 0.0, HashSet::new()));
+        factuals.goods.insert(TIME, good(TIME, 1.0, HashSet::default()));
+        factuals.goods.insert(DUCKATS, good(DUCKATS, 0.001, [GoodTag::Money].into_iter().collect::<crate::game::util::HashSet<_>>()));
+        factuals.goods.insert(BREAD, good(BREAD, 0.0, HashSet::default()));
         factuals.processes.insert(
             MINT,
             Process::new(MINT, "make duckats", 0)
@@ -437,9 +437,9 @@ mod coin_ledger_should {
         let founded = |turn: u64| {
             let mut state = closed_market();
             state.turn = turn;
-            state.factuals.goods.insert(HANDS, good(HANDS, 0.0, HashSet::new()));
+            state.factuals.goods.insert(HANDS, good(HANDS, 0.0, HashSet::default()));
             for (id, made, hands) in [(CHEAP_WORKS, CHEAP, 1.0), (DEAR_WORKS, DEAR, 10.0)] {
-                state.factuals.goods.insert(made, good(made, 0.0, HashSet::new()));
+                state.factuals.goods.insert(made, good(made, 0.0, HashSet::default()));
                 let mut process = Process::new(id, "works", 0)
                     .with_input(ProcessInput::new(HANDS, hands, false, InputType::Destroyed, false))
                     .with_output(ProcessOutput::new(made, 1.0, false));
@@ -848,7 +848,7 @@ mod coin_ledger_should {
         const RENT: usize = 8;
         for auctioned in [false, true] {
             let mut state = closed_market();
-            let tags = if auctioned { HashSet::from([GoodTag::Auctioned]) } else { HashSet::new() };
+            let tags = if auctioned { [GoodTag::Auctioned].into_iter().collect::<crate::game::util::HashSet<_>>() } else { HashSet::default() };
             state.factuals.goods.insert(LAND, good(LAND, 0.0, tags));
             state.factuals.processes.insert(
                 RENT,
@@ -1387,7 +1387,7 @@ mod closed_market_should {
 
 #[cfg(test)]
 mod labor_market_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::coin_ledger_should::{closed_market, BAKE, BREAD, DUCKATS, MINT};
     use super::PlayState;
@@ -1424,10 +1424,10 @@ mod labor_market_should {
                 class: None,
                 decay_rate: 1.0,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 0.0,
                 volume: 0.0,
-                tags: HashSet::new(),
+                tags: HashSet::default(),
                 categories: vec![],
                 storage: Default::default(),
             },
@@ -1746,7 +1746,7 @@ mod labor_market_should {
 
 #[cfg(test)]
 mod add_lines_should {
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     use super::{add_line_chance, line_candidates, line_relation, PlayState};
     use crate::game::actors::Actors;
@@ -1780,10 +1780,10 @@ mod add_lines_should {
             class: None,
             decay_rate: decay,
             wear_rate: wear,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -1795,17 +1795,17 @@ mod add_lines_should {
         let mine = Process::new(1, "mine", 0)
             .with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false))
             .with_output(ProcessOutput::new(ORE, 1.0, true));
-        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::default(), &HashMap::default());
         near(spend, 2.0 * 10.0 * 0.05);
         // With no wear rate a run wears the decay rate.
         factuals.goods.insert(TOOL, good(TOOL, 0.04, 0.0));
-        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::default(), &HashMap::default());
         near(spend, 2.0 * 10.0 * 0.04);
         // Capital that never rots still wears the least wear a run.
         let quarry = Process::new(2, "quarry", 0)
             .with_input(ProcessInput::new(ROCK, 1.0, true, InputType::Capital, false))
             .with_output(ProcessOutput::new(ORE, 1.0, true));
-        let (_, spend) = super::line_terms(&quarry, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        let (_, spend) = super::line_terms(&quarry, 2.0, &market, &factuals, 0.0, &HashMap::default(), &HashMap::default());
         near(spend, 2.0 * 10.0 * factuals.config.deal.min_wear);
     }
 
@@ -1977,7 +1977,7 @@ mod add_lines_should {
         use crate::game::pop_property::PopPRow;
         use crate::game::tech::Technology;
         use rand::SeedableRng;
-        use std::collections::{BTreeMap, HashSet};
+        use std::collections::{BTreeMap};
         const RESEARCH: usize = 60;
         let mut state = bakery_market();
         state.factuals.goods.insert(
@@ -1988,10 +1988,10 @@ mod add_lines_should {
                 class: None,
                 decay_rate: 1.0,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 0.0,
                 volume: 0.0,
-                tags: HashSet::from([GoodTag::Research]),
+                tags: [GoodTag::Research].into_iter().collect::<crate::game::util::HashSet<_>>(),
                 categories: vec![],
                 storage: Default::default(),
             },
@@ -2061,7 +2061,7 @@ mod add_lines_should {
     fn convert_general_and_specialized_research_by_the_targets_it_suits() {
         use crate::game::good::{Good, GoodTag};
         use crate::game::tech::Technology;
-        use std::collections::{BTreeMap, HashSet};
+        use std::collections::{BTreeMap};
         const GENERAL: usize = 60;
         const BAKING: usize = 61;
         const BREWING: usize = 62;
@@ -2071,10 +2071,10 @@ mod add_lines_should {
             class: None,
             decay_rate: 1.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 0.0,
             volume: 0.0,
-            tags: HashSet::from([GoodTag::Research]),
+            tags: [GoodTag::Research].into_iter().collect::<crate::game::util::HashSet<_>>(),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
             storage: Default::default(),
         };
@@ -2151,7 +2151,7 @@ mod add_lines_should {
         use crate::game::pop_property::PopPRow;
         use crate::game::tech::Technology;
         use rand::SeedableRng;
-        use std::collections::{BTreeMap, HashSet};
+        use std::collections::{BTreeMap};
         const GENERAL: usize = 60;
         const BAKING: usize = 61;
         const BREWING: usize = 62;
@@ -2161,10 +2161,10 @@ mod add_lines_should {
             class: None,
             decay_rate: 1.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 0.0,
             volume: 0.0,
-            tags: HashSet::from([GoodTag::Research]),
+            tags: [GoodTag::Research].into_iter().collect::<crate::game::util::HashSet<_>>(),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
             storage: Default::default(),
         };
@@ -2259,10 +2259,10 @@ mod add_lines_should {
                 class: None,
                 decay_rate: 0.0,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 1.0,
                 volume: 0.0,
-                tags: std::collections::HashSet::new(),
+                tags: crate::game::util::HashSet::default(),
                 categories: vec![],
                 storage: Default::default(),
             });
@@ -2633,7 +2633,7 @@ mod add_lines_should {
         let firm = &state.actors.firms[&1];
         let found = line_candidates(firm, &state.factuals, &state.market);
         assert!(found.iter().all(|row| row.process != BREW), "{found:?}");
-        let found = super::line_candidates_worked(firm, &state.factuals, &state.market, &std::collections::HashSet::from([GRAIN]), &HashMap::new());
+        let found = super::line_candidates_worked(firm, &state.factuals, &state.market, &[GRAIN].into_iter().collect::<crate::game::util::HashSet<_>>(), &HashMap::default());
         assert!(found.iter().any(|row| row.process == BREW), "{found:?}");
     }
 
@@ -3870,7 +3870,7 @@ mod government_should {
 
 #[cfg(test)]
 mod trade_should {
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
     use crate::game::good::{Good, GoodTag, TIME};
@@ -3897,7 +3897,7 @@ mod trade_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
             tags: tags.iter().cloned().collect(),

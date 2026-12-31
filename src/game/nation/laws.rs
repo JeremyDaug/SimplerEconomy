@@ -1,7 +1,7 @@
 //! Laws and decrees: authority costs, lockouts, decree handling, and the
 //! nation's list of law modules with their daily statistics.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::module::Module;

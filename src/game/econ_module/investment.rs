@@ -45,7 +45,7 @@
 //! rest on the founder's wages and dividends, which is the consumption-credit
 //! default risk this is meant to move away from.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::firm::Firm;

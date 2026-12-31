@@ -6,7 +6,7 @@
 //! its shares are redeemed back to the firm's treasury (updating
 //! `shares_outstanding`) rather than leaking to non-member outsiders.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;

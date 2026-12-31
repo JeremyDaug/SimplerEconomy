@@ -12,7 +12,7 @@
 //! thread in id order, which makes a run repeat exactly from process to
 //! process.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// # Workers

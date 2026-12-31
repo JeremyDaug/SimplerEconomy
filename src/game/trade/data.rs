@@ -1,6 +1,7 @@
 //! The external market's data file: per-good rows, defaults and TOML loading.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use serde::Deserialize;
@@ -267,7 +268,7 @@ impl ExternalMarketData {
             next.merchant_idle_days = v;
         }
         let by_name: HashMap<&str, usize> = goods.iter().map(|(&id, good)| (good.name.as_str(), id)).collect();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for row in file.goods {
             let Some(&id) = by_name.get(row.name.as_str()) else {
                 return Err(ExternalMarketLoadError::UnknownGood(row.name));

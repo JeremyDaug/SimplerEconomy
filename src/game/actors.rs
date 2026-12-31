@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::{
     factuals::Factuals, firm::Firm, institution::Institution, market::Market, nation::Nation, par, pop::Pop,
@@ -27,10 +27,10 @@ impl Actors {
     /// Empty pop, firm, institution, and nation maps.
     pub fn new() -> Self {
         Self {
-            pops: HashMap::new(),
-            firms: HashMap::new(),
-            institutions: HashMap::new(),
-            nations: HashMap::new(),
+            pops: HashMap::default(),
+            firms: HashMap::default(),
+            institutions: HashMap::default(),
+            nations: HashMap::default(),
         }
     }
 
@@ -187,7 +187,7 @@ impl Actors {
         par::for_each_mut(par::by_id(firms), |firm| firm.decay_goods_priced(factuals, price));
         let mut nation_ids: Vec<usize> = self.nations.keys().copied().collect();
         nation_ids.sort_unstable();
-        let mut nation_decayed: HashMap<usize, f64> = HashMap::new();
+        let mut nation_decayed: HashMap<usize, f64> = HashMap::default();
         for id in nation_ids {
             if let Some(nation) = self.nations.get_mut(&id) {
                 for (good, lost) in nation.decay_goods(factuals) {

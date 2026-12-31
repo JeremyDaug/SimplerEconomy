@@ -378,7 +378,7 @@ impl RelationsStore {
     /// (absent from the firm map, or present but dead). Returns the number of firm ids removed.
     pub fn prune_stale_firms(
         &mut self,
-        firms: &std::collections::HashMap<usize, crate::game::firm::Firm>,
+        firms: &crate::game::util::HashMap<usize, crate::game::firm::Firm>,
     ) -> usize {
         let mut ids: BTreeSet<usize> = BTreeSet::new();
         let firm_id = |a: Actor| match a { Actor::Firm(id) => Some(id), _ => None };
@@ -400,7 +400,7 @@ impl RelationsStore {
     }
 }
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
@@ -1208,8 +1208,8 @@ mod tests {
             let mut pops = Vec::new();
             let mut firms = vec![merch];
             let mut offers = Vec::new();
-            let banned = std::collections::HashSet::new();
-            let mut sales = HashMap::new();
+            let banned = crate::game::util::HashSet::default();
+            let mut sales = HashMap::default();
             let mut book = ShopBook::default();
             crate::game::trade::run_trade_phase(&mut market, &factuals, &mut pops, &mut firms, &mut offers, None, &banned, &mut sales, &mut book);
             firms[0].holding(1)
@@ -1252,7 +1252,7 @@ mod tests {
         // 2. Association co-founding gate: 3-firm cluster blocked at 0.0 relation, forms at 0.30.
         let mut m_cf = Market::new(1);
         m_cf.currencies.push(1);
-        let mut cf_firms: HashMap<usize, Firm> = HashMap::new();
+        let mut cf_firms: HashMap<usize, Firm> = HashMap::default();
         for id in [1usize, 2, 3] {
             let mut f = Firm::new(id, format!("F{id}"));
             f.shares_outstanding = 10.0;
@@ -1269,7 +1269,7 @@ mod tests {
                 }
             }
         }
-        let mut cf_pops: HashMap<usize, Pop> = HashMap::new();
+        let mut cf_pops: HashMap<usize, Pop> = HashMap::default();
         m_cf.ownership_graph = OwnershipGraph::build_from_maps(&m_cf, &cf_pops, &cf_firms);
         let mut f_mut = factuals.clone();
         assert!(run_association_cofounding(1, &mut f_mut, &mut m_cf, &mut cf_pops, &mut cf_firms).is_empty(), "low rapport blocks co-founding");
@@ -1285,7 +1285,7 @@ mod tests {
         // 3. Direct Standard -> Trust requires 0.25, while Association -> Trust upgrade only needs 0.05.
         let mut m_tr = Market::new(1);
         m_tr.currencies.push(1);
-        let mut tr_firms: HashMap<usize, Firm> = HashMap::new();
+        let mut tr_firms: HashMap<usize, Firm> = HashMap::default();
         let mut hub = Firm::new(20, "Hub".into());
         hub.shares_outstanding = 10.0;
         hub.personality.centralization = 0.6;
@@ -1304,7 +1304,7 @@ mod tests {
             // Set mutual relation to 0.08: above trust_upgrade_min_relation (0.05) but below association_min_relation (0.12), direct_trust_min_relation (0.25) & partnership_min_relation (0.15).
             m_tr.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.08);
         }
-        let mut tr_pops: HashMap<usize, Pop> = HashMap::new();
+        let mut tr_pops: HashMap<usize, Pop> = HashMap::default();
         for mid in [21usize, 22, 23] {
             let mut out_pop = Pop::new(100 + mid);
             out_pop.property.insert(share_id(mid), PopPRow::new(7.0));
@@ -1452,7 +1452,7 @@ mod tests {
 
     #[test]
     fn stale_dead_or_removed_firm_entries_are_pruned() {
-        let mut firms: std::collections::HashMap<usize, Firm> = std::collections::HashMap::new();
+        let mut firms: crate::game::util::HashMap<usize, Firm> = crate::game::util::HashMap::default();
         firms.insert(1, Firm::new(1, "Live".into()));
         firms.insert(2, Firm::new(2, "Merged away".into()));
         let mut dead = Firm::new(3, "Dead".into());

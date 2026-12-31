@@ -5,7 +5,7 @@
 use super::Firm;
 use crate::game::factuals::Factuals;
 use crate::game::good::GoodTag;
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 impl Firm {
     pub fn decay_goods(&mut self, factuals: &Factuals) {
@@ -70,7 +70,7 @@ impl Firm {
             crate::game::storage::plan_cover(&aging, &services, factuals, price)
         };
         let mut log = crate::game::storage::NightLog::default();
-        let mut gains: HashMap<usize, f64> = HashMap::new();
+        let mut gains: HashMap<usize, f64> = HashMap::default();
         for (good_id, worn, aging) in nights {
             let Some(row) = self.property.get_mut(&good_id) else { continue };
             let good = factuals.find_good(good_id);

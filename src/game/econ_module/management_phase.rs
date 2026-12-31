@@ -31,7 +31,7 @@
 //! A firm with no overhead today spends nothing and has fulfillment 1. A world
 //! without managerial work has no overhead, and a banned good is not bought.
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
@@ -70,7 +70,7 @@ pub(crate) fn run_management_phase(
     order.sort_by_key(|&at| firms[at].id);
     // Precompute each firm's own complexity (excluding oversight) so parent
     // oversight never double-counts or recurses on cycles.
-    let mut own_complexities: HashMap<usize, f64> = HashMap::new();
+    let mut own_complexities: HashMap<usize, f64> = HashMap::default();
     for &at in &order {
         own_complexities.insert(firms[at].id, complexity(&firms[at], factuals, None).total);
     }

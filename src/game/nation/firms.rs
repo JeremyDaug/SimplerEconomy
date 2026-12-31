@@ -29,7 +29,7 @@ impl Nation {
         &mut self,
         factuals: &mut crate::game::factuals::Factuals,
         market: &mut Market,
-        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        firms: &mut crate::game::util::HashMap<usize, crate::game::firm::Firm>,
         next_id: &mut usize,
     ) {
         let need: Vec<(usize, usize, f64, usize)> = self
@@ -178,7 +178,7 @@ impl Nation {
     /// current bureaucracy need (`bureaucracy_needs(households).0.max(1.0)`).
     pub fn sync_bureaucracy_firm_target(
         &self,
-        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        firms: &mut crate::game::util::HashMap<usize, crate::game::firm::Firm>,
         factuals: &crate::game::factuals::Factuals,
         households: f64,
     ) {
@@ -212,7 +212,7 @@ impl Nation {
     /// coin minted via debt.
     pub fn cover_firm_losses(
         &mut self,
-        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        firms: &mut crate::game::util::HashMap<usize, crate::game::firm::Firm>,
         coin: usize,
     ) -> f64 {
         self.cover_firm_losses_financed(firms, coin).total()
@@ -224,7 +224,7 @@ impl Nation {
     /// the other, then last-resort printed debt).
     pub fn cover_firm_losses_financed(
         &mut self,
-        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        firms: &mut crate::game::util::HashMap<usize, crate::game::firm::Firm>,
         coin: usize,
     ) -> super::BorrowOutcome {
         let mut borrowed = super::BorrowOutcome::default();

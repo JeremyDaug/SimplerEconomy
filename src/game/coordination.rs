@@ -40,7 +40,7 @@ pub struct MutualDayStats {
 pub fn refresh_structure_counts(
     stats: &mut MutualDayStats,
     active_partnerships: usize,
-    firms: &std::collections::HashMap<usize, Firm>,
+    firms: &crate::game::util::HashMap<usize, Firm>,
 ) {
     stats.active_partnerships = active_partnerships;
     stats.active_associations = 0;

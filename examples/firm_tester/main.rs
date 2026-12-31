@@ -773,7 +773,7 @@ fn firm_lines(factuals: &Factuals, firm: &Firm) -> String {
 /// "and", then the tier name. When every desire shares an amount, a
 /// scalar, and a decay, that phrase is appended once. Otherwise each
 /// desire carries its own. Returns that text.
-fn desire_summary(factuals: &Factuals, desires: &HashMap<usize, DemoDesire>) -> String {
+fn desire_summary(factuals: &Factuals, desires: &HashMap<usize, DemoDesire, impl std::hash::BuildHasher>) -> String {
     let mut desires: Vec<_> = desires.values().collect();
     desires.sort_by_key(|desire| (desire.tier, desire.priority, desire.id));
     if desires.is_empty() {

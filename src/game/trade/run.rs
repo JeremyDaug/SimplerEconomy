@@ -1,6 +1,7 @@
 //! The trade phase itself: local merchants first, then the foreign trader.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::config::MIN_PRICE;

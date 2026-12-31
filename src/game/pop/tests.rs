@@ -50,7 +50,7 @@ mod start_day_should {
 
 #[cfg(test)]
 mod run_subsistence_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::*;
     use crate::game::demographic_source::DemographicSource;
@@ -73,7 +73,7 @@ mod run_subsistence_should {
     }
 
     fn plain_good(id: usize, industrial: bool) -> Good {
-        let mut tags = HashSet::new();
+        let mut tags = HashSet::default();
         if industrial {
             tags.insert(GoodTag::Industrial);
         }
@@ -488,7 +488,7 @@ mod run_subsistence_should {
         factuals.processes.clear();
         assert!(pop.plan_subsistence(&factuals, None, 1.0, InputSource::Held).is_empty());
         near(pop.best_option_next_hour(&factuals, None), 0.0);
-        let _ = HashMap::<usize, f64>::new();
+        let _ = HashMap::<usize, f64>::default();
     }
 
     #[test]
@@ -608,7 +608,7 @@ mod run_subsistence_should {
         rich.property.insert(COIN, PopPRow::new(savings));
         near(poor.coin_hunger(&market), 1.0);
         near(rich.coin_hunger(&market), 0.0);
-        let extra = HashMap::new();
+        let extra = HashMap::default();
         let value = |pop: &Pop, factuals: &Factuals, id: usize| {
             pop.run_value(&factuals.processes[&id], factuals, Some(&market), &extra, &[])
         };
@@ -648,7 +648,7 @@ mod run_subsistence_should {
         let process = &factuals.processes[&101];
         let slot = process.get_input(TOOL).unwrap();
         let pop = hungry();
-        let extra = HashMap::new();
+        let extra = HashMap::default();
         let value = |optionals: &[(&ProcessInput, usize)]| pop.run_value(process, &factuals, None, &extra, optionals);
         let bare = value(&[]);
         assert!(bare > 0.0);
@@ -662,7 +662,7 @@ mod run_subsistence_should {
         let factuals = bucket_world();
         let process = &factuals.processes[&101];
         let slot = process.get_input(TOOL).unwrap();
-        let extra = HashMap::new();
+        let extra = HashMap::default();
         let time = process.required_time() * hungry().household_day(&factuals);
         let by = |member: usize| hungry().run_value(process, &factuals, None, &extra, &[(slot, member)]) / time;
         let mut steel = hungry();
@@ -1442,7 +1442,7 @@ mod produce_should {
 
 #[cfg(test)]
 mod consume_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::*;
     use crate::game::demographic_source::DemographicSource;
@@ -1489,10 +1489,10 @@ mod consume_should {
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -2281,7 +2281,7 @@ mod apply_demographic_changes_should {
 
 #[cfg(test)]
 mod decay_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::Pop;
     use crate::game::demographic_source::DemographicSource;
@@ -2306,10 +2306,10 @@ mod decay_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -2643,7 +2643,6 @@ mod record_keeping_should {
 
 #[cfg(test)]
 mod plan_votes_should {
-    use std::collections::HashSet;
 
     use super::{line_value, plan_votes, Pop, PopPRow};
     use crate::game::demographic_source::DemographicSource;
@@ -3275,7 +3274,7 @@ mod plan_votes_should {
             decay_result: Default::default(),
             mass: 0.0,
             volume: 0.0,
-            tags: HashSet::from([GoodTag::Untradeable]),
+            tags: [GoodTag::Untradeable].into_iter().collect::<crate::game::util::HashSet<_>>(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -3288,7 +3287,7 @@ mod plan_votes_should {
 
 #[cfg(test)]
 mod planning_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::{Pop, PopPRow};
     use crate::game::demographic_source::DemographicSource;
@@ -3314,7 +3313,7 @@ mod planning_should {
             class: None,
             decay_rate: decay,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
             tags: Default::default(),
@@ -3637,31 +3636,31 @@ mod planning_should {
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
         // Labor 2 pays more, but 3 is close enough to be drawn.
-        let pick = pop.labor_to_split_for(&factuals, &market, &HashSet::new());
+        let pick = pop.labor_to_split_for(&factuals, &market, &HashSet::default());
         assert!(pick == Some(2) || pick == Some(3), "{pick:?}");
         // A pop with a labor line may take another labor that pays more than its own, and never its own.
         let mut labored = pop.clone();
         labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
-        assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
+        assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(2));
         labored.job.lines[1] = JobLine::new(2, Some(1.0), vec![]);
-        assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         // Labor 2 selling a third of what is offered pays 2, under labor 3.
         market.goods.get_mut(&5).unwrap().salability = 1.0 / 3.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(3));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(3));
         market.goods.get_mut(&5).unwrap().salability = 1.0;
         // Labor under the craft is not worth leaving for.
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         // A full labor is skipped for the next best.
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 4.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::from([2])), Some(3));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &[2].into_iter().collect::<crate::game::util::HashSet<_>>()), Some(3));
         // Nor is labor whose good has not traded long enough.
         factuals.config.pop.labor_trade_min_days = 4;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         // Labor 4 pays more than twice the craft's 4, so it needs 3 times
         // (4 / 9) squared, rounded up, one day. Its 2 days are enough.
         factuals.config.pop.labor_trade_min_days = 1;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(4));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(4));
     }
 
     #[test]
@@ -3690,22 +3689,22 @@ mod planning_should {
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
         // Nothing has traded or been short, so no craft has a price to trust.
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         // Good 5 has no maker, so it cannot trade, but it has a shortage
         // pressure of three short days.
         market.goods.get_mut(&5).unwrap().shortage_pressure = 3.0 * factuals.config.market.pressure_day_share;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(2));
         // Good 6 is made by an industrial process and a subsistence one, never a craft.
         market.goods.get_mut(&6).unwrap().trade_days = 30;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(2));
         // The craft the pop already runs is not a choice, and a full one is passed over.
         pop.job.lines[0] = JobLine::new(2, Some(1.0), vec![]);
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::from([2])), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &[2].into_iter().collect::<crate::game::util::HashSet<_>>()), None);
         // A craft that pays no more than the pop's own is not worth leaving for.
         factuals.processes.get_mut(&2).unwrap().outputs[0].amount = 4.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
     }
 
     #[test]
@@ -3721,9 +3720,9 @@ mod planning_should {
         market.goods.get_mut(&5).unwrap().salability = 1.0;
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), None);
         market.goods.get_mut(&1).unwrap().offered = 1.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::default()), Some(2));
     }
 
     #[test]
@@ -4352,7 +4351,7 @@ mod planning_should {
 
 #[cfg(test)]
 mod buy_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -4380,7 +4379,7 @@ mod buy_should {
     }
 
     fn plain(id: usize, untradeable: bool) -> Good {
-        let mut tags = HashSet::new();
+        let mut tags = HashSet::default();
         if untradeable {
             tags.insert(GoodTag::Untradeable);
         }
@@ -7226,7 +7225,7 @@ mod split_priced_goods_should {
     use crate::game::market::{Market, MarketGood};
     use crate::game::pop_property::PopPRow;
     use crate::game::scalingfactor::ScalingFactor;
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     const GRAIN: usize = 2;
     const BREAD: usize = 3;
@@ -7258,10 +7257,10 @@ mod split_priced_goods_should {
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -7401,10 +7400,10 @@ mod durable_inputs_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -7429,22 +7428,22 @@ mod durable_inputs_should {
     fn cut_runs_to_the_held_capital_and_leave_the_rest_for_the_next_line() {
         // Four tools at two a run cover two of three runs and are all used,
         // so a second line on the same tool runs none.
-        let mut held = HashMap::from([(TOOL, 4.0)]);
+        let mut held = [(TOOL, 4.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         near(durable_runs(&recipe(1, 2.0, false), 3.0, &mut held), 2.0);
         near(held[&TOOL], 0.0);
         near(durable_runs(&recipe(2, 1.0, false), 1.0, &mut held), 0.0);
         // A worn tool covers the share of a run it holds.
-        let mut held = HashMap::from([(TOOL, 0.5)]);
+        let mut held = [(TOOL, 0.5)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         near(durable_runs(&recipe(1, 1.0, false), 1.0, &mut held), 0.5);
         // A recipe with no durable input keeps all its runs.
-        near(durable_runs(&recipe(3, 0.0, false), 2.5, &mut HashMap::new()), 2.5);
+        near(durable_runs(&recipe(3, 0.0, false), 2.5, &mut HashMap::default()), 2.5);
     }
 
     #[test]
     fn need_any_of_a_factor_for_every_run_and_keep_it() {
-        let mut held = HashMap::from([(LAND, 0.0)]);
+        let mut held = [(LAND, 0.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 0.0);
-        let mut held = HashMap::from([(LAND, 0.5)]);
+        let mut held = [(LAND, 0.5)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 3.0);
         near(held[&LAND], 0.5);
     }
@@ -7626,10 +7625,10 @@ mod midday_bid_bump_should {
                 class: None,
                 decay_rate: 0.0,
                 wear_rate: 0.0,
-                decay_result: HashMap::new(),
+                decay_result: HashMap::default(),
                 mass: 1.0,
                 volume: 1.0,
-                tags: HashSet::new(),
+                tags: HashSet::default(),
                 categories: vec![],
                 storage: Default::default(),
             });

@@ -1,6 +1,5 @@
 #[cfg(test)]
 mod growth_should {
-    use std::collections::HashMap;
 
     use crate::game::market::{Market, PopExit};
     use crate::game::household::Household;
@@ -19,11 +18,11 @@ mod growth_should {
         market.pops.insert(1);
         market.pops.insert(2);
         market.pops.insert(3);
-        let mut pops = HashMap::from([
+        let mut pops = [
             (1, member(1, 12.0, Some(30.0))),
             (2, member(2, 8.0, Some(50.0))),
             (3, member(3, 4.0, None)),
-        ]);
+        ].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         market.rebalance_capped(&mut pops);
         assert!((pops[&1].demographics.household.count - 9.6).abs() < 1e-12);
         assert!((pops[&2].demographics.household.count - 6.4).abs() < 1e-12);
@@ -36,7 +35,7 @@ mod growth_should {
     fn under_the_ceiling_leaves_counts_alone() {
         let mut market = Market::new(1);
         market.pops.insert(1);
-        let mut pops = HashMap::from([(1, member(1, 2.0, Some(40.0)))]);
+        let mut pops = [(1, member(1, 2.0, Some(40.0)))].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         market.rebalance_capped(&mut pops);
         assert_eq!(pops[&1].demographics.household.count, 2.0);
     }
@@ -46,10 +45,10 @@ mod growth_should {
         let mut market = Market::new(1);
         market.pops.insert(1);
         market.pops.insert(2);
-        let pops = HashMap::from([
+        let pops = [
             (1, member(1, 0.4, None)),
             (2, member(2, 1.0, None)),
-        ]);
+        ].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         market.prune_under_one(&pops);
         assert!(!market.pops.contains(&1));
         assert!(market.pops.contains(&2));
@@ -62,7 +61,7 @@ mod growth_should {
 
 #[cfg(test)]
 mod orders_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -92,10 +91,10 @@ mod orders_should {
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -147,7 +146,7 @@ mod orders_should {
         let mut pops = [buyer, seller];
         let mut firms: Vec<Firm> = Vec::new();
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(market.goods[&BREAD].sought, 5.0);
         near(market.goods[&BREAD].offered, 6.0);
         near(market.goods[&BREAD].volume, 5.0);
@@ -186,7 +185,7 @@ mod orders_should {
         // as the raw figure, and what was cut stays with its holder.
         let (factuals, mut market, mut pops) = bread_market(&[2.7, 0.6, 1.0]);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         near(market.goods[&BREAD].offered, 3.0);
         near(market.goods[&BREAD].pop_offered, 3.0);
         near(market.goods[&BREAD].raw_offered, 4.3);
@@ -202,7 +201,7 @@ mod orders_should {
         factuals.config.deal.enabled = true;
         market.set_amv(BREAD, 1.0);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(market.goods.get(&BREAD).map_or(true, |row| row.offered == 0.0 && !row.deal.buyable));
         assert!(!market.deal_asks.contains_key(&(crate::game::actor::Actor::Pop(2), BREAD)));
         near(pops[0].property[&BREAD].quantity, 0.6);
@@ -266,7 +265,7 @@ mod orders_should {
         factuals.config.deal.enabled = true;
         market.set_amv(skill, 1.0);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(market.goods.get(&skill).map_or(true, |row| row.offered == 0.0 && row.raw_offered == 0.0));
         assert!(market.goods.get(&skill).map_or(true, |row| !row.deal.buyable));
         near(market.goods[&BREAD].offered, 2.0);
@@ -287,7 +286,7 @@ mod orders_should {
         market.set_amv(skill, 100.0);
         factuals.config.deal.enabled = true;
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(market.goods.get(&skill).map_or(true, |row| row.soft_offered == 0.0 && row.offered == 0.0));
         near(pops[0].property[&skill].quantity, 400.0);
     }
@@ -302,7 +301,7 @@ mod orders_should {
         buyer.desires[0].push(bread_desire(4.0));
         pops.push(buyer);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         near(market.goods[&BREAD].sought, 5.0);
         near(market.goods[&BREAD].offered, 4.0);
         assert_eq!(market.goods[&BREAD].short_days, 1);
@@ -313,29 +312,29 @@ mod orders_should {
         // Over a window of 4, a day with 8 sought past what traded moves the
         // average a quarter of the way, and a met day moves it back a quarter.
         let mut market = Market::new(1);
-        let offered = HashMap::from([(GRAIN, 2.0)]);
+        let offered = [(GRAIN, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 10.0);
         book.volume.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 4.0, (0.95, 0.0));
         near(market.goods[&GRAIN].unmet, 2.0);
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 4.0, (0.95, 0.0));
         near(market.goods[&GRAIN].unmet, 1.5);
     }
 
     #[test]
     fn count_short_days_and_reset_them_on_a_day_that_is_not_short() {
         let mut market = Market::new(1);
-        let offered = HashMap::from([(GRAIN, 2.0)]);
+        let offered = [(GRAIN, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 5.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 1.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 1.0, (0.95, 0.0));
         assert_eq!(market.goods[&GRAIN].short_days, 2);
         // Sought equal to offered is not short.
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 1.0, (0.95, 0.0));
         assert_eq!(market.goods[&GRAIN].short_days, 0);
     }
 
@@ -345,11 +344,11 @@ mod orders_should {
         // and twelve were bought. The share is 12 over the 16 offered.
         let mut market = Market::new(1);
         market.goods.insert(GRAIN, MarketGood::new().with_salability(0.5));
-        let offered = HashMap::from([(GRAIN, 10.0)]);
+        let offered = [(GRAIN, 10.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let mut book = ShopBook::default();
         book.volume.insert(GRAIN, 12.0);
         book.raised.insert(GRAIN, 6.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 1.0, (0.95, 0.0));
         near(market.goods[&GRAIN].offered, 10.0);
         near(market.goods[&GRAIN].volume, 12.0);
         near(market.goods[&GRAIN].salability, (0.5 + 12.0 / 16.0) / 2.0);
@@ -389,7 +388,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(firms[0].property[&INPUT].quantity, 3.0);
         near(firms[0].property[&INPUT].reserve, 3.0);
         near(firms[0].property[&GRAIN].quantity, 2.0);
@@ -444,7 +443,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(market.goods[&INPUT].sought, 1.0);
         near(market.goods[&INPUT].volume, 1.0);
         near(firms[0].property[&INPUT].quantity, 1.0);
@@ -511,7 +510,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(firms[0].property[&4].quantity + 1e-9 >= 20.0, "{}", firms[0].property[&4].quantity);
         assert!(market.goods[&6].volume > 0.0);
     }
@@ -522,7 +521,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(market.goods[&6].sought > 0.0);
         assert_eq!(market.goods[&6].offered, 0.0);
     }
@@ -563,7 +562,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(firms[0].property[&INPUT_A].quantity, 1.0);
         near(firms[0].property[&INPUT_B].quantity, 1.0);
         near(firms[0].property[&GRAIN].quantity, 0.0);
@@ -629,7 +628,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(firms[0].property[&6].quantity, 1.0);
         assert!(firms[0].property.get(&4).is_none_or(|row| row.quantity == 0.0));
     }
@@ -642,7 +641,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(market.goods[&6].sought, 1.0);
         assert_eq!(market.goods.get(&4).map_or(0.0, |row| row.sought), 0.0);
         assert!(firms[0].property.get(&4).is_none_or(|row| row.quantity == 0.0));
@@ -650,7 +649,7 @@ mod orders_should {
         let (factuals, mut market, seller, firm) = tool_shop(0.0, 10.0, 1.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(firms[0].property[&4].quantity >= 1.0);
     }
 
@@ -664,7 +663,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         let labor = firms[0].property.get(&4).map_or(0.0, |row| row.quantity);
         assert!((1.0..3.0).contains(&labor), "labor {labor}");
     }
@@ -693,13 +692,13 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(firms[0].property[&6].quantity, 1.0);
         // With no tool for sale the run is not gated, so it buys its labor.
         let (factuals, mut market, seller, firm) = optional_tool_shop(0.0, 10.0, 0.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(firms[0].property.get(&4).is_some_and(|row| row.quantity >= 1.0));
     }
 
@@ -713,7 +712,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         assert_eq!(market.goods.get(&6).map_or(0.0, |row| row.sought), 0.0);
         near(firms[0].property[&6].quantity, 2.0);
         let (factuals, mut market, seller, mut firm) = tool_shop(10.0, 20.0, 4.0);
@@ -721,7 +720,7 @@ mod orders_should {
         firm.deal.bid_fill.insert(6, 0.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         near(firms[0].property[&6].quantity, 6.0);
     }
 
@@ -783,7 +782,7 @@ mod orders_should {
         let mut pops = [buyer];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &crate::game::util::HashSet::default(), None);
         let sold = firms[0].property[&BREAD].sold;
         assert!(sold > 0.0);
         near(firms[0].budget.sold_value, sold * 3.0);
@@ -794,7 +793,6 @@ mod orders_should {
 
 #[cfg(test)]
 mod record_keeping_should {
-    use std::collections::HashMap;
 
     use crate::game::market::Market;
     use crate::game::factuals::Factuals;
@@ -871,8 +869,8 @@ mod record_keeping_should {
                 ..FirmPRow::default()
             },
         );
-        let pops = HashMap::from([(1, pop), (2, other)]);
-        let firms = HashMap::from([(3, firm), (4, elsewhere)]);
+        let pops = [(1, pop), (2, other)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
+        let firms = [(3, firm), (4, elsewhere)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         market.record_keeping(&Factuals::new(), &pops, &firms);
 
         let good = &market.goods[&1];
@@ -956,7 +954,7 @@ mod move_prices_should {
         pops[0].property.insert(5, crate::game::pop_property::PopPRow::new(0.6));
         pops[1].property.insert(6, crate::game::pop_property::PopPRow::new(2.0));
         let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &crate::game::util::HashSet::default(), None);
         assert!(!market.goods.get(&5).is_some_and(|row| row.deal.buyable));
         assert!(market.goods[&6].deal.buyable);
     }
@@ -1113,10 +1111,10 @@ mod move_prices_should {
                 class: None,
                 decay_rate: 0.0,
                 wear_rate: 0.0,
-                decay_result: std::collections::HashMap::new(),
+                decay_result: crate::game::util::HashMap::default(),
                 mass: 0.0,
                 volume: 0.0,
-                tags: std::collections::HashSet::from([crate::game::good::GoodTag::Auctioned]),
+                tags: [crate::game::good::GoodTag::Auctioned].into_iter().collect::<crate::game::util::HashSet<_>>(),
                 categories: vec![],
                 storage: Default::default(),
             },
@@ -1596,7 +1594,7 @@ mod ownership_should {
 
 #[cfg(test)]
 mod pay_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use crate::game::market::{Market, OwnershipSubject};
     use crate::game::actor::Actor;
@@ -1698,10 +1696,10 @@ mod pay_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 0.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -1763,7 +1761,7 @@ mod pay_should {
         market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
         market.soft_days.insert((Actor::Pop(2), GRAIN), 4.0);
         market.soft_days.insert((Actor::Pop(3), GRAIN), 5.0);
-        let posted = HashMap::from([((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)]);
+        let posted = [((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let left = [
             SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
             SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 0.0 },
@@ -1771,7 +1769,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         factuals.config.market.soft_age_sale_weight = 0.0;
         market.age_soft_offers(&factuals, &posted, &left);
-        assert_eq!(market.soft_days, HashMap::from([((Actor::Pop(1), GRAIN), 3.0)]));
+        assert_eq!(market.soft_days, [((Actor::Pop(1), GRAIN), 3.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>());
     }
 
     #[test]
@@ -1782,7 +1780,7 @@ mod pay_should {
         // five eighths.
         let mut market = priced();
         market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
-        let posted = HashMap::from([((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)]);
+        let posted = [((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let left = [
             SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
             SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 3.0 },
@@ -2591,7 +2589,7 @@ mod own_use_should {
 }
 
 mod producer_quotes_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use crate::game::actor::Actor;
     use crate::game::deal::{self, BuyerOutcome, DealBook, DealDay};
@@ -2617,10 +2615,10 @@ mod producer_quotes_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -2655,11 +2653,11 @@ mod producer_quotes_should {
     fn baker() -> Producer {
         Producer {
             processes: vec![1],
-            chronic: std::collections::HashSet::new(),
+            chronic: crate::game::util::HashSet::default(),
             aggression: 0.0,
             fire_sale: false,
-            time_price: HashMap::new(),
-            labor_yield: HashMap::new(),
+            time_price: HashMap::default(),
+            labor_yield: HashMap::default(),
             reserve_boost: 1.0,
         }
     }
@@ -2742,7 +2740,7 @@ mod producer_quotes_should {
         firms[0].deal.ask_abs.insert(BREAD, 0.8);
         let mut market = market;
         market.deal_asks.insert((Actor::Firm(1), BREAD), 0.8);
-        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let posted = [((Actor::Firm(1), BREAD), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: 5.0 }];
         market.settle_deals(&factuals, &mut [], &mut firms, &posted, &offers, &DealDay::default());
         let step = factuals.config.deal.step_max;
@@ -2763,7 +2761,7 @@ mod producer_quotes_should {
         let mut pops = vec![pop];
         pops[0].deal.ask_abs.insert(LABOR, ask);
         market.deal_asks.insert((Actor::Pop(2), LABOR), ask);
-        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let posted = [((Actor::Pop(2), LABOR), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
         let step = factuals.config.deal.step_max;
@@ -2786,7 +2784,7 @@ mod producer_quotes_should {
         let mut pops = vec![pop];
         pops[0].deal.ask_abs.insert(LABOR, time);
         market.deal_asks.insert((Actor::Pop(2), LABOR), time);
-        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let posted = [((Actor::Pop(2), LABOR), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
         near(pops[0].deal.ask_floor[&LABOR], floor);
@@ -2808,7 +2806,7 @@ mod producer_quotes_should {
         let mut pops = vec![pop];
         pops[0].deal.ask_abs.insert(LABOR, ask);
         market.deal_asks.insert((Actor::Pop(2), LABOR), ask);
-        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let posted = [((Actor::Pop(2), LABOR), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
         let mut day = DealDay::default();
         day.refused.insert((Actor::Pop(2), LABOR));
@@ -2868,7 +2866,7 @@ mod producer_quotes_should {
         let mut pops = vec![Pop::new(2)];
         let mut day = DealDay::default();
         day.note_deal(Actor::Firm(1), Actor::Pop(2), WHEAT, 2.0, 2.0);
-        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::new(), &[], &day);
+        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::default(), &[], &day);
         near(firms[0].deal.paid_price[&WHEAT], 1.5 + 0.2 * 0.5);
         near(pops[0].deal.sale_price[&WHEAT], 2.0);
     }
@@ -2881,7 +2879,7 @@ mod producer_quotes_should {
         firm.deal.ask_fill.remove(&BREAD);
         firm.deal.ask_abs.insert(BREAD, ask);
         market.deal_asks.insert((Actor::Firm(1), BREAD), ask);
-        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let posted = [((Actor::Firm(1), BREAD), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = if left > 0.0 { vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: left }] } else { vec![] };
         let mut day = DealDay::default();
         if refused {
@@ -2974,7 +2972,7 @@ mod producer_quotes_should {
         let mut firm = bakery_firm();
         firm.deal.unsold_days.insert(BREAD, 4);
         // No offer of bread today: the run clears.
-        market.settle_deals(&factuals, &mut [], std::slice::from_mut(&mut firm), &HashMap::new(), &[], &DealDay::default());
+        market.settle_deals(&factuals, &mut [], std::slice::from_mut(&mut firm), &HashMap::default(), &[], &DealDay::default());
         assert!(firm.deal.unsold_days.is_empty());
         // 0 turns the rule off: a long run still takes the taper floor.
         let mut off = factuals.clone();
@@ -2985,7 +2983,7 @@ mod producer_quotes_should {
         firm.deal.ask_fill.remove(&BREAD);
         firm.deal.ask_abs.insert(BREAD, 0.5);
         market.deal_asks.insert((Actor::Firm(1), BREAD), 0.5);
-        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let posted = [((Actor::Firm(1), BREAD), 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: 5.0 }];
         market.settle_deals(&off, &mut [], std::slice::from_mut(&mut firm), &posted, &offers, &DealDay::default());
         near(firm.deal.ask_abs[&BREAD], 0.5 * (1.0 - step * 0.2));
@@ -3092,7 +3090,7 @@ mod producer_quotes_should {
         let mut day = DealDay::default();
         day.outcomes.insert((Actor::Firm(1), WHEAT), outcome);
         let mut firms = vec![firm];
-        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &day);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::default(), &[], &day);
         firms[0].deal.bid_abs[&WHEAT]
     }
 
@@ -3134,7 +3132,7 @@ mod producer_quotes_should {
             let mut day = DealDay::default();
             day.outcomes.insert((Actor::Firm(1), WHEAT), BuyerOutcome { raise: true, no_seller: true, ..Default::default() });
             let mut firms = vec![firm];
-            market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &day);
+            market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::default(), &[], &day);
             firms[0].deal.bid_abs[&WHEAT]
         };
         let push = deal::fill_push(0.6, config.fill_balance, config.step_max);
@@ -3163,7 +3161,7 @@ mod producer_quotes_should {
         pops[0].deal.bid_abs.insert(BREAD, 1.0);
         let mut day = DealDay::default();
         day.outcomes.insert((Actor::Pop(2), BREAD), filled);
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::default(), &[], &day);
         near(pops[0].deal.bid_abs[&BREAD], 1.0 * (1.0 - config.fill_pull_max));
     }
 
@@ -3184,7 +3182,7 @@ mod producer_quotes_should {
         factuals.goods.insert(7, land);
         firms[0].deal.bid_abs.insert(7, 50.0);
         // No outcomes and nothing posted: a stale quote still moves.
-        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::new(), &[], &DealDay::default());
+        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::default(), &[], &DealDay::default());
         let pull = |quote: f64, price: f64| deal::market_pull(quote, price, config.quote_pull_strength, config.quote_pull_scale);
         near(pops[0].deal.bid_abs[&WHEAT], pull(80.0, 1.0));
         near(pops[0].deal.ask_abs[&BREAD], pull(0.01, 1.0));
@@ -3218,7 +3216,7 @@ mod producer_quotes_should {
         pops[1].deal.ask_abs.insert(BREAD, 2.0);
         market.deal_asks.insert((Actor::Pop(2), BREAD), 0.5);
         market.deal_asks.insert((Actor::Pop(3), BREAD), 2.0);
-        let posted = HashMap::from([((Actor::Pop(2), BREAD), 4.0), ((Actor::Pop(3), BREAD), 4.0)]);
+        let posted = [((Actor::Pop(2), BREAD), 4.0), ((Actor::Pop(3), BREAD), 4.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Pop(3), good: BREAD, amount: 4.0 }];
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
         let push = deal::fill_push(0.2, config.fill_balance, config.step_max);
@@ -3237,7 +3235,7 @@ mod producer_quotes_should {
         pops[0].deal.bid_fill.insert(WHEAT, 1.0);
         let mut day = DealDay::default();
         day.outcomes.insert((Actor::Pop(2), WHEAT), BuyerOutcome { bought: true, wanted: 1.0, got: 1.0, ..Default::default() });
-        let posted = HashMap::from([((Actor::Pop(3), BREAD), 20.0)]);
+        let posted = [((Actor::Pop(3), BREAD), 20.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let offers = vec![SellOffer { seller: Actor::Pop(3), good: BREAD, amount: 3.0 }];
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
         near(pops[1].deal.ask_abs[&BREAD], 2.0);
@@ -3263,7 +3261,7 @@ mod producer_quotes_should {
 }
 
 mod select_should {
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     use super::super::{pressure_factor, selection_scores, selection_weight, Market, MarketGood, SelectTerms};
     use crate::game::config::MarketConfig;
@@ -3280,17 +3278,17 @@ mod select_should {
         // 10 sought and 2 offered adds 0.8. A day that is not short keeps
         // 95% of it, so one good day does not reset it.
         let mut market = Market::new(1);
-        let offered = HashMap::from([(GRAIN, 2.0)]);
+        let offered = [(GRAIN, 2.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 10.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 4.0, (0.95, 0.25));
         near(market.goods[&GRAIN].shortage_pressure, 0.8);
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 4.0, (0.95, 0.25));
         near(market.goods[&GRAIN].shortage_pressure, 0.76);
         // Two chronically short firms add 0.25 each, short or not.
         market.goods.get_mut(&GRAIN).unwrap().chronic_firms = 2;
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        market.consolidate(&offered, &HashMap::default(), &HashMap::default(), &book, 4.0, (0.95, 0.25));
         near(market.goods[&GRAIN].shortage_pressure, 0.76 * 0.95 + 0.5);
     }
 
@@ -3356,7 +3354,7 @@ mod select_should {
 
 #[cfg(test)]
 mod feature_holders_should {
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     use std::collections::BTreeMap;
 
@@ -3378,7 +3376,7 @@ mod feature_holders_should {
     fn upward_flow_and_market_broadcast() {
         let tree = tree_with_locked();
         let mut market = Market::new(1);
-        let mut firms = HashMap::new();
+        let mut firms = HashMap::default();
 
         // Firm 1 discovers tech 2. Market does not.
         let mut firm1 = Firm::new(1, "discoverer".into());

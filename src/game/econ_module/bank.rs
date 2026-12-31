@@ -158,7 +158,8 @@
 //! written off. Pops' deposits are cached in `Pop::bank_deposits` each day and
 //! count toward their savings targets and `effective_savings`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::firm::Firm;

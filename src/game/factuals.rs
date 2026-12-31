@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -178,15 +179,15 @@ impl Factuals {
     /// News up empty data.
     pub fn new() -> Self {
         Factuals {
-            goods: HashMap::new(),
-            processes: HashMap::new(),
-            cultures: HashMap::new(),
-            species: HashMap::new(),
-            religions: HashMap::new(),
+            goods: HashMap::default(),
+            processes: HashMap::default(),
+            cultures: HashMap::default(),
+            species: HashMap::default(),
+            religions: HashMap::default(),
             institutions: BTreeMap::new(),
             tech_tree: TechTree::new(),
             config: GameConfig::default(),
-            auction_uses: HashMap::new(),
+            auction_uses: HashMap::default(),
             bucket_salt: 0,
             external_market: None,
             labor_time_cache: OnceLock::new(),
@@ -445,8 +446,8 @@ impl Factuals {
     /// # Produced Goods
     ///
     /// Every good id that at least one loaded process outputs.
-    pub fn produced_goods(&self) -> std::collections::HashSet<usize> {
-        let mut out = std::collections::HashSet::new();
+    pub fn produced_goods(&self) -> crate::game::util::HashSet<usize> {
+        let mut out = crate::game::util::HashSet::default();
         for process in self.processes.values() {
             for output in &process.outputs {
                 out.insert(output.good);
@@ -865,7 +866,7 @@ impl Factuals {
     }
 
     fn build_labor_time_table(&self) -> HashMap<usize, f64> {
-        let mut best: HashMap<usize, (usize, f64)> = HashMap::new();
+        let mut best: HashMap<usize, (usize, f64)> = HashMap::default();
         for (&id, process) in &self.processes {
             let open_at_start = process.tech_source == 0
                 || self.tech_tree.techs.get(&process.tech_source).is_some_and(|t| t.start);
@@ -883,7 +884,7 @@ impl Factuals {
             if !only_time {
                 continue;
             }
-            let mut made_by_good: HashMap<usize, f64> = HashMap::new();
+            let mut made_by_good: HashMap<usize, f64> = HashMap::default();
             for row in &process.outputs {
                 if !row.fixed && row.amount > 0.0 {
                     *made_by_good.entry(row.good).or_insert(0.0) += row.amount;
@@ -1503,7 +1504,7 @@ volume = 1.0
     }
 
     fn research_good(id: usize, categories: &[&str], research: bool) -> Good {
-        let mut tags = std::collections::HashSet::new();
+        let mut tags = crate::game::util::HashSet::default();
         if research {
             tags.insert(crate::game::good::GoodTag::Research);
         }
@@ -1513,7 +1514,7 @@ volume = 1.0
             class: None,
             decay_rate: 1.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 0.0,
             volume: 0.0,
             tags,
