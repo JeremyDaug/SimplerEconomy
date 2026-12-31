@@ -1,7 +1,8 @@
 //! Religions: belief a pop holds, the desires it brings, and the
 //! institutions tied to it. See `docs/handoff/religion.md`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 use std::fmt;
 use std::path::Path;
 
@@ -54,7 +55,7 @@ impl Religion {
         Self {
             id,
             name: name.into(),
-            desires: HashMap::new(),
+            desires: HashMap::default(),
             attraction: 1.0,
             institutions: Vec::new(),
         }

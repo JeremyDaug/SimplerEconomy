@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::{
     desire::DemoDesire,
@@ -72,7 +72,7 @@ impl Culture {
             id,
             name: name.into(),
             nation: 0,
-            desires: HashMap::new(),
+            desires: HashMap::default(),
             culture_effects: vec![],
             culture_demo_eff: DemographicRates::zero(),
             birth_sentiment: BirthSentiment::zero(),

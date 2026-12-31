@@ -1,7 +1,7 @@
 //! Unit and PlayState ledger tests for Basic Banking (`EconomicModule::Bank`),
 //! sovereign bonds, dynamic foreign debt, and edge-case liquidation/pop-prune hooks.
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actors::Actors;
 use crate::game::demographic_source::DemographicSource;
@@ -43,10 +43,10 @@ fn make_good(id: usize, name: &str) -> Good {
         class: None,
         decay_rate: 0.0,
         wear_rate: 0.0,
-        decay_result: HashMap::new(),
+        decay_result: HashMap::default(),
         mass: 1.0,
         volume: 0.0,
-        tags: HashSet::new(),
+        tags: HashSet::default(),
         categories: vec![],
         storage: Default::default(),
     }
@@ -285,7 +285,7 @@ fn government_lender_selection_prefers_cheaper_source_and_falls_back_to_printed(
     // Case A: domestic bank bond_rate < foreign_rate -> bank first, then foreign, then printed.
     let mut bank = bank_firm(10, 100.0);
     bank.bank_mut().unwrap().loan_rate = 0.0008; // bond_rate ~ 0.00068 < foreign_rate (0.001)
-    let mut firms = HashMap::new();
+    let mut firms = HashMap::default();
     firms.insert(10, bank);
 
     let out_a = nation.borrow_shortfall_capped_map(COIN, cap, &mut firms);
@@ -304,7 +304,7 @@ fn government_lender_selection_prefers_cheaper_source_and_falls_back_to_printed(
     nation_b.foreign_rate = 0.0005;
     let mut pricey_bank = bank_firm(11, 200.0);
     pricey_bank.bank_mut().unwrap().loan_rate = 0.005; // bond_rate = 0.00425 >> 0.0005
-    let mut firms_b = HashMap::new();
+    let mut firms_b = HashMap::default();
     firms_b.insert(11, pricey_bank);
 
     let out_b = nation_b.borrow_shortfall_capped_map(COIN, 50.0, &mut firms_b);
@@ -319,7 +319,7 @@ fn dynamic_foreign_rate_rises_on_draws_relaxes_on_repayment_and_spikes_on_defaul
     let mut nation = Nation::new(1, "DynamicRealm");
     nation.revenue_ema = 10.0;
     let r0 = nation.foreign_rate;
-    let mut firms = HashMap::new();
+    let mut firms = HashMap::default();
 
     // Drawing foreign funds pushes foreign_rate up like a price.
     let out = nation.borrow_shortfall_capped_map(COIN, 200.0, &mut firms);
@@ -838,8 +838,8 @@ fn founding_world(
 ) -> (Market, HashMap<usize, Pop>, HashMap<usize, Firm>) {
     let mut market = base_market();
     market.goods.entry(BREAD).or_default().volume = 10.0;
-    let mut pops: HashMap<usize, Pop> = HashMap::new();
-    let mut firms: HashMap<usize, Firm> = HashMap::new();
+    let mut pops: HashMap<usize, Pop> = HashMap::default();
+    let mut firms: HashMap<usize, Firm> = HashMap::default();
     // Rich pops have spare coin to deposit. Poor pops are short of a day of needs (10) and want credit.
     for id in 1..=(rich + poor) {
         let is_rich = id <= rich;
@@ -988,9 +988,9 @@ fn bank_bids_for_and_consumes_clerical_work_without_minting() {
         SellOffer { seller: Actor::Firm(20), good: CLERICAL, amount: 50.0 },
         SellOffer { seller: Actor::Firm(20), good: PAPER, amount: 50.0 },
     ];
-    let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
+    let (mut sales, mut book) = (HashMap::default(), ShopBook::default());
     run_market_phase(
-        &mut market, &factuals, &mut pops, &mut firms, &mut offers, None, &HashSet::new(), &mut sales, &mut book,
+        &mut market, &factuals, &mut pops, &mut firms, &mut offers, None, &HashSet::default(), &mut sales, &mut book,
     );
     near(total_coin_slice(&pops, &firms), total_before);
     let paid = firms[0].bank().unwrap().overhead_paid_today;
@@ -1145,7 +1145,7 @@ fn invest_world(bank_cash: f64, aggression: f64) -> HashMap<usize, Firm> {
     firm.costs = vec![10.0];
     firm.profit_avg = Some(5.0);
     firm.personality.aggression = aggression;
-    let mut firms = HashMap::new();
+    let mut firms = HashMap::default();
     firms.insert(INVESTOR, firm);
     firms.insert(INVEST_BANK, bank_firm(INVEST_BANK, bank_cash));
     firms

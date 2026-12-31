@@ -2,7 +2,7 @@
 //!
 //! Split from market.rs.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use super::Market;
 use crate::game::actor::Actor;
@@ -15,7 +15,7 @@ use crate::game::firm::{Firm, buffer_days};
 use crate::game::good::TIME;
 use crate::game::pop::{ShopBook, grid_down};
 use crate::game::process::{InputType, Process};
-use std::collections::HashSet;
+use crate::game::util::HashSet;
 use super::{MarketGood, PopExit, PopRemoval};
 
 impl Market {
@@ -60,7 +60,7 @@ impl Market {
                 _ => posted,
             }
         };
-        let mut value: HashMap<Actor, f64> = HashMap::new();
+        let mut value: HashMap<Actor, f64> = HashMap::default();
         for offer in offers {
             *value.entry(offer.seller).or_insert(0.0) += held(offer) * self.price(offer.good);
         }
@@ -177,11 +177,11 @@ impl Market {
         &mut self, factuals: &Factuals, posted: &HashMap<(Actor, usize), f64>, left: &[SellOffer],
     ) {
         let weight = factuals.config.market.soft_age_sale_weight;
-        let mut unsold: HashMap<(Actor, usize), f64> = HashMap::new();
+        let mut unsold: HashMap<(Actor, usize), f64> = HashMap::default();
         for offer in left {
             *unsold.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
         }
-        let mut next = HashMap::new();
+        let mut next = HashMap::default();
         for (&key, &units) in posted {
             let rest = unsold.get(&key).copied().unwrap_or(0.0);
             if units > 0.0 && rest > 1e-9 {
@@ -456,7 +456,7 @@ impl Market {
         // The highest ask standing for each good this morning. A price that
         // moves to an unmet ask goes to the highest, so the cheapest seller
         // alone does not drag it down.
-        let mut highest_ask: HashMap<usize, f64> = HashMap::new();
+        let mut highest_ask: HashMap<usize, f64> = HashMap::default();
         for (&(_, good), &ask) in &self.deal_asks {
             let row = highest_ask.entry(good).or_insert(ask);
             *row = row.max(ask);
@@ -846,7 +846,7 @@ pub(crate) fn producer_of(
             let pop = &pops[at];
             Producer {
                 processes: pop.job.lines.iter().map(|line| line.process).collect(),
-                chronic: HashSet::new(),
+                chronic: HashSet::default(),
                 aggression: pop.personality.aggression,
                 fire_sale: false,
                 time_price: pop
@@ -876,8 +876,8 @@ pub(crate) fn producer_of(
                 chronic: firm.chronic_inputs(),
                 aggression: firm.personality.aggression,
                 fire_sale: firm.starve_days > 0,
-                time_price: HashMap::new(),
-                labor_yield: HashMap::new(),
+                time_price: HashMap::default(),
+                labor_yield: HashMap::default(),
                 reserve_boost: deal::reserve_boost(
                     crate::game::pop::firm_purse(firm, market, factuals),
                     firm.reserve_target,
@@ -1210,7 +1210,7 @@ pub(crate) fn reserve_day_cost(firm: &Firm, factuals: &Factuals, market: &Market
 /// priced at [`own_price`]. A good that is not for sale adds nothing.
 /// Returns the sum.
 pub(crate) fn capital_gap_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
-    let mut need: HashMap<usize, f64> = HashMap::new();
+    let mut need: HashMap<usize, f64> = HashMap::default();
     for (process, runs) in planned_runs(firm, factuals, floor) {
         if runs <= 0.0 {
             continue;

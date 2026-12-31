@@ -20,7 +20,7 @@
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::{Good, GoodTag, SHARE_BASE, SHARES_PER_FIRM};
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::market::{Market, OwnershipSubject};
@@ -199,8 +199,8 @@ pub fn blended(v: &ShareValue) -> f64 {
 pub fn note_share_values(
     market: &Market,
     factuals: &Factuals,
-    pops: &mut std::collections::HashMap<usize, Pop>,
-    firms: &std::collections::HashMap<usize, Firm>,
+    pops: &mut crate::game::util::HashMap<usize, Pop>,
+    firms: &crate::game::util::HashMap<usize, Firm>,
 ) {
     for firm in firms.values() {
         let id = share_id(firm.id);
@@ -430,7 +430,7 @@ mod tests {
     use crate::game::market::{Market, OwnershipSubject};
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
-    use std::collections::HashMap;
+    use crate::game::util::HashMap;
 
     fn setup() -> (Factuals, Market, Pop, Firm) {
         let mut factuals = Factuals::new();
@@ -475,7 +475,7 @@ mod tests {
             tags: Default::default(), categories: Default::default(), storage: Default::default(),
         });
         let mut pops: HashMap<usize, Pop> = [(1, owner), (2, other)].into_iter().collect();
-        let mut firms = HashMap::new();
+        let mut firms = HashMap::default();
         let coin_before = pops[&1].holding(1);
         let left = liquidate(&mut firm, &market, &mut pops, &mut firms, Some(2));
         assert!(left.is_empty(), "{left:?}");
@@ -518,13 +518,13 @@ mod tests {
         let (_factuals, mut market, _owner, mut firm) = setup();
         market.release_ownership(1, &[1]);
         let mut pops: HashMap<usize, Pop> = [(2, Pop::new(2))].into_iter().collect();
-        let mut empty = HashMap::new();
+        let mut empty = HashMap::default();
         let left = liquidate(&mut firm, &market, &mut pops, &mut empty, Some(2));
         assert!(left.is_empty(), "{left:?}");
         assert!((pops[&2].holding(1) - 100.0).abs() < 1e-9);
         let (_factuals, mut market, _owner, mut firm) = setup();
         market.release_ownership(1, &[1]);
-        let mut none = HashMap::new();
+        let mut none = HashMap::default();
         let left = liquidate(&mut firm, &market, &mut none, &mut empty, None);
         assert_eq!(left, vec![(1, 100.0)]);
     }
@@ -533,7 +533,7 @@ mod tests {
     fn count_pops_firms_and_ownership_rows_as_holders() {
         let (_factuals, mut market, owner, _firm) = setup();
         let mut pops: HashMap<usize, Pop> = [(1, owner)].into_iter().collect();
-        let mut firms = HashMap::new();
+        let mut firms = HashMap::default();
         assert_eq!(holders(1, &pops, &firms, &market), vec![(Actor::Pop(1), 1.0)]);
         // A row alone still holds the firm.
         pops.get_mut(&1).expect("owner").property.remove(&share_id(1));

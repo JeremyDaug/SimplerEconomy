@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
@@ -23,7 +23,7 @@ pub use ownership::{OwnershipSubject, OwnershipRight};
 /// Amounts of the same good add. A non-positive amount is left out.
 /// Returns those totals.
 fn posted_offers(offers: &[SellOffer]) -> HashMap<usize, f64> {
-    let mut totals = HashMap::new();
+    let mut totals = HashMap::default();
     for offer in offers {
         if offer.amount > 0.0 {
             *totals.entry(offer.good).or_insert(0.0) += offer.amount;
@@ -191,7 +191,7 @@ pub struct Market {
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
-    pub auction_records: std::collections::HashMap<usize, crate::game::auction_record::AuctionRecord>,
+    pub auction_records: crate::game::util::HashMap<usize, crate::game::auction_record::AuctionRecord>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
     /// Tech shared by everyone in this market, see
@@ -403,10 +403,10 @@ impl Market {
             id,
             day_seed: 0,
             day_rng: std::sync::Arc::new(std::sync::Mutex::new(rand::rngs::StdRng::from_seed([0; 32]))),
-            pops: HashSet::new(),
-            firms: HashSet::new(),
-            goods: HashMap::new(),
-            amv: HashMap::new(),
+            pops: HashSet::default(),
+            firms: HashSet::default(),
+            goods: HashMap::default(),
+            amv: HashMap::default(),
             time_price: 1.0,
             friction: 0.0,
             currencies: Vec::new(),
@@ -422,7 +422,7 @@ impl Market {
             special_offer_tilt: std::collections::BTreeMap::new(),
             highest_pop_id: 0,
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            auction_records: std::collections::HashMap::new(),
+            auction_records: crate::game::util::HashMap::default(),
             foundings: Vec::new(),
             tech: crate::game::techtree::TechState::default(),
             tech_spread: std::collections::BTreeMap::new(),
@@ -431,13 +431,13 @@ impl Market {
             reinvestments: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
-            idle_owners: HashMap::new(),
-            soft_days: HashMap::new(),
-            deal_asks: HashMap::new(),
+            idle_owners: HashMap::default(),
+            soft_days: HashMap::default(),
+            deal_asks: HashMap::default(),
             deal_mean_coin: 0.0,
             deal_stats: crate::game::deal::DealStats::default(),
-            sold: HashMap::new(),
-            deal_pairs: HashMap::new(),
+            sold: HashMap::default(),
+            deal_pairs: HashMap::default(),
             external: None,
         }
     }
@@ -537,7 +537,7 @@ impl Market {
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
         let min_line = factuals.config.firm.found_target;
         let hold_days = factuals.config.firm.found_hold_days;
-        let mut paid = HashMap::new();
+        let mut paid = HashMap::default();
         for pop in pops.iter_mut() {
             pop.records.owner_pay = 0.0;
         }
@@ -586,7 +586,7 @@ impl Market {
                 (firm.id, profit, holders)
             })
             .collect();
-        let mut div_income_received: HashMap<usize, f64> = HashMap::new();
+        let mut div_income_received: HashMap<usize, f64> = HashMap::default();
         for (firm_id, profit, holders) in bills {
             let Some(firm_at) = firms.iter().position(|firm| firm.id == firm_id) else {
                 continue;
@@ -856,7 +856,7 @@ impl Market {
         pops: &mut [Pop],
         firms: &mut [Firm],
         rng: &mut dyn RngCore,
-        banned: &std::collections::HashSet<usize>,
+        banned: &crate::game::util::HashSet<usize>,
         mut nation: Option<&mut crate::game::nation::Nation>,
     ) -> crate::game::nation::BorrowOutcome {
         // Refresh ownership graph from live share units before the day's phases.
@@ -924,13 +924,13 @@ impl Market {
         self.subfirm_stats.internal_trade_units += it.units_moved;
         self.subfirm_stats.internal_trade_coin += it.coin_moved;
         let mut nation_minted = crate::game::nation::BorrowOutcome::default();
-        let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
+        let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::default();
         // The day's book starts before the nation's early buys, so those
         // buys log their sought and unmet units like any other buyer.
         let mut book = ShopBook::default();
         // Units the nation took off the posted offers without re-listing
         // them (admin and military goods), added back to `offered` below.
-        let mut nation_kept: HashMap<usize, f64> = HashMap::new();
+        let mut nation_kept: HashMap<usize, f64> = HashMap::default();
         if let Some(nation) = nation.as_mut() {
             // Feature gate for this market day. Firms are a slice here, so
             // build the holders from the map the caller would use; for the
@@ -963,7 +963,7 @@ impl Market {
             nation_minted.add(nation.early_market_day_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book)));
             let households: f64 = pops.iter().map(|p| p.demographics.household.count).sum();
             let sold_units = |sales: &HashMap<(Actor, usize), (f64, f64)>| -> HashMap<usize, f64> {
-                let mut by_good: HashMap<usize, f64> = HashMap::new();
+                let mut by_good: HashMap<usize, f64> = HashMap::default();
                 for (&(_, good), &(units, _)) in sales {
                     *by_good.entry(good).or_insert(0.0) += units;
                 }
@@ -1081,14 +1081,14 @@ impl Market {
         }
         // Each seller's need splits its offers into hard and soft.
         let hard = self.hard_offers(factuals, pops, firms, &offers);
-        let mut soft_offered: HashMap<usize, f64> = HashMap::new();
-        let mut posted: HashMap<(Actor, usize), f64> = HashMap::new();
+        let mut soft_offered: HashMap<usize, f64> = HashMap::default();
+        let mut posted: HashMap<(Actor, usize), f64> = HashMap::default();
         for (offer, hard) in offers.iter().zip(&hard) {
             *soft_offered.entry(offer.good).or_insert(0.0) += (offer.amount - hard).max(0.0);
             *posted.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount;
         }
-        let mut pop_offered: HashMap<usize, f64> = HashMap::new();
-        let mut firm_offered: HashMap<usize, f64> = HashMap::new();
+        let mut pop_offered: HashMap<usize, f64> = HashMap::default();
+        let mut firm_offered: HashMap<usize, f64> = HashMap::default();
         for offer in &offers {
             let side = if offer.seller.is_firm() { &mut firm_offered } else { &mut pop_offered };
             *side.entry(offer.good).or_insert(0.0) += offer.amount;
@@ -1112,7 +1112,7 @@ impl Market {
         // counts as a later listing, not as more of the morning offer.
         // Summed per good, so the nation's kept units are taken off the
         // good's total once, not decided by whether the nation kept any of it.
-        let mut early_by_good: HashMap<usize, f64> = HashMap::new();
+        let mut early_by_good: HashMap<usize, f64> = HashMap::default();
         for (&(_, good), &(units, _)) in &early_sales {
             if units > 0.0 {
                 *early_by_good.entry(good).or_insert(0.0) += units;
@@ -1201,7 +1201,7 @@ impl Market {
         // Keep auction volume across consolidate, which resets the row.
         // Only auctioned goods. A regular good still holds yesterday's
         // volume here, and saving that would overwrite today's trades.
-        let auction_volume: std::collections::HashMap<usize, f64> = self.goods.iter()
+        let auction_volume: crate::game::util::HashMap<usize, f64> = self.goods.iter()
             .filter(|(id, row)| row.volume > 0.0 && factuals.is_auctioned(**id))
             .map(|(&id, row)| (id, row.volume))
             .collect();
@@ -1480,7 +1480,7 @@ impl Market {
             }
         }
         // Each producer is read once, the first time it settles a quote.
-        let mut producers: HashMap<Actor, Option<Producer>> = HashMap::new();
+        let mut producers: HashMap<Actor, Option<Producer>> = HashMap::default();
         // Goods a labor process makes. A pop's ask for one keeps its floor.
         let labor_goods: HashSet<usize> = factuals
             .processes
@@ -1495,8 +1495,8 @@ impl Market {
         // Bids a buyer short of a durable input may hold over the market,
         // with the fill and ceiling that allow it, see
         // [`deal::keeps_short_durable_bid`].
-        let mut short_durable: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
-        let mut left: HashMap<(Actor, usize), f64> = HashMap::new();
+        let mut short_durable: HashMap<(Actor, usize), (f64, f64)> = HashMap::default();
+        let mut left: HashMap<(Actor, usize), f64> = HashMap::default();
         for offer in offers {
             *left.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
         }

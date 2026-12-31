@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::game::util::HashMap;
 
 use rand::RngCore;
 
@@ -165,7 +166,7 @@ impl TechTree {
             }
         }
         // Tiers, which also finds a loop.
-        let mut tiers: HashMap<usize, usize> = HashMap::new();
+        let mut tiers: HashMap<usize, usize> = HashMap::default();
         for &id in &ids {
             self.tier_of(id, &mut tiers, &mut Vec::new())?;
         }
@@ -217,7 +218,7 @@ impl TechTree {
             tech.processes = locked.remove(&id).unwrap_or_default();
         }
         // Goods: loaded, one tech each, and made by one of its processes.
-        let mut good_tech = HashMap::new();
+        let mut good_tech = HashMap::default();
         for tech in self.techs.values() {
             for &good in &tech.goods {
                 if !goods.contains_key(&good) {

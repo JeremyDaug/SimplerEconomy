@@ -12,7 +12,8 @@ use crate::game::process::{Process, ProcessInput};
 use crate::game::config::PopConfig;
 use crate::game::desire::Desire;
 use crate::game::job::JobLine;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{VecDeque};
+use crate::game::util::HashMap;
 use crate::game::config::{
     BULK_HAUL_SHARE,
     BUY_OVERSHOOT,
@@ -624,7 +625,7 @@ pub(crate) fn shop_firm_with(
         firms_after,
         nation,
     };
-    let mut claimed: HashMap<usize, f64> = HashMap::new();
+    let mut claimed: HashMap<usize, f64> = HashMap::default();
     for (&good, row) in &firm.property {
         if row.reserve > 0.0 {
             claimed.insert(good, row.reserve);
@@ -656,7 +657,7 @@ pub(crate) fn shop_firm_with(
     // Lines that spend the same good bid for the sum of their needs, so two
     // lines of 50 labor each ask for 100. Lines that need each required good
     // are counted for the buffer.
-    let mut users: HashMap<usize, u32> = HashMap::new();
+    let mut users: HashMap<usize, u32> = HashMap::default();
     // The durable inputs go first, capital and factors, most durable first,
     // so a run has its tools before it buys what it spends.
     let mut durable: Vec<(usize, f64)> = Vec::new();
@@ -1681,7 +1682,7 @@ fn shop_one(
     pops[buyer_at].transport_purchased = 0.0;
     pops[buyer_at].records.save_target = 0.0;
     // Reserved stock is already spoken for, so the purse cannot spend it.
-    let mut claimed: HashMap<usize, f64> = HashMap::new();
+    let mut claimed: HashMap<usize, f64> = HashMap::default();
     for (&good, row) in &pops[buyer_at].property {
         if row.reserved > 0.0 {
             claimed.insert(good, row.reserved);
@@ -1926,7 +1927,7 @@ fn buy_subsistence(
 /// of the same buyer: that line's need would be split over the members too.
 /// No world data does this, and nothing checks it.
 fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<usize, &'a [(usize, f64)]> {
-    let mut splits: HashMap<usize, &'a [(usize, f64)]> = HashMap::new();
+    let mut splits: HashMap<usize, &'a [(usize, f64)]> = HashMap::default();
     for process in processes {
         for input in process.inputs.iter().filter(|input| !input.split.is_empty()) {
             splits.entry(input.good).or_insert(input.split.as_slice());
@@ -3001,7 +3002,7 @@ struct RefusalMark {
     at: usize,
     tries_at: u64,
     misses_at: u64,
-    refused: std::collections::HashSet<(Actor, usize)>,
+    refused: crate::game::util::HashSet<(Actor, usize)>,
     seller_gaps: HashMap<(Actor, usize), f64>,
     buyer_gap: Option<f64>,
     buyer_seen: bool,
@@ -3065,11 +3066,11 @@ fn producer_ceiling(
 ) -> Option<f64> {
     let producer = crate::game::market::Producer {
         processes,
-        chronic: std::collections::HashSet::new(),
+        chronic: crate::game::util::HashSet::default(),
         aggression: 0.0,
         fire_sale: false,
         time_price,
-        labor_yield: HashMap::new(),
+        labor_yield: HashMap::default(),
         reserve_boost: 1.0,
     };
     crate::game::market::input_ceiling(&producer, good, book, ctx.market, ctx.factuals)
@@ -3206,7 +3207,7 @@ fn second_try_firm(
         return picked;
     };
     let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
-    let ceiling = producer_ceiling(processes, HashMap::new(), &firm.deal, good, ctx);
+    let ceiling = producer_ceiling(processes, HashMap::default(), &firm.deal, good, ctx);
     let bumped = bump_bid(ctx, &*firm, None, good, step, current, cheapest, ceiling);
     let buyer = Actor::Firm(firm.id);
     second_try(ctx, buyer, good, terms, picked, before, bumped, |ctx, terms| {
@@ -3818,7 +3819,7 @@ fn cover_on_hand(
 /// Both sides of the basket count. [`transport_bill`] decides the cover.
 /// Returns that cover.
 fn basket_bill(factuals: &Factuals, friction: f64, good: usize, units: f64, coins: &[Coin]) -> f64 {
-    let mut basket = HashMap::new();
+    let mut basket = HashMap::default();
     if units != 0.0 {
         basket.insert(good, units);
     }
@@ -3871,7 +3872,7 @@ fn transport_bill(factuals: &Factuals, friction: f64, basket: &HashMap<usize, f6
 /// spend. Other coins stay. Each transport good contributes its available
 /// units times its efficiency. Returns that cover.
 fn transport_cover_free(stock: &dyn Stock, factuals: &Factuals, coins: &[Coin]) -> f64 {
-    let mut leaving = HashMap::new();
+    let mut leaving = HashMap::default();
     for coin in coins {
         if factuals.get_good(coin.currency).is_some_and(|good| good.is_transport()) {
             *leaving.entry(coin.currency).or_insert(0.0) += coin.units;

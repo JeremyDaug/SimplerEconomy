@@ -20,7 +20,8 @@
 //!
 //! [`ProcessTag::Subsistence`]: crate::game::process::ProcessTag::Subsistence
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 
 use crate::game::deal;
 use crate::game::desire::{Desire, DesireTargetType};
@@ -622,7 +623,7 @@ impl Pop {
             return 0.0;
         }
         let source = if market.is_some() { InputSource::Market } else { InputSource::Held };
-        let extra = HashMap::new();
+        let extra = HashMap::default();
         // Nothing is made here, so the need weights hold for every option.
         let memo = PlanMemo::new(self, factuals, market);
         let mut best: f64 = 0.0;
@@ -715,8 +716,8 @@ impl Pop {
             return Vec::new();
         }
         let step = (factuals.config.pop.plan_step_share * households).max(1e-6);
-        let mut extra: HashMap<usize, f64> = HashMap::new();
-        let mut held: HashMap<usize, f64> = HashMap::new();
+        let mut extra: HashMap<usize, f64> = HashMap::default();
+        let mut held: HashMap<usize, f64> = HashMap::default();
         let mut lanes: Vec<Lane> = Vec::new();
         // Cleared each time a step adds to `extra`.
         let memo = PlanMemo::new(self, factuals, market);
@@ -743,7 +744,7 @@ impl Pop {
         }
         let mut left = days;
         let mut order: Vec<usize> = Vec::new();
-        let mut planned: HashMap<usize, f64> = HashMap::new();
+        let mut planned: HashMap<usize, f64> = HashMap::default();
         while left > 1e-9 {
             // The last step changed what is made, so the need weights are read again.
             memo.clear();
@@ -842,7 +843,7 @@ impl Pop {
             let Some(process) = factuals.get_process(run.process) else {
                 continue;
             };
-            let mut inputs = HashMap::new();
+            let mut inputs = HashMap::default();
             for input in &process.inputs {
                 let listed = input.members().iter().any(|good| run.optionals.contains(good));
                 if input.good == TIME || (input.is_optional() && !listed) {
@@ -910,7 +911,7 @@ impl Pop {
     ) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
         let plan = self.plan_subsistence_in(cache, factuals, Some(market), self.subsistence_days(), InputSource::Market);
         let households = self.demographics.household.count.max(0.0);
-        let extra = HashMap::new();
+        let extra = HashMap::default();
         let memo = PlanMemo::new(self, factuals, Some(market));
         let mut required: BTreeMap<usize, f64> = BTreeMap::new();
         let mut optional: BTreeMap<usize, f64> = BTreeMap::new();

@@ -6,7 +6,7 @@ use super::Firm;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 use crate::game::pop::{SellOffer, Pop, ShopBook};
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 use super::{shared_needs, trend_step};
 use super::row::splits_by_runs;
 use rand::RngCore;
@@ -145,9 +145,9 @@ impl Firm {
             .collect();
         let mut need_left = shared_needs(&lines, factuals);
         // Units earlier lines made today that no line has spent yet.
-        let mut own_made: HashMap<usize, f64> = HashMap::new();
+        let mut own_made: HashMap<usize, f64> = HashMap::default();
         // The process that put out each good in `own_made`.
-        let mut makers: HashMap<usize, usize> = HashMap::new();
+        let mut makers: HashMap<usize, usize> = HashMap::default();
         self.line_books.clear();
         for index in self.line_order(factuals) {
             let (process_id, target, optional) = lines[index].clone();

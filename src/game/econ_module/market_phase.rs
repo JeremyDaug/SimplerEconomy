@@ -6,7 +6,8 @@
 //! double borrow, and puts them back. With no module on any firm nothing
 //! here does anything.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;

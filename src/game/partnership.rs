@@ -9,7 +9,8 @@
 //! temporary liquidity support, and may voluntarily merge via
 //! `merge_partnership` when their mutual ownership is high and personalities align.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::econ_module::{is_exempt, EconomicModule};
@@ -440,7 +441,7 @@ pub fn run_partnership_mergers(
     let cfg = &factuals.config.firm.mutual;
     let pairs: Vec<(usize, usize)> = market.active_partnerships.iter().copied().collect();
     let mut merged = Vec::new();
-    let mut touched: HashSet<usize> = HashSet::new();
+    let mut touched: HashSet<usize> = HashSet::default();
 
     for (a, b) in pairs {
         if touched.contains(&a) || touched.contains(&b) {

@@ -1,7 +1,7 @@
 //! The nation as a market actor: its bids, purchases of admin and military
 //! goods, and its part in the early and late market day.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;

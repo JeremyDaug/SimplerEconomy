@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::{
     desire::DemoDesire,
@@ -68,7 +68,7 @@ impl Species {
             id,
             name: name.into(),
             nation: 0,
-            desires: HashMap::new(),
+            desires: HashMap::default(),
             species_effects: vec![],
             species_demo_eff: DemographicRates::zero(),
             birth_sentiment: BirthSentiment::human(),

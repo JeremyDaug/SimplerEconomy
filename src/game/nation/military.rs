@@ -1,7 +1,7 @@
 //! The nation's military: the Military meter and its constants, manpower,
 //! soldier pay and upkeep, and standing-army planning.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
@@ -273,7 +273,7 @@ impl Nation {
         wage_per_household: f64,
         allow_debt: bool,
     ) -> (f64, f64) {
-        let mut no_firms = HashMap::new();
+        let mut no_firms = HashMap::default();
         let (paid, out) = self.pay_soldiers_financed(pops, &mut no_firms, coin, wage_per_household, allow_debt);
         (paid, out.total())
     }

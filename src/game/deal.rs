@@ -10,7 +10,7 @@
 //! [`crate::game::market::Market::market_day`]. The keys are in
 //! [`crate::game::config::DealConfig`].
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};

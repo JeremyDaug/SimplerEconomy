@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{VecDeque};
+use crate::game::util::{HashMap, HashSet};
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -263,7 +264,7 @@ pub struct Pop {
     ///
     /// Keyed by the auctioned good. Updated after the day from sold +
     /// personal use of the derived good, capital cost 0.
-    pub auction_notes: std::collections::HashMap<usize, crate::game::auction_note::AuctionNote>,
+    pub auction_notes: crate::game::util::HashMap<usize, crate::game::auction_note::AuctionNote>,
     /// Intent this pop recorded for the next auction. Planning writes it.
     pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
     /// Time preference. 1.0 is neutral. Below 1 is impatient (shorter
@@ -389,14 +390,14 @@ impl Pop {
             transport_purchased: 0.0,
             shop_stop: ShopStop::Idle,
             time_consumed: 0.0,
-            last_consumed: HashMap::new(),
-            last_spent: HashMap::new(),
-            last_subsisted: HashMap::new(),
+            last_consumed: HashMap::default(),
+            last_spent: HashMap::default(),
+            last_subsisted: HashMap::default(),
             held_desire_time: 0.0,
             held_transport_time: 0.0,
-            property: HashMap::new(),
+            property: HashMap::default(),
             pending_tax: 0.0,
-            savings: HashMap::new(),
+            savings: HashMap::default(),
             effective_savings: 0.0,
             bank_deposits: 0.0,
             desires: vec![vec![]; 3],
@@ -416,9 +417,9 @@ impl Pop {
             line_votes: [PlanVotes::default(); 2],
             desire_hold: Vec::new(),
             desire_cover: Vec::new(),
-            offer_records: HashMap::new(),
-            day_sought: HashMap::new(),
-            day_bought: HashMap::new(),
+            offer_records: HashMap::default(),
+            day_sought: HashMap::default(),
+            day_bought: HashMap::default(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             line_bias: [0; 2],
@@ -431,7 +432,7 @@ impl Pop {
             craft_books: Vec::new(),
             labor_keep: Vec::new(),
             owner_labor: Vec::new(),
-            auction_notes: std::collections::HashMap::new(),
+            auction_notes: crate::game::util::HashMap::default(),
             auction_intent: Vec::new(),
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
@@ -582,8 +583,8 @@ impl Pop {
         new.demographics.household.count = households;
         self.rescale();
         new.rescale();
-        new.property = HashMap::new();
-        new.savings = HashMap::new();
+        new.property = HashMap::default();
+        new.savings = HashMap::default();
         new.effective_savings = 0.0;
         new.bank_deposits = 0.0;
         for &good in currencies.iter().chain(skills) {
@@ -605,9 +606,9 @@ impl Pop {
         new.sold_per_time = [None; 2];
         new.made_per_time = [None; 2];
         new.line_made = [0.0; 2];
-        new.offer_records = HashMap::new();
-        new.day_sought = HashMap::new();
-        new.day_bought = HashMap::new();
+        new.offer_records = HashMap::default();
+        new.day_sought = HashMap::default();
+        new.day_bought = HashMap::default();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
             let part = *cap * share;
@@ -1745,7 +1746,7 @@ impl Pop {
     /// same way, and an optional bucket is listed when any member is. Any
     /// other good is left out.
     fn job_inputs(&self, process: &Process, optional: &[usize]) -> HashMap<usize, f64> {
-        let mut inputs = HashMap::new();
+        let mut inputs = HashMap::default();
         for input in &process.inputs {
             let listed = !input.is_optional() || input.members().iter().any(|good| optional.contains(good));
             if !listed {
@@ -2306,7 +2307,7 @@ impl Pop {
     /// units that wore or rotted. A stored [`PopEffect::BonusGood`] is added after
     /// the rot and removed. Other stored effects stay.
     pub fn decay_goods(&mut self, factuals: &Factuals) {
-        let mut gains: HashMap<usize, f64> = HashMap::new();
+        let mut gains: HashMap<usize, f64> = HashMap::default();
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
             let good = factuals.find_good(good_id);

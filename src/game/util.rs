@@ -37,3 +37,23 @@ pub fn whole_units_up(qty: f64) -> f64 {
 /// a run that seeds its randomness the same from build to build.
 pub type FixedHashMap<K, V> =
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>>;
+
+/// # Fixed Hasher
+///
+/// The hasher behind [`FixedHashMap`], [`HashMap`] and [`HashSet`]. Its keys
+/// are fixed, unlike the random keys of the standard hasher, so a map or set
+/// walks its entries in the same order in every process.
+pub type FixedHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+
+/// # Hash Map
+///
+/// A [`std::collections::HashMap`] with [`FixedHasher`], so its walk order is
+/// the same from process to process. Simulation code uses this in place of
+/// the standard map, whose random hash keys made runs differ across processes.
+pub type HashMap<K, V> = std::collections::HashMap<K, V, FixedHasher>;
+
+/// # Hash Set
+///
+/// A [`std::collections::HashSet`] with [`FixedHasher`], so its walk order is
+/// the same from process to process. See [`HashMap`].
+pub type HashSet<T> = std::collections::HashSet<T, FixedHasher>;

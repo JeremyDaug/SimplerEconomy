@@ -7,7 +7,7 @@ use super::row::{output_short, recipe_pays};
 
 #[cfg(test)]
 mod day_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::{Firm, FirmPRow, ProductionLine};
     use crate::game::market::Market;
@@ -30,10 +30,10 @@ mod day_should {
             class: None,
             decay_rate,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -135,10 +135,10 @@ mod day_should {
             class: None,
             decay_rate: 0.1,
             wear_rate: 0.0,
-            decay_result: std::collections::HashMap::new(),
+            decay_result: crate::game::util::HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -917,8 +917,8 @@ mod plan_should {
     #[test]
     fn draw_only_save_drop_price_and_reduce_cost_while_settling() {
         use crate::game::personality::{step_kind, Personality};
-        let mut settling_kinds = std::collections::HashSet::new();
-        let mut free_kinds = std::collections::HashSet::new();
+        let mut settling_kinds = crate::game::util::HashSet::default();
+        let mut free_kinds = crate::game::util::HashSet::default();
         for settling in [true, false] {
             let mut market = Market::new(7);
             market.currencies.push(1);
@@ -1311,10 +1311,10 @@ mod plan_should {
             class: None,
             decay_rate: 0.1,
             wear_rate: 0.0,
-            decay_result: std::collections::HashMap::new(),
+            decay_result: crate::game::util::HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -1337,10 +1337,10 @@ mod plan_should {
             class: None,
             decay_rate: 1.0,
             wear_rate: 0.0,
-            decay_result: std::collections::HashMap::new(),
+            decay_result: crate::game::util::HashMap::default(),
             mass: 0.0,
             volume: 0.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -1367,10 +1367,10 @@ mod plan_should {
             class: None,
             decay_rate: 1.0,
             wear_rate: 0.0,
-            decay_result: std::collections::HashMap::new(),
+            decay_result: crate::game::util::HashMap::default(),
             mass: 0.0,
             volume: 0.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -1692,10 +1692,10 @@ mod plan_should {
             class: None,
             decay_rate: 0.1,
             wear_rate: 0.0,
-            decay_result: std::collections::HashMap::new(),
+            decay_result: crate::game::util::HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: std::collections::HashSet::new(),
+            tags: crate::game::util::HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         };
@@ -2499,7 +2499,7 @@ mod plan_should {
 
 #[cfg(test)]
 pub(crate) mod lines_should {
-    use std::collections::{HashMap, HashSet};
+    use crate::game::util::{HashMap, HashSet};
 
     use super::{Firm, FirmPRow, ProductionLine};
     use crate::game::factuals::Factuals;
@@ -2529,10 +2529,10 @@ pub(crate) mod lines_should {
             class: None,
             decay_rate: 0.0,
             wear_rate: 0.0,
-            decay_result: HashMap::new(),
+            decay_result: HashMap::default(),
             mass: 1.0,
             volume: 1.0,
-            tags: HashSet::new(),
+            tags: HashSet::default(),
             categories: vec![],
             storage: Default::default(),
         }
@@ -2671,7 +2671,7 @@ pub(crate) mod lines_should {
         // The mill leads, the kiln has no clay, and the bakery holds flour.
         firm.set_production_lines(vec![line(MILL, 2.0), line(KILN, 2.0), line(BAKE, 3.0)]);
         firm.property.insert(FLOUR, FirmPRow::new().with_quantity(10.0));
-        firm.yields = HashMap::from([(0, 1.0), (1, 2.0), (2, 5.0)]);
+        firm.yields = [(0, 1.0), (1, 2.0), (2, 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         firm.planning(&factuals, None);
         assert_eq!(firm.production_line_count(), 3);
         assert_eq!(firm.line_idle_days.get(&KILN), Some(&1));
@@ -2682,7 +2682,7 @@ pub(crate) mod lines_should {
         // The kiln's counts went with it. The bakery, held at its least
         // target with nothing sold, keeps counting idle days of its own.
         assert!(!firm.line_idle_days.contains_key(&KILN));
-        assert_eq!(firm.yields, HashMap::from([(0, 1.0), (1, 5.0)]));
+        assert_eq!(firm.yields, [(0, 1.0), (1, 5.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>());
     }
 
     #[test]
@@ -2696,7 +2696,7 @@ pub(crate) mod lines_should {
         firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
-        firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
+        firm.yields = [(0, 1.0), (1, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         for day in 1..=2 {
             firm.budget = super::FirmBudget::default();
             firm.budget.wage = 10.0;
@@ -2713,7 +2713,7 @@ pub(crate) mod lines_should {
         let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
         assert_eq!(processes, vec![MILL]);
         assert_eq!((firm.lines_dropped_loss, firm.lines_dropped_idle), (1, 0));
-        assert_eq!(firm.yields, HashMap::from([(0, 1.0)]));
+        assert_eq!(firm.yields, [(0, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>());
         assert!(!firm.is_dead());
         assert_eq!(firm.line_log.len(), 1);
         assert_eq!(firm.line_log[0].kind, super::LineEventKind::DroppedLoss);
@@ -2731,7 +2731,7 @@ pub(crate) mod lines_should {
         firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(500.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
-        firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
+        firm.yields = [(0, 1.0), (1, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let row = crate::game::market::MarketGood { makers, firm_production: 100.0, ..crate::game::market::MarketGood::new() };
         market.goods.insert(BREAD, row);
         for _ in 0..days {
@@ -2792,7 +2792,7 @@ pub(crate) mod lines_should {
         firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(500.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
-        firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
+        firm.yields = [(0, 1.0), (1, 1.0)].into_iter().collect::<crate::game::util::HashMap<_, _>>();
         let row = crate::game::market::MarketGood { makers: 1, firm_production: 100.0, ..crate::game::market::MarketGood::new() };
         market.goods.insert(BREAD, row);
         for _ in 0..2 {

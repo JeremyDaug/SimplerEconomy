@@ -655,7 +655,7 @@ fn build_line(
 ///
 /// Desires are ordered by tier, then priority, then id. Each is appended
 /// to its tier.
-fn copy_desires(pop: &mut Pop, source: DemographicSource, desires: &HashMap<usize, DemoDesire>) {
+fn copy_desires(pop: &mut Pop, source: DemographicSource, desires: &HashMap<usize, DemoDesire, impl std::hash::BuildHasher>) {
     let mut ordered: Vec<_> = desires.values().collect();
     ordered.sort_by_key(|desire| (desire.tier, desire.priority, desire.id));
     let copied: Vec<_> = ordered

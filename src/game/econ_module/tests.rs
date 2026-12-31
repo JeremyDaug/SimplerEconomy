@@ -1,6 +1,6 @@
 //! Tests for economic modules and the domestic merchant.
 
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::config::MIN_PRICE;
@@ -36,7 +36,7 @@ fn good(id: usize, mass: f64, decay_rate: f64, tags: &[GoodTag]) -> Good {
         class: None,
         decay_rate,
         wear_rate: 0.0,
-        decay_result: HashMap::new(),
+        decay_result: HashMap::default(),
         mass,
         volume: 0.0,
         tags: tags.iter().cloned().collect(),
@@ -136,7 +136,7 @@ impl World {
     /// Runs the market phase for the day with these goods banned, as the
     /// market day does. Returns the sales it booked.
     fn market_phase_banning(&mut self, banned: &HashSet<usize>) -> HashMap<(Actor, usize), (f64, f64)> {
-        let mut sales = HashMap::new();
+        let mut sales = HashMap::default();
         let mut book = ShopBook::default();
         run_market_phase(
             &mut self.market,
@@ -153,13 +153,13 @@ impl World {
     }
 
     fn market_phase(&mut self) -> HashMap<(Actor, usize), (f64, f64)> {
-        self.market_phase_banning(&HashSet::new())
+        self.market_phase_banning(&HashSet::default())
     }
 
     /// The pop buys everything the merchant posted, at the merchant's ask, as
     /// the shops would. Returns what the merchant sold, by seller and good.
     fn pop_buys_from_merchant(&mut self) -> HashMap<(Actor, usize), (f64, f64)> {
-        let mut sold = HashMap::new();
+        let mut sold = HashMap::default();
         let offers: Vec<SellOffer> = self.offers.iter().copied().filter(|o| o.seller == Actor::Firm(MERCHANT)).collect();
         for offer in offers {
             let price = offer_price(&self.market, &offer);
@@ -321,7 +321,7 @@ fn buy_the_dip_hold_it_and_sell_the_recovery_with_every_coin_booked() {
     near(sales[&(Actor::Firm(SELLER), IRON)].0, held);
     near(sales[&(Actor::Firm(SELLER), IRON)].1, 0.6 * held);
     // Nothing sold yet: the day nets nothing, and the buy is not a cost yet.
-    w.settle(&HashMap::new());
+    w.settle(&HashMap::default());
     near(w.module().day_net, 0.0);
     near(w.merchant().budget.input_cost, 0.0);
     // The price recovers. The merchant offers a slice of its stock.
@@ -684,14 +684,14 @@ fn do_nothing_with_no_modules_and_leave_no_trace() {
     assert!(sales.is_empty());
     near(w.coin(), coin);
     assert_eq!(w.offers.len(), 1);
-    w.settle(&HashMap::new());
+    w.settle(&HashMap::default());
     near(w.firms[0].budget.input_cost, 0.0);
 }
 
 #[test]
 fn leave_banned_goods_alone() {
     let mut w = world(0.6).with_merchant(100.0).with_iron_on_offer(100.0);
-    let sales = w.market_phase_banning(&HashSet::from([IRON]));
+    let sales = w.market_phase_banning(&[IRON].into_iter().collect::<crate::game::util::HashSet<_>>());
     near(w.merchant().holding(IRON), 0.0);
     assert!(sales.is_empty());
 }
@@ -832,8 +832,8 @@ fn wind_a_depleted_merchant_only_firm_down_and_keep_a_funded_one_open() {
     w.firms[1].property.insert(IRON, FirmPRow::new().with_quantity(10.0));
     let mut rich = world(0.6).with_merchant(500.0);
     for _ in 0..LOW_CAPITAL_GRACE_DAYS {
-        w.settle(&HashMap::new());
-        rich.settle(&HashMap::new());
+        w.settle(&HashMap::default());
+        rich.settle(&HashMap::default());
     }
     w.firms[1].review_econ_modules();
     assert!(w.firms[1].econ_modules.is_empty() && w.firms[1].is_dead(), "no line and no module left");
@@ -886,7 +886,7 @@ impl World {
     }
 
     fn market_phase_with_book(&mut self) -> ShopBook {
-        let mut sales = HashMap::new();
+        let mut sales = HashMap::default();
         let mut book = ShopBook::default();
         run_market_phase(
             &mut self.market,
@@ -895,7 +895,7 @@ impl World {
             &mut self.firms,
             &mut self.offers,
             None,
-            &HashSet::new(),
+            &HashSet::default(),
             &mut sales,
             &mut book,
         );
@@ -1213,7 +1213,7 @@ fn morning_sale_plan_merges_with_existing_firm_offer() {
         good: IRON,
         amount: 6.0,
     });
-    w.market_phase_banning(&HashSet::new());
+    w.market_phase_banning(&HashSet::default());
     let iron_offers: Vec<&SellOffer> = w
         .offers
         .iter()

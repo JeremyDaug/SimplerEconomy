@@ -1,7 +1,7 @@
 //! Debt, domestic bonds, dynamic foreign debt, interest, budget limits,
 //! the ruler's dividend, crises and defaults.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::firm::Firm;

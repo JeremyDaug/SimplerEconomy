@@ -9,7 +9,8 @@
 //! cycle-safe Leontief power series `U = (I - S)^-1 * D`, so mutual
 //! cross-holdings, partnerships, associations, and trusts never loop or panic.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::firm::Firm;

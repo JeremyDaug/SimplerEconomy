@@ -2,7 +2,7 @@
 //! demographic desires of every species and culture, then each pop's own
 //! copy of them, see [`DesireChange`].
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::demographic_source::DemographicSource;
 use crate::game::desire::{DemoDesire, DesireTarget};

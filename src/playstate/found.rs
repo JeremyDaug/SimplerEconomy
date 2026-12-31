@@ -24,7 +24,7 @@ use crate::game::process::{InputType, Process, ProcessTag};
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 
 /// Stands for the merchant in a founding candidate's `process` slot, see
 /// [`PlayState::found_once`]; no real process has this id. A merchant is
@@ -86,7 +86,7 @@ impl PlayState {
             return;
         }
         let mut rng = StdRng::seed_from_u64(self.turn ^ 0xF0F0);
-        let mut today: HashMap<usize, u32> = HashMap::new();
+        let mut today: HashMap<usize, u32> = HashMap::default();
         // Each founder founds once and pays its coin in, so the pops bound
         // the day's foundings.
         let most = self.market.pops.len() + 1;
@@ -212,7 +212,7 @@ impl PlayState {
             if flooded || !inputs_reachable(process, &self.market, &worked) {
                 continue;
             }
-            let terms = select_terms(process, target, &self.market, &self.factuals, 0.0, &HashMap::new(), &floors);
+            let terms = select_terms(process, target, &self.market, &self.factuals, 0.0, &HashMap::default(), &floors);
             if founded_lately(output.good, terms.pressure) {
                 continue;
             }
@@ -634,7 +634,7 @@ impl PlayState {
     /// ask. Selection costs a labor input at no less than this. A labor good
     /// nobody works, or a floor of 0, gives none. Returns the floors by good.
     pub(crate) fn labor_floors(&self) -> HashMap<usize, f64> {
-        let mut costs: HashMap<usize, Vec<f64>> = HashMap::new();
+        let mut costs: HashMap<usize, Vec<f64>> = HashMap::default();
         let share = self.factuals.config.deal.labor_ask_floor.max(0.0);
         for pop in self.market.pops.iter().filter_map(|id| self.actors.pops.get(id)) {
             for (at, line) in pop.job.lines.iter().enumerate() {
@@ -749,8 +749,8 @@ impl PlayState {
     /// adds the good to the second set. Returns the two sets.
     fn supplied_goods(&self) -> (HashSet<usize>, HashSet<usize>) {
         let window = self.factuals.config.firm.supply_window_days;
-        let mut served = HashSet::new();
-        let mut profitable = HashSet::new();
+        let mut served = HashSet::default();
+        let mut profitable = HashSet::default();
         for id in &self.market.firms {
             let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) else {
                 continue;
@@ -802,7 +802,7 @@ impl PlayState {
     /// each output of that process other than time is added. Returns those
     /// goods.
     pub(crate) fn worked_labor(&self) -> HashSet<usize> {
-        let mut goods = HashSet::new();
+        let mut goods = HashSet::default();
         for pop in self.market.pops.iter().filter_map(|id| self.actors.pops.get(id)) {
             for line in &pop.job.lines {
                 let Some(process) = self.factuals.get_process(line.process).filter(|process| process.is_labor()) else {
@@ -1243,8 +1243,8 @@ impl PlayState {
         if share == 0.0 {
             return;
         }
-        let mut taken: HashMap<usize, u32> = HashMap::new();
-        let mut full: HashSet<usize> = HashSet::new();
+        let mut taken: HashMap<usize, u32> = HashMap::default();
+        let mut full: HashSet<usize> = HashSet::default();
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         let currencies = self.market.currencies.clone();
@@ -1730,7 +1730,7 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
 /// priced at the market. Returns the candidates, lowest process id first.
 #[allow(dead_code)]
 pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market) -> Vec<LineCandidate> {
-    line_candidates_worked(firm, factuals, market, &HashSet::new(), &HashMap::new())
+    line_candidates_worked(firm, factuals, market, &HashSet::default(), &HashMap::default())
 }
 
 /// # Line Candidates Worked
@@ -1754,7 +1754,7 @@ pub(crate) fn line_candidates_worked(
         .production_lines()
         .filter_map(|line| factuals.get_process(line.process))
         .collect();
-    let mut own_use: HashMap<usize, f64> = HashMap::new();
+    let mut own_use: HashMap<usize, f64> = HashMap::default();
     for line in firm.production_lines() {
         let Some(process) = factuals.get_process(line.process) else {
             continue;
@@ -2086,7 +2086,7 @@ fn founding_cost(
 pub(crate) fn founding_margin(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64, floors: &HashMap<usize, f64>,
 ) -> f64 {
-    line_margin(process, target, market, factuals, wage, &HashMap::new(), floors)
+    line_margin(process, target, market, factuals, wage, &HashMap::default(), floors)
 }
 
 /// # Line Margin

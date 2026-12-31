@@ -1,7 +1,7 @@
 //! A nation's own state: goods on hand, the legitimacy and authority meters,
 //! personality drift and institution membership.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::personality::Personality;
@@ -49,7 +49,7 @@ impl Nation {
     /// in `factuals`. Returns the amount decayed per good so currency decay
     /// can be recorded on the coin ledger.
     pub fn decay_goods(&mut self, factuals: &Factuals) -> HashMap<usize, f64> {
-        let mut decayed = HashMap::new();
+        let mut decayed = HashMap::default();
         for (&good, qty) in &mut self.property {
             if *qty <= 0.0 {
                 continue;

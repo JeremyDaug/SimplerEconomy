@@ -3,7 +3,8 @@
 //! Split into submodules by domain; every public item is re-exported here, so
 //! existing paths such as nation::Nation and nation::Military stay as they were.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap};
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::module::Module;
@@ -177,7 +178,7 @@ impl Nation {
             law_lockouts: BTreeMap::new(),
             active_decrees: Vec::new(),
             decree_lockouts: BTreeMap::new(),
-            pending_by_module: HashMap::new(),
+            pending_by_module: HashMap::default(),
         }
     }
 }

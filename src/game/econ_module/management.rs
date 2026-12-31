@@ -75,7 +75,8 @@
 //! bureaucracy firm and public-provision firms, which the nation already
 //! funds), or for a firm that is dead. See [`is_exempt`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::{HashMap, HashSet};
 
 use crate::game::pop::Pop;
 
@@ -263,8 +264,8 @@ fn line_relation_pair(a: &Process, b: &Process, factuals: &Factuals) -> Relation
 
 /// Goods the firm's production lines make, and goods they spend.
 fn firm_goods(firm: &Firm, factuals: &Factuals, extra: Option<&Process>) -> (HashSet<usize>, HashSet<usize>) {
-    let mut made = HashSet::new();
-    let mut used = HashSet::new();
+    let mut made = HashSet::default();
+    let mut used = HashSet::default();
     let processes = firm.production_lines().filter_map(|line| factuals.get_process(line.process)).chain(extra);
     for process in processes {
         made.extend(outputs(process));
@@ -565,13 +566,13 @@ pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &m
     let price = market.price(work_good).max(0.0);
     let owned = owner_firms(market, firms, pops);
     // Own complexity of each live non-exempt firm, by id (excludes oversight).
-    let mut own_complexities: HashMap<usize, f64> = HashMap::new();
+    let mut own_complexities: HashMap<usize, f64> = HashMap::default();
     for firm in firms.iter().filter(|firm| !is_exempt(firm, market)) {
         own_complexities.insert(firm.id, complexity(firm, factuals, None).total);
     }
     let sub_cfg = &factuals.config.firm.subfirm;
     // Gross need of each firm, by id (own + parent oversight).
-    let mut need: HashMap<usize, f64> = HashMap::new();
+    let mut need: HashMap<usize, f64> = HashMap::default();
     for (&fid, &own) in &own_complexities {
         let ov = oversight_complexity(fid, &market.ownership_graph, &own_complexities, sub_cfg);
         need.insert(fid, overhead_need(cfg, own + ov));

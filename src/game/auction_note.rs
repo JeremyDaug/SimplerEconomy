@@ -10,7 +10,7 @@
 //! Realized profit is compared to the pure baseline to decide whether an
 //! optional still pays.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;

@@ -8,7 +8,7 @@ use crate::game::good::TIME;
 use crate::game::market::Market;
 use crate::game::pop::line_value;
 use crate::game::process::{InputType, Process};
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 use super::run_step;
 
 impl FirmPRow {
@@ -188,7 +188,7 @@ pub(crate) fn splits_by_runs(input: &crate::game::process::ProcessInput) -> bool
 /// [`splits_by_runs`]. Only goods two or more such lines need are kept.
 /// Returns the summed need of each kept good.
 pub(crate) fn shared_needs(lines: &[(usize, Option<f64>, Vec<usize>)], factuals: &Factuals) -> HashMap<usize, f64> {
-    let mut need: HashMap<usize, (f64, u32)> = HashMap::new();
+    let mut need: HashMap<usize, (f64, u32)> = HashMap::default();
     for (process_id, target, _) in lines {
         let (Some(process), Some(n)) = (factuals.get_process(*process_id), *target) else {
             continue;

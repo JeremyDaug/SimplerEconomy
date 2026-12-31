@@ -3,7 +3,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::collections::BTreeMap;
-use std::collections::{HashMap, HashSet};
+use crate::game::util::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::game::actor::Actor;
@@ -35,7 +35,7 @@ fn good(id: usize, name: &str, mass: f64, tags: &[GoodTag]) -> Good {
         class: None,
         decay_rate: 0.0,
         wear_rate: 0.0,
-        decay_result: HashMap::new(),
+        decay_result: HashMap::default(),
         mass,
         volume: 0.0,
         tags: tags.iter().cloned().collect(),
@@ -142,7 +142,7 @@ impl World {
     fn trade(&mut self) -> f64 {
         self.firms.push(foreign_trader());
         let before = self.coin();
-        let mut sales = HashMap::new();
+        let mut sales = HashMap::default();
         let mut book = ShopBook::default();
         run_trade_phase(
             &mut self.market,
@@ -151,7 +151,7 @@ impl World {
             &mut self.firms,
             &mut self.offers,
             Some(&mut self.nation),
-            &HashSet::new(),
+            &HashSet::default(),
             &mut sales,
             &mut book,
         );
@@ -201,7 +201,7 @@ fn keep_labor_services_and_land_at_home() {
 
 #[test]
 fn enable_trade_by_default_and_let_a_file_switch_it_off_and_on() {
-    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into();
+    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into_iter().collect();
     assert!(ExternalMarketData::default().enabled, "trade is on by default");
     let mut data = ExternalMarketData::load_from_toml("transport_rate = 0.12\n", &goods).expect("loads");
     assert!(data.enabled, "a file without the key leaves it on");
@@ -229,7 +229,7 @@ fn drop_the_external_market_when_a_scenario_file_disables_trade() {
 
 #[test]
 fn load_an_external_market_file_and_lay_another_over_it() {
-    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[])), (3, good(3, "beer", 1.0, &[]))].into();
+    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[])), (3, good(3, "beer", 1.0, &[]))].into_iter().collect();
     let mut data = ExternalMarketData::load_from_toml(
         "transport_rate = 0.12\n[[goods]]\nname = \"bread\"\nbase_price = 0.5\n[[goods]]\nname = \"beer\"\nbase_price = 0.2\ntransport_rate = 0.08\n",
         &goods,
@@ -252,7 +252,7 @@ fn load_an_external_market_file_and_lay_another_over_it() {
 
 #[test]
 fn refuse_a_bad_external_market_file_and_change_nothing() {
-    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into();
+    let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into_iter().collect();
     let mut data = ExternalMarketData::default();
     let before = data.clone();
     for text in [
@@ -536,9 +536,9 @@ fn keep_a_banned_or_home_only_good_off_the_border() {
     near(w.stats.import_units, 0.0);
     let mut w = world(1.0, 0.5);
     w.firms.push(foreign_trader());
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = ShopBook::default();
-    let banned = HashSet::from([BREAD]);
+    let banned = [BREAD].into_iter().collect::<crate::game::util::HashSet<_>>();
     run_trade_phase(&mut w.market, &w.factuals, &mut w.pops, &mut w.firms, &mut w.offers, Some(&mut w.nation), &banned, &mut sales, &mut book);
     near(w.market.external.as_ref().unwrap().today.import_units, 0.0);
 }
@@ -549,9 +549,9 @@ fn do_nothing_with_no_external_market() {
     w.market.external = None;
     w.firms.push(foreign_trader());
     let (offers, coin) = (w.offers.len(), w.coin());
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = ShopBook::default();
-    run_trade_phase(&mut w.market, &w.factuals, &mut w.pops, &mut w.firms, &mut w.offers, Some(&mut w.nation), &HashSet::new(), &mut sales, &mut book);
+    run_trade_phase(&mut w.market, &w.factuals, &mut w.pops, &mut w.firms, &mut w.offers, Some(&mut w.nation), &HashSet::default(), &mut sales, &mut book);
     assert_eq!(w.offers.len(), offers);
     near(w.coin(), coin);
     assert!(w.market.external.is_none());
@@ -730,7 +730,7 @@ fn price_foreign_imports_at_competitive_landed_parity() {
     let mut w = world(2.0, 0.5);
     w.factuals.config.deal.enabled = true;
     w.firms.push(foreign_trader());
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = ShopBook::default();
     run_trade_phase(
         &mut w.market,
@@ -739,7 +739,7 @@ fn price_foreign_imports_at_competitive_landed_parity() {
         &mut w.firms,
         &mut w.offers,
         Some(&mut w.nation),
-        &HashSet::new(),
+        &HashSet::default(),
         &mut sales,
         &mut book,
     );
@@ -760,7 +760,7 @@ fn record_port_handling_scarcity_bid_and_push_price_up_on_shortage() {
     w.offers.retain(|o| o.good != PORT_HANDLING);
     // A dock exists to answer the shortage.
     w.market.external.as_mut().unwrap().total.handling_units = 10.0;
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = ShopBook::default();
     run_trade_phase(
         &mut w.market,
@@ -769,7 +769,7 @@ fn record_port_handling_scarcity_bid_and_push_price_up_on_shortage() {
         &mut w.firms,
         &mut w.offers,
         Some(&mut w.nation),
-        &HashSet::new(),
+        &HashSet::default(),
         &mut sales,
         &mut book,
     );
@@ -787,7 +787,7 @@ fn record_port_handling_scarcity_bid_and_push_price_up_on_shortage() {
 fn leave_port_handling_alone_in_a_shortage_with_no_dock() {
     let mut w = world(1.0, 0.5).with_merchant(1000.0);
     w.offers.retain(|o| o.good != PORT_HANDLING);
-    let mut sales = HashMap::new();
+    let mut sales = HashMap::default();
     let mut book = ShopBook::default();
     run_trade_phase(
         &mut w.market,
@@ -796,7 +796,7 @@ fn leave_port_handling_alone_in_a_shortage_with_no_dock() {
         &mut w.firms,
         &mut w.offers,
         Some(&mut w.nation),
-        &HashSet::new(),
+        &HashSet::default(),
         &mut sales,
         &mut book,
     );
@@ -868,7 +868,7 @@ fn protect_local_merchant_idle_days_during_port_dry_spell() {
     // Zero port_handling available despite a profitable import opportunity.
     w.offers.retain(|o| o.good != PORT_HANDLING);
     for _ in 0..5 {
-        let mut sales = HashMap::new();
+        let mut sales = HashMap::default();
         let mut book = ShopBook::default();
         run_trade_phase(
             &mut w.market,
@@ -877,7 +877,7 @@ fn protect_local_merchant_idle_days_during_port_dry_spell() {
             &mut w.firms,
             &mut w.offers,
             Some(&mut w.nation),
-            &HashSet::new(),
+            &HashSet::default(),
             &mut sales,
             &mut book,
         );

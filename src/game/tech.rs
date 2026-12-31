@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap};
+use crate::game::util::HashSet;
 use std::fmt;
 use std::path::Path;
 

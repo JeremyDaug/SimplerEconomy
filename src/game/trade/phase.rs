@@ -1,7 +1,7 @@
 //! The working state of one day's trade phase and the buy, import and export
 //! steps it takes.
 
-use std::collections::HashMap;
+use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::config::MIN_PRICE;
