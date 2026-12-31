@@ -9,6 +9,8 @@ pub mod boid_instances;
 pub mod boids;
 pub mod foreign_data;
 pub mod foreign_exchange;
+pub mod stock_data;
+pub mod stock_market;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -292,6 +294,44 @@ pub enum UiAction {
     ForeignRow(usize),
     /// Select the good of a Foreign Exchange row; a double-click opens its details.
     ForeignGood(usize),
+    /// Focus the Foreign Exchange search box.
+    ForeignSearchFocus,
+    /// Toggle the Foreign Exchange "imported" filter.
+    ForeignToggleImported,
+    /// Toggle the Foreign Exchange "exported" filter.
+    ForeignToggleExported,
+    /// Step the Foreign Exchange minimum border volume filter.
+    ForeignCycleVolume,
+    /// Clear the Foreign Exchange search and filters.
+    ForeignClearFilters,
+    /// Open or close the Stock Market screen.
+    ToggleStock,
+    /// Leave the Stock Market screen.
+    CloseStock,
+    /// Sort the Stock Market listings by column.
+    StockSort(stock_market::StockSortCol),
+    /// A pooled Stock Market row before it is bound to a firm.
+    StockRow(usize),
+    /// Select the firm of a Stock Market row.
+    StockFirm(usize),
+    /// A pooled Stock Market favorite mark before it is bound to a firm.
+    StockStarSlot(usize),
+    /// Focus the Stock Market search box.
+    StockSearchFocus,
+    /// Toggle the Stock Market "held by me" filter.
+    StockToggleMine,
+    /// Toggle the Stock Market "favorites" filter.
+    StockToggleFavorites,
+    /// Step the Stock Market owner type filter.
+    StockCycleOwner,
+    /// Step the Stock Market sector filter.
+    StockCycleSector,
+    /// Step the Stock Market minimum market cap filter.
+    StockCycleCap,
+    /// Step the Stock Market minimum dividend yield filter.
+    StockCycleYield,
+    /// Clear the Stock Market search and filters.
+    StockClearFilters,
 }
 
 /// Text fields the UI refreshes.
@@ -387,18 +427,19 @@ pub fn build_app() -> App {
     .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, player_firm::setup_player_firm, spawn_initial_lens).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, stock_market::setup_stock_market, player_firm::setup_player_firm, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_observer(on_extra_ui_button)
     .add_observer(on_foreign_button)
+    .add_observer(on_stock_button)
     .add_observer(player_firm::on_firm_button)
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_process_search, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_process_search, stock_market::type_search, stock_market::leave_search, stock_market::scroll_stock_market, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -422,7 +463,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, stock_market::refresh_stock_market).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
@@ -622,6 +663,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Tech Tree", UiAction::ToggleTechTree, true, 110.0);
             spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
             spawn_button(p, "Foreign Exchange", UiAction::ToggleForeign, true, 180.0);
+            spawn_button(p, "Stock Market", UiAction::ToggleStock, true, 140.0);
             spawn_button(p, "My Firm", UiAction::TogglePlayerFirm, true, 110.0);
         });
 
@@ -975,6 +1017,8 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("+ or =", "Zoom the Market Lens in"),
     ("-", "Zoom the Market Lens out"),
     ("? or /", "Open or close this help menu"),
+    ("Stock Market (navigation row)", "Open the read-only Stock Market: index and volume, sortable listings with favorite marks, the selected firm's charts and holders, and your portfolio"),
+    ("Search and filters (Stock Market, Foreign Exchange)", "Click the search box and type a name; the filter buttons narrow the table; Esc leaves the search box"),
     ("Left-click a sector", "Select it and open its detail bar"),
     ("Left-click Market again", "Open the Market Lens"),
     ("Left-click a flock", "Select that good (empty chart clears it)"),
@@ -1117,7 +1161,26 @@ fn on_button(
         | UiAction::ForeignSort(_)
         | UiAction::ForeignToggleMode
         | UiAction::ForeignRow(_)
-        | UiAction::ForeignGood(_) => {}
+        | UiAction::ForeignGood(_)
+        | UiAction::ForeignSearchFocus
+        | UiAction::ForeignToggleImported
+        | UiAction::ForeignToggleExported
+        | UiAction::ForeignCycleVolume
+        | UiAction::ForeignClearFilters
+        | UiAction::ToggleStock
+        | UiAction::CloseStock
+        | UiAction::StockSort(_)
+        | UiAction::StockRow(_)
+        | UiAction::StockFirm(_)
+        | UiAction::StockStarSlot(_)
+        | UiAction::StockSearchFocus
+        | UiAction::StockToggleMine
+        | UiAction::StockToggleFavorites
+        | UiAction::StockCycleOwner
+        | UiAction::StockCycleSector
+        | UiAction::StockCycleCap
+        | UiAction::StockCycleYield
+        | UiAction::StockClearFilters => {}
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
@@ -1162,6 +1225,8 @@ fn handle_keys(
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut stock: ResMut<stock_market::StockMarketState>,
+    mut search_focus: ResMut<stock_market::SearchFocus>,
     mut player_firm: ResMut<player_firm::PlayerFirmState>,
     popout_windows: Query<&Window, With<player_firm::FirmPopoutWindow>>,
     primary_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -1172,7 +1237,7 @@ fn handle_keys(
     } else {
         primary_windows.iter().any(|w| w.focused)
     };
-    let typing = player_firm.search_typing() && firm_focused;
+    let typing = (player_firm.search_typing() && firm_focused) || search_focus.0 != stock_market::SearchTarget::None;
     // View shortcuts apply only while a game is running.
     if !playing {
         return;
@@ -1207,8 +1272,23 @@ fn handle_keys(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && foreign.open {
+        // Escape first leaves the Foreign Exchange search box, then the screen.
+        if search_focus.0 == stock_market::SearchTarget::Foreign {
+            search_focus.0 = stock_market::SearchTarget::None;
+            return;
+        }
         // Then the Foreign Exchange screen returns to the view under it.
         foreign.close();
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && stock.open {
+        // Escape first leaves the Stock Market search box, then the screen.
+        if search_focus.0 == stock_market::SearchTarget::Stock {
+            search_focus.0 = stock_market::SearchTarget::None;
+            return;
+        }
+        // Then the Stock Market screen returns to the view under it.
+        stock.close();
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open && firm_focused {
@@ -2749,5 +2829,120 @@ mod view_lifecycle_tests {
         w.resource_mut::<good_details::ExpandedDetails>().good = None;
         sync(&mut w);
         assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+    }
+}
+
+/// # On Stock Button
+///
+/// Opens, closes, sorts, selects, stars, searches, and filters on the
+/// Stock Market screen, and searches and filters on the Foreign Exchange
+/// screen.
+#[allow(clippy::too_many_arguments)]
+fn on_stock_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mode: Res<State<AppMode>>,
+    mut stock: ResMut<stock_market::StockMarketState>,
+    mut focus: ResMut<stock_market::SearchFocus>,
+    mut prefs: ResMut<lens::GoodPrefs>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
+    mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    snapshot: Res<SimSnapshot>,
+    mut bridge: ResMut<ThreadedSim>,
+) {
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    let mut entity = activate.entity;
+    loop {
+        if actions.get(entity).is_ok() {
+            break;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    let close_others = |foreign: &mut foreign_exchange::ForeignExchangeState,
+                        player_firm: &mut player_firm::PlayerFirmState,
+                        tech_tree: &mut tech_tree::TechTreeState,
+                        actors_screen: &mut actor_summary::ActorSummaryState,
+                        expanded: &mut good_details::ExpandedDetails,
+                        bridge: &mut ThreadedSim| {
+        foreign.close();
+        if !player_firm.detached {
+            player_firm.close();
+        }
+        tech_tree.open = false;
+        actors_screen.open = false;
+        if expanded.is_open() {
+            expanded.good = None;
+            bridge.send(SimCommand::InspectGood(None));
+        }
+    };
+    match *action {
+        UiAction::ToggleStock => {
+            focus.0 = stock_market::SearchTarget::None;
+            if stock.open {
+                stock.close();
+            } else if *mode.get() == AppMode::Playing {
+                stock.open_screen();
+                close_others(&mut foreign, &mut player_firm, &mut tech_tree, &mut actors_screen, &mut expanded, &mut bridge);
+            }
+        }
+        UiAction::CloseStock => {
+            stock.close();
+            focus.0 = stock_market::SearchTarget::None;
+        }
+        UiAction::StockSort(col) => stock.toggle_sort(col),
+        UiAction::StockFirm(firm) => stock.selected = Some(firm),
+        UiAction::StockStarSlot(i) => {
+            if let Some(s) = snapshot.stock.as_ref() {
+                let rows = stock_market::visible_rows(&s.rows, &stock, &prefs.favorites);
+                if let Some(r) = rows.get(i) {
+                    if !prefs.favorites.remove(&r.share_good) {
+                        prefs.favorites.insert(r.share_good);
+                    }
+                }
+            }
+        }
+        UiAction::StockSearchFocus => focus.0 = stock_market::SearchTarget::Stock,
+        UiAction::StockToggleMine => stock.filter.held_by_me = !stock.filter.held_by_me,
+        UiAction::StockToggleFavorites => stock.filter.favorites_only = !stock.filter.favorites_only,
+        UiAction::StockCycleOwner => {
+            let (owners, _) = snapshot.stock.as_ref().map(|s| stock_market::distinct_values(&s.rows)).unwrap_or_default();
+            stock.cycle_owner_type(&owners);
+        }
+        UiAction::StockCycleSector => {
+            let (_, sectors) = snapshot.stock.as_ref().map(|s| stock_market::distinct_values(&s.rows)).unwrap_or_default();
+            stock.cycle_sector(&sectors);
+        }
+        UiAction::StockCycleCap => stock.cycle_cap(),
+        UiAction::StockCycleYield => stock.cycle_yield(),
+        UiAction::StockClearFilters => stock.clear_filters(),
+        UiAction::ForeignSearchFocus => focus.0 = stock_market::SearchTarget::Foreign,
+        UiAction::ForeignToggleImported => foreign.filter.imported = !foreign.filter.imported,
+        UiAction::ForeignToggleExported => foreign.filter.exported = !foreign.filter.exported,
+        UiAction::ForeignCycleVolume => foreign.cycle_volume(),
+        UiAction::ForeignClearFilters => foreign.clear_filters(),
+        UiAction::ToggleForeign | UiAction::CloseForeign | UiAction::TogglePlayerFirm | UiAction::CrumbHex | UiAction::CrumbLens | UiAction::MainMenu | UiAction::ToggleTechTree | UiAction::ToggleActors => {
+            if stock.open {
+                stock.close();
+            }
+            if matches!(*action, UiAction::CloseForeign | UiAction::ToggleForeign) || focus.0 == stock_market::SearchTarget::Foreign {
+                focus.0 = stock_market::SearchTarget::None;
+            }
+        }
+        _ => {
+            if focus.0 != stock_market::SearchTarget::None && !matches!(*action, UiAction::StockSearchFocus) {
+                // Any other click leaves the search box.
+                focus.0 = stock_market::SearchTarget::None;
+            }
+        }
     }
 }

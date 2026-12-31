@@ -84,11 +84,14 @@ pub struct ForeignExchangeState {
     pub use_daily: bool,
     /// Last row click: good and time, for double-click detection.
     last_click: Option<(usize, f64)>,
+    /// Search text and filters of the table.
+    pub filter: crate::stock_data::ForeignFilter,
+    volume_step: usize,
 }
 
 impl Default for ForeignExchangeState {
     fn default() -> Self {
-        Self { open: false, selected: None, sort_col: ForeignSortCol::Name, sort_asc: true, use_daily: false, last_click: None }
+        Self { open: false, selected: None, sort_col: ForeignSortCol::Name, sort_asc: true, use_daily: false, last_click: None, filter: Default::default(), volume_step: 0 }
     }
 }
 
@@ -135,6 +138,28 @@ impl ForeignExchangeState {
     }
 }
 
+/// Minimum border volume steps the Foreign Exchange filter cycles through.
+pub const FOREIGN_VOLUME_STEPS: [f64; 4] = [0.0, 1.0, 10.0, 50.0];
+
+impl ForeignExchangeState {
+    /// # Cycle Volume
+    ///
+    /// Steps the minimum border volume filter through
+    /// [FOREIGN_VOLUME_STEPS].
+    pub fn cycle_volume(&mut self) {
+        self.volume_step = (self.volume_step + 1) % FOREIGN_VOLUME_STEPS.len();
+        self.filter.min_volume = FOREIGN_VOLUME_STEPS[self.volume_step];
+    }
+
+    /// # Clear Filters
+    ///
+    /// Clears the search text and every filter.
+    pub fn clear_filters(&mut self) {
+        self.filter = Default::default();
+        self.volume_step = 0;
+    }
+}
+
 /// # Sample Of
 ///
 /// The values a row shows: today's or the rolling averages.
@@ -161,7 +186,10 @@ pub fn sorted_rows<'a>(rows: &'a [ForeignGoodRow], state: &ForeignExchangeState)
         }
     };
     let name = |r: &ForeignGoodRow| r.name.to_lowercase();
-    let mut out: Vec<&ForeignGoodRow> = rows.iter().collect();
+    let mut out: Vec<&ForeignGoodRow> = rows
+        .iter()
+        .filter(|r| crate::stock_data::matches_foreign_filter(r, &state.filter, state.use_daily))
+        .collect();
     out.sort_by(|a, b| {
         let ord = if state.sort_col == ForeignSortCol::Name { name(a).cmp(&name(b)) } else { value(a).total_cmp(&value(b)) };
         let directed = if state.sort_asc { ord } else { ord.reverse() };
@@ -211,6 +239,8 @@ pub struct ForeignSideScroll;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForeignText {
     Mode,
+    Search,
+    Filter(usize),
     Header(usize),
     Cell(usize, usize),
     Empty,
@@ -249,6 +279,8 @@ struct DrawnKey {
     selected: Option<usize>,
     daily: bool,
     sort: (ForeignSortCol, bool),
+    filter: crate::stock_data::ForeignFilter,
+    focus: crate::stock_market::SearchTarget,
     rows: usize,
     commands: u64,
 }
@@ -292,6 +324,26 @@ fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32
         BackgroundColor(hex(CREAM)),
     ))
     .with_child(label(text, 14.0, INK));
+}
+
+fn filter_button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32, mark: ForeignText) {
+    p.spawn((
+        Button,
+        action,
+        Node {
+            min_width: px(width),
+            height: px(26),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(6)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(CREAM)),
+    ))
+    .with_child((label(text, 12.0, INK), mark));
 }
 
 fn legend(p: &mut ChildSpawnerCommands, color: u32, text: &str) {
@@ -398,6 +450,15 @@ fn spawn_screen(commands: &mut Commands, charts: &ForeignCharts) {
             root.spawn(Node { flex_grow: 1.0, min_height: px(0), column_gap: px(14), ..default() }).with_children(|body| {
                 body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), ..default() })
                     .with_children(|left| {
+                        left.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), margin: UiRect::bottom(px(4)), flex_shrink: 0.0, ..default() })
+                            .with_children(|f| {
+                                f.spawn(label("Search:", 12.0, MUTED));
+                                filter_button(f, "click to type a good name", UiAction::ForeignSearchFocus, 200.0, ForeignText::Search);
+                                filter_button(f, "Imported", UiAction::ForeignToggleImported, 100.0, ForeignText::Filter(0));
+                                filter_button(f, "Exported", UiAction::ForeignToggleExported, 100.0, ForeignText::Filter(1));
+                                filter_button(f, "Min volume: any", UiAction::ForeignCycleVolume, 120.0, ForeignText::Filter(2));
+                                filter_button(f, "Clear", UiAction::ForeignClearFilters, 56.0, ForeignText::Filter(3));
+                            });
                         left.spawn(label("Click a row to select a good; double-click opens its Expanded Good Details. Gap is local less global. Import cost and export return include transport, tariffs, subsidies, and port handling.", 12.0, MUTED));
                         // Header row.
                         left.spawn((
@@ -625,6 +686,7 @@ fn sort_indicator(active: bool, asc: bool) -> &'static str {
 pub struct ForeignUi<'w, 's> {
     snapshot: Res<'w, SimSnapshot>,
     state: ResMut<'w, ForeignExchangeState>,
+    focus: Res<'w, crate::stock_market::SearchFocus>,
     mode: Res<'w, State<crate::AppMode>>,
     charts: Option<Res<'w, ForeignCharts>>,
     images: ResMut<'w, Assets<Image>>,
@@ -687,6 +749,8 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
         selected: ui.state.selected,
         daily: ui.state.use_daily,
         sort: (ui.state.sort_col, ui.state.sort_asc),
+        filter: ui.state.filter.clone(),
+        focus: ui.focus.0,
         rows: f.rows.len(),
         commands: ui.snapshot.commands_applied,
     };
@@ -734,6 +798,18 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
     let side = side_line_values(side_values(f, daily));
     for (kind, mut text, mut node) in ui.texts.iter_mut() {
         let s: String = match *kind {
+            ForeignText::Search => {
+                let focused = ui.focus.0 == crate::stock_market::SearchTarget::Foreign;
+                crate::stock_market::search_text(&ui.state.filter.search, focused, "click to type a good name")
+            }
+            ForeignText::Filter(i) => {
+                let f = &ui.state.filter;
+                match i {
+                    0 => if f.imported { "[x] Imported".into() } else { "[ ] Imported".into() },
+                    1 => if f.exported { "[x] Exported".into() } else { "[ ] Exported".into() },
+                    _ => if f.min_volume > 0.0 { format!("Min volume: {}", fmt_units(f.min_volume)) } else { "Min volume: any".into() },
+                }
+            }
             ForeignText::Mode => if daily { "Mode: Daily".into() } else { "Mode: Avg (10d)".into() },
             ForeignText::Header(i) => {
                 let (title, col, _, _) = COLUMNS[i];
@@ -763,6 +839,8 @@ pub fn refresh_foreign_exchange(mut commands: Commands, mut ui: ForeignUi, mut m
                     "This world has no external market, so nothing is traded across the border.".into()
                 } else if f.rows.is_empty() {
                     "No goods are traded externally in this world.".into()
+                } else if rows.is_empty() {
+                    "No goods match the search and filters.".into()
                 } else {
                     String::new()
                 }
@@ -1022,6 +1100,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(SimSnapshot::default());
         world.insert_resource(ForeignExchangeState::default());
+        world.insert_resource(crate::stock_market::SearchFocus::default());
         world.insert_resource(ForeignMemory::default());
         world.insert_resource(State::new(crate::AppMode::Playing));
         world.insert_resource(Assets::<Image>::default());
