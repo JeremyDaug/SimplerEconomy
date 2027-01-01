@@ -594,9 +594,9 @@ impl PlayState {
         while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
             firm_id += 1;
         }
-        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
+        self.market.record_event(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
         if owner != founder {
-            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
+            self.market.record_event(crate::game::market::SimEvent::Split { parent: founder, child: owner });
         }
         let mut firm = Firm::new(firm_id, name.to_string());
         firm.property.insert(principal, FirmPRow::new().with_quantity(capital));
@@ -691,9 +691,9 @@ impl PlayState {
         while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
             firm_id += 1;
         }
-        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
+        self.market.record_event(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
         if owner != founder {
-            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
+            self.market.record_event(crate::game::market::SimEvent::Split { parent: founder, child: owner });
         }
         let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
         let mut firm = Firm::new(firm_id, format!("{name} works"));
@@ -1285,7 +1285,7 @@ impl PlayState {
                 full.insert(process);
             }
             let mut worker = pop.split_off(new_id, households, &currencies, &skills);
-            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: id, child: new_id });
+            self.market.record_event(crate::game::market::SimEvent::Split { parent: id, child: new_id });
             let named = &self.factuals.processes[&process];
             let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
             let time_per = named.work_time(&self.factuals);
