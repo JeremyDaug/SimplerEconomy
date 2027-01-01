@@ -87,6 +87,7 @@ features = [
   # TESTING: registry unlocked at root; move back to tech 145 before release
   "econ_module:share_registry",
   "share_cap:*10",
+  "share:active_trading",
 ]
 
 [[techs]]
@@ -1448,7 +1449,7 @@ categories = ["bureaucracy"]
 cost = 1800
 parents = [19]
 # TESTING: registry unlocked at root; move back to tech 145 before release
-# Original features: ["econ_module:share_registry", "share_cap:*10"]
+# Original features: ["econ_module:share_registry", "share_cap:*10", "share:active_trading"]
 features = []
 
 [[techs]]

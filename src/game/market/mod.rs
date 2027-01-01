@@ -397,6 +397,13 @@ pub struct MarketGood {
 }
 
 impl Market {
+    /// # Get Tech State
+    ///
+    /// Returns the technologies this market knows.
+    pub fn get_tech_state(&self) -> &crate::game::techtree::TechState {
+        &self.tech
+    }
+
     /// # Record Event
     ///
     /// Records one action for both readers of the market's actions.

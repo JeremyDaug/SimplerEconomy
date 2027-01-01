@@ -80,6 +80,13 @@
 # registry_control_weight = 0.6
 # registry_takeover_weight = 1.2
 # registry_retreat_max_chance = 0.35
+# AI trading of listed shares, as ratios and days.
+# share_daily_trade_ratio = 0.10
+# share_buy_cash_ratio = 0.10
+# share_cash_reserve_days = 5.0
+# share_cash_reserve_ratio = 0.50
+# share_cash_discount_ratio = 0.20
+# share_take_profit_ratio = 0.05
 
 # [labor]
 # time_per_labor = 16.0

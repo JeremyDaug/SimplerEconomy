@@ -770,6 +770,13 @@ impl Factuals {
         self.religions.contains_key(&NO_RELIGION) && self.religions.len() > 1
     }
 
+    /// # Get Tech Tree
+    ///
+    /// Returns the world's technology tree.
+    pub fn get_tech_tree(&self) -> &crate::game::techtree::TechTree {
+        &self.tech_tree
+    }
+
     /// # Get Good
     ///
     /// The good stored under `id`.

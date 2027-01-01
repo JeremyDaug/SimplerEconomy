@@ -1158,6 +1158,36 @@ impl Pop {
         }
     }
 
+    /// # Auction Holdings
+    ///
+    /// Auctioned goods this pop holds at least one whole unit of, in property
+    /// or savings. Returns good and quantity pairs in id order.
+    pub(crate) fn auction_holdings(&self, factuals: &crate::game::factuals::Factuals) -> Vec<(usize, f64)> {
+        let mut ids: Vec<usize> = self.property.keys().chain(self.savings.keys()).copied()
+            .filter(|&g| g != crate::game::good::TIME && g != crate::game::good::SHARE_BASE && factuals.is_auctioned(g))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .map(|g| (g, self.holding(g)))
+            .filter(|&(_, q)| q >= 1.0)
+            .collect()
+    }
+
+    /// # Get Time Preference
+    ///
+    /// Returns this pop's time preference.
+    pub fn get_time_preference(&self) -> f64 {
+        self.time_preference
+    }
+
+    /// # Is Controlled
+    ///
+    /// Returns whether the player controls this pop.
+    pub fn is_controlled(&self) -> bool {
+        self.controlled
+    }
+
     /// # Holding
     ///
     /// Units of `good` this pop holds anywhere.
@@ -3238,6 +3268,12 @@ impl Pop {
             if let Some(intent) = crate::game::auction::intent_for(
                 crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, selling == Some(good),
             ) {
+                let mut intent = intent;
+                if !self.is_controlled() && crate::game::auction::share_trading::is_share_trading_open(market, factuals, None, None, good) {
+                    intent = crate::game::auction::share_trading::adjust_intent(
+                        intent, factuals, price, daily, horizon, held, coin, self.day_savings(market).max(0.0) * factuals.config.market.share_cash_reserve_days, selling == Some(good),
+                    );
+                }
                 if let Some(b) = intent.bid { self.auction_notes.entry(good).or_default().bid = b; }
                 if let Some(a) = intent.reasonable_ask { self.auction_notes.entry(good).or_default().ask = a; }
                 self.auction_intent.push(intent);

@@ -829,6 +829,56 @@ impl Firm {
         self.shares_outstanding.max(0.0)
     }
 
+    /// # Auction Holdings
+    ///
+    /// Auctioned goods this firm holds at least one whole unit of. Returns
+    /// good and quantity pairs in id order.
+    pub(crate) fn auction_holdings(&self, factuals: &crate::game::factuals::Factuals) -> Vec<(usize, f64)> {
+        let mut ids: Vec<usize> = self.property.keys().copied()
+            .filter(|&g| g != crate::game::good::TIME && g != crate::game::good::SHARE_BASE && factuals.is_auctioned(g))
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|g| (g, self.holding(g)))
+            .filter(|&(_, q)| q >= 1.0)
+            .collect()
+    }
+
+    /// # Get Tech State
+    ///
+    /// Returns the technologies this firm knows.
+    pub fn get_tech_state(&self) -> &crate::game::techtree::TechState {
+        &self.tech
+    }
+
+    /// # Get Time Preference
+    ///
+    /// Returns this firm's time preference.
+    pub fn get_time_preference(&self) -> f64 {
+        self.time_preference
+    }
+
+    /// # Get Reserve Target
+    ///
+    /// Returns the coin this firm keeps back before an excess dividend.
+    pub fn get_reserve_target(&self) -> f64 {
+        self.reserve_target
+    }
+
+    /// # Is Controlled
+    ///
+    /// Returns whether the player controls this firm.
+    pub fn is_controlled(&self) -> bool {
+        self.controlled
+    }
+
+    /// # Is Acquiring
+    ///
+    /// Returns whether this firm's active goal is to acquire `target`.
+    pub fn is_acquiring(&self, target: usize) -> bool {
+        matches!(self.plan.active(), Some(crate::game::personality::FirmGoal::Acquire { firm }) if *firm == target)
+    }
+
     /// # New
     ///
     /// A firm with this id and name.

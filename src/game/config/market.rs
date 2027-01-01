@@ -105,6 +105,24 @@ pub struct MarketConfig {
     pub registry_takeover_weight: f64,
     /// Highest chance at one evaluation that an AI firm steps up or drops its registry.
     pub registry_retreat_max_chance: f64,
+    /// Fraction of a holding an AI seller offers in one day, and fraction of
+    /// a company's shares an AI buyer bids for in one day. Must be > 0 and <= 1.
+    pub share_daily_trade_ratio: f64,
+    /// Fraction of its coin an AI buyer spends on one share good in a day
+    /// when buying more than one unit. Must be > 0 and <= 1.
+    pub share_buy_cash_ratio: f64,
+    /// Days of basic living costs a pop wants in coin. A pop with less is
+    /// cash-short. Must be >= 0.
+    pub share_cash_reserve_days: f64,
+    /// Cash a holder wants, as a fraction of its value of one share, when it
+    /// has no living costs or firm reserve. Must be >= 0.
+    pub share_cash_reserve_ratio: f64,
+    /// Largest discount below its valuation a cash-short holder asks.
+    /// The discount grows with the cash shortage. Must be from 0 to 1.
+    pub share_cash_discount_ratio: f64,
+    /// How far above a holder's own valuation the market price must be for
+    /// the holder to take profit. A ratio, must be >= 0.
+    pub share_take_profit_ratio: f64,
     /// Central time preference. 1.0 is neutral. Below 1 shortens the
     /// horizon (impatient), above 1 lengthens it. Placeholder for later.
     pub time_preference: f64,
@@ -300,6 +318,12 @@ impl Default for MarketConfig {
             registry_control_weight: 0.6,
             registry_takeover_weight: 1.2,
             registry_retreat_max_chance: 0.35,
+            share_daily_trade_ratio: 0.10,
+            share_buy_cash_ratio: 0.10,
+            share_cash_reserve_days: 5.0,
+            share_cash_reserve_ratio: 0.50,
+            share_cash_discount_ratio: 0.20,
+            share_take_profit_ratio: 0.05,
             time_preference: 1.0,
         }
     }
@@ -354,6 +378,14 @@ impl MarketConfig {
         at_least(problems, "market.registry_control_weight", self.registry_control_weight, 0.0);
         at_least(problems, "market.registry_takeover_weight", self.registry_takeover_weight, 0.0);
         unit_share(problems, "market.registry_retreat_max_chance", self.registry_retreat_max_chance);
+        above(problems, "market.share_daily_trade_ratio", self.share_daily_trade_ratio, 0.0);
+        unit_share(problems, "market.share_daily_trade_ratio", self.share_daily_trade_ratio);
+        above(problems, "market.share_buy_cash_ratio", self.share_buy_cash_ratio, 0.0);
+        unit_share(problems, "market.share_buy_cash_ratio", self.share_buy_cash_ratio);
+        at_least(problems, "market.share_cash_reserve_days", self.share_cash_reserve_days, 0.0);
+        at_least(problems, "market.share_cash_reserve_ratio", self.share_cash_reserve_ratio, 0.0);
+        unit_share(problems, "market.share_cash_discount_ratio", self.share_cash_discount_ratio);
+        at_least(problems, "market.share_take_profit_ratio", self.share_take_profit_ratio, 0.0);
         unit_share(problems, "market.no_trade_damp", self.no_trade_damp);
         at_least(problems, "market.core_weight", self.core_weight, 0.0);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
