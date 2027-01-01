@@ -4718,29 +4718,185 @@ mod player_firm_should {
         assert_eq!(firm.outstanding_shares(), 60.0);
     }
 
-    #[test]
-    fn tech_unlock_alone_never_auto_lists_ai_firms() {
+    /// # Weighted Listing World
+    ///
+    /// A listing world with the exchange technologies unlocked and firm 1
+    /// established, profitable, and holding enough cash, owned by a neutral pop.
+    fn weighted_listing_world() -> crate::playstate::PlayState {
         let mut state = listing_world();
         state.market.tech.unlocked.insert(145);
         state.market.tech.unlocked.insert(146);
         state.market.tech.unlocked.insert(147);
-        // Established, profitable, cash-rich, neutral personality, median size -> no reason to list.
-        if let Some(firm) = state.actors.firms.get_mut(&1) {
-            firm.age = 60;
-            firm.profit_avg = Some(10.0);
-            firm.reserve_target = 100.0;
-            firm.line_fund = 0.0;
+        let firm = state.actors.firms.get_mut(&1).expect("firm");
+        firm.age = 60;
+        firm.profit_avg = Some(10.0);
+        firm.reserve_target = 100.0;
+        firm.line_fund = 0.0;
+        let owner = state.actors.pops.get_mut(&1).expect("owner");
+        owner.personality.cooperation = 0.0;
+        owner.personality.centralization = 0.0;
+        state
+    }
+
+    #[test]
+    fn weighted_listing_odds_rise_with_openness_size_and_capital_need() {
+        use crate::game::listing::{listing_open_chance, registry_retreat_chance};
+        let cfg = crate::game::config::MarketConfig::default();
+        let base = listing_open_chance(&cfg, 0.2, 0.2, 0.5, 0);
+        assert!(listing_open_chance(&cfg, 0.2, 0.6, 0.5, 0) > base);
+        assert!(listing_open_chance(&cfg, 0.2, 0.2, 1.5, 0) > base);
+        assert!(listing_open_chance(&cfg, 0.8, 0.2, 0.5, 0) > base);
+        assert_eq!(listing_open_chance(&cfg, 1.0, 1.0, 100.0, 0), cfg.listing_base_chance * 3.2);
+        assert!(listing_open_chance(&cfg, 1.0, 1.0, 100.0, 0) <= cfg.listing_max_chance);
+        assert!(listing_open_chance(&cfg, 0.2, 0.2, 0.5, 1) < base);
+
+        let calm = registry_retreat_chance(&cfg, 0.5, 10.0, 0.0, 0.0, 0.02);
+        assert!(registry_retreat_chance(&cfg, 2.5, 10.0, 0.0, 0.0, 0.02) > calm);
+        assert!(registry_retreat_chance(&cfg, 0.5, 10.0, -0.8, 0.0, 0.02) > calm);
+        assert!(registry_retreat_chance(&cfg, 0.5, 10.0, 0.0, 0.0, 0.20) > calm);
+        assert_eq!(registry_retreat_chance(&cfg, 0.0, 10.0, 0.5, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn weighted_listing_reads_the_firm_and_its_owner() {
+        use crate::game::listing::listing_open_chance;
+        // Find an evaluation day on which only a strong reason lists the firm.
+        let cfg = crate::game::config::MarketConfig::default();
+        let low = listing_open_chance(&cfg, 0.0, 0.0, 1.0, 0);
+        let high = listing_open_chance(&cfg, 0.8, 1.0, 1.0, 0);
+        let eval = cfg.listing_eval_days;
+        let day = (1..1000)
+            .map(|k| k * eval)
+            .find(|d| {
+                let roll = crate::game::listing::registry_roll(*d, 1);
+                roll >= low && roll < high
+            })
+            .expect("a day between the two chances");
+
+        let mut neutral = weighted_listing_world();
+        neutral.turn = day;
+        crate::game::listing::run_listing_day(&mut neutral);
+        assert!(!neutral.actors.firms[&1].is_listed());
+
+        let mut strong = weighted_listing_world();
+        strong.turn = day;
+        strong.actors.firms.get_mut(&1).unwrap().reserve_target = 5000.0;
+        strong.actors.pops.get_mut(&1).unwrap().personality.cooperation = 1.0;
+        strong.actors.pops.get_mut(&1).unwrap().personality.centralization = -1.0;
+        crate::game::listing::run_listing_day(&mut strong);
+        assert!(strong.actors.firms[&1].is_listed());
+
+        // The same strong motives do nothing before the age and profit minimums.
+        let mut young = weighted_listing_world();
+        young.turn = day;
+        young.actors.firms.get_mut(&1).unwrap().reserve_target = 5000.0;
+        young.actors.firms.get_mut(&1).unwrap().age = cfg.listing_min_age_days - 1;
+        young.actors.pops.get_mut(&1).unwrap().personality.cooperation = 1.0;
+        crate::game::listing::run_listing_day(&mut young);
+        assert!(!young.actors.firms[&1].is_listed());
+
+        let mut loss = weighted_listing_world();
+        loss.turn = day;
+        loss.actors.firms.get_mut(&1).unwrap().reserve_target = 5000.0;
+        loss.actors.firms.get_mut(&1).unwrap().profit_avg = Some(-1.0);
+        loss.actors.pops.get_mut(&1).unwrap().personality.cooperation = 1.0;
+        crate::game::listing::run_listing_day(&mut loss);
+        assert!(!loss.actors.firms[&1].is_listed());
+    }
+
+    #[test]
+    fn zero_weight_firms_never_list() {
+        use crate::game::listing::listing_open_chance;
+        let cfg = crate::game::config::MarketConfig::default();
+        assert_eq!(listing_open_chance(&cfg, 0.0, 0.0, 0.0, 0), 0.0);
+        assert_eq!(listing_open_chance(&cfg, 0.0, -0.8, 0.0, 0), 0.0);
+
+        let mut state = weighted_listing_world();
+        state.factuals.config.market.listing_capital_weight = 0.0;
+        state.factuals.config.market.listing_openness_weight = 0.0;
+        state.factuals.config.market.listing_size_weight = 0.0;
+        state.actors.firms.get_mut(&1).unwrap().reserve_target = 5000.0;
+        for _ in 0..200 {
+            state.turn += state.factuals.config.market.listing_eval_days;
+            crate::game::listing::run_listing_day(&mut state);
         }
-        state.turn = state.factuals.config.market.listing_eval_days;
-        crate::game::listing::run_listing_day(&mut state);
+        assert!(!state.actors.firms[&1].is_listed());
+    }
+
+    #[test]
+    fn weighted_registry_decisions_are_deterministic() {
+        // Run the same evaluations twice and record each resulting stage.
+        let run = || {
+            let mut state = weighted_listing_world();
+            state.actors.firms.get_mut(&1).unwrap().reserve_target = 1500.0;
+            let mut seen = Vec::new();
+            for _ in 0..120 {
+                state.turn += state.factuals.config.market.listing_eval_days;
+                crate::game::listing::run_listing_day(&mut state);
+                let roll = crate::game::listing::registry_roll(state.turn, 1);
+                assert!((0.0..1.0).contains(&roll));
+                seen.push((state.actors.firms[&1].registry_stage(), roll.to_bits()));
+            }
+            seen
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a, b);
+        assert!(a.iter().any(|(stage, _)| stage.is_some()), "the firm lists eventually");
+        assert_ne!(crate::game::listing::registry_roll(10, 1), crate::game::listing::registry_roll(10, 2));
+    }
+
+    #[test]
+    fn weighted_registry_retreat_follows_control_and_takeover_pressure() {
+        use crate::game::econ_module::RegistryStage;
+        let mut state = weighted_listing_world();
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained80));
+        let coin = state.market.principal().expect("coin");
+        state.actors.pops.get_mut(&1).unwrap().property.entry(coin).or_default().quantity += 100_000.0;
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained60));
+        {
+            let owner = state.actors.pops.get_mut(&1).unwrap();
+            owner.personality.cooperation = -1.0;
+            owner.personality.centralization = 1.0;
+        }
+        let mut retreated = false;
+        for _ in 0..100 {
+            state.turn += state.factuals.config.market.listing_eval_days;
+            crate::game::listing::run_listing_day(&mut state);
+            if state.actors.firms[&1].registry_stage() == Some(RegistryStage::Retained80) {
+                retreated = true;
+                break;
+            }
+        }
+        assert!(retreated, "a centralizing owner pulls back");
+    }
+
+    #[test]
+    fn tech_unlock_alone_never_auto_lists_ai_firms() {
+        let mut state = weighted_listing_world();
+        // Established, profitable, cash-rich, neutral personality. Without a
+        // capital need, open owner, or size pressure there is no reason to list.
+        let size_weight = state.factuals.config.market.listing_size_weight;
+        state.factuals.config.market.listing_size_weight = 0.0;
+        for _ in 0..20 {
+            state.turn += state.factuals.config.market.listing_eval_days;
+            crate::game::listing::run_listing_day(&mut state);
+        }
         assert!(!state.actors.firms[&1].is_listed(), "must not auto-list just because tech is unlocked");
 
-        // Now give it an unmet capital need -> builds Share Registry.
+        // Now give it an unmet capital need -> builds Share Registry on a winning roll.
+        state.factuals.config.market.listing_size_weight = size_weight;
         if let Some(firm) = state.actors.firms.get_mut(&1) {
             firm.reserve_target = 5000.0;
         }
-        state.turn += state.factuals.config.market.listing_eval_days;
-        crate::game::listing::run_listing_day(&mut state);
+        for _ in 0..100 {
+            state.turn += state.factuals.config.market.listing_eval_days;
+            crate::game::listing::run_listing_day(&mut state);
+            if state.actors.firms[&1].is_listed() {
+                break;
+            }
+        }
         assert!(state.actors.firms[&1].is_listed(), "lists once it has an unmet capital need");
     }
 

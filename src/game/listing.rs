@@ -8,11 +8,11 @@
 //! float. Dropping the module is delisting and requires a two-thirds holder
 //! and a premium buyout of the other outside holders.
 //!
-//! AI firms never auto-list just because the tech unlocks. They build the
-//! module or step down a stage only with a reason (unmet capital need, an
-//! open/inclusive owner personality, or large-firm size pressure), and step
-//! up or drop the module when upkeep outweighs benefit, the owner wants
-//! control back, or a takeover threat appears.
+//! AI firms never auto-list just because the tech unlocks. Each evaluation
+//! they roll a chance to build the module or step down a stage, weighted by
+//! unmet capital need, an open/inclusive owner personality, and large-firm
+//! size, or to step up or drop the module, weighted by upkeep burden, the
+//! owner wanting control back, and takeover threats.
 
 use crate::game::actor::Actor;
 use crate::game::econ_module::{
@@ -810,23 +810,31 @@ fn owner_openness(state: &PlayState, firm_id: usize) -> f64 {
     ((p.cooperation - p.centralization) * 0.5).clamp(-1.0, 1.0)
 }
 
-/// # Unmet Capital Need
+/// # Unit Factor
 ///
-/// Whether `firm` is short of expansion capital that it cannot easily cover
-/// from a bank loan.
-fn has_unmet_capital_need(state: &PlayState, firm: &Firm, wealth: f64) -> bool {
-    let Some(coin_id) = state.market.principal() else { return false };
+/// value held between 0 and max, or 0 when it is not a finite number.
+fn factor(value: f64, max: f64) -> f64 {
+    if value.is_finite() { value.clamp(0.0, max) } else { 0.0 }
+}
+
+/// # Capital Need Ratio
+///
+/// The share of the firm's needed expansion capital that it lacks and cannot
+/// easily cover from a bank loan, from 0 to 1.
+fn capital_need_ratio(state: &PlayState, firm: &Firm, wealth: f64) -> f64 {
+    let Some(coin_id) = state.market.principal() else { return 0.0 };
     let coin = firm.holding(coin_id);
-    let need = firm.reserve_target.max(0.0) + firm.line_fund.max(0.0);
-    let gap = if need > 0.0 {
-        (need - coin).max(0.0)
+    let reserve = firm.reserve_target.max(0.0) + firm.line_fund.max(0.0);
+    let need = if reserve > 0.0 {
+        reserve
     } else if wealth > 0.0 && coin < wealth * 0.10 {
-        wealth * 0.10 - coin
+        wealth * 0.10
     } else {
         0.0
     };
+    let gap = (need - coin).max(0.0);
     if gap <= 1e-9 {
-        return false;
+        return 0.0;
     }
     let can_borrow = state.actors.firms.values().any(|f| {
         if f.is_dead() || f.id == firm.id {
@@ -837,31 +845,96 @@ fn has_unmet_capital_need(state: &PlayState, firm: &Firm, wealth: f64) -> bool {
             _ => false,
         })
     });
-    !can_borrow
+    if can_borrow { 0.0 } else { factor(gap / need, 1.0) }
 }
 
-/// # Takeover Threat
+/// # Largest Outside Holder Share
 ///
-/// Whether an outside non-owner holder holds at least `threshold` of
-/// `firm_id`'s outstanding shares.
-fn has_takeover_threat(state: &PlayState, firm_id: usize, threshold: f64) -> bool {
-    let Some(owner) = owner_actor(state, firm_id) else { return false };
+/// The largest share of firm_id's outstanding shares held by one outside
+/// non-owner, or 0 when the firm has no owner or no outstanding shares.
+fn largest_outside_share(state: &PlayState, firm_id: usize) -> f64 {
+    let Some(owner) = owner_actor(state, firm_id) else { return 0.0 };
     let sg = share_id(firm_id);
     let outstanding = state.actors.firms.get(&firm_id).map_or(0.0, |f| f.outstanding_shares());
     if outstanding <= 0.0 {
-        return false;
+        return 0.0;
     }
+    let mut largest: f64 = 0.0;
     for (&id, pop) in &state.actors.pops {
-        if Actor::Pop(id) != owner && pop.holding(sg) / outstanding >= threshold {
-            return true;
+        if Actor::Pop(id) != owner {
+            largest = largest.max(pop.holding(sg) / outstanding);
         }
     }
     for (&id, firm) in &state.actors.firms {
-        if id != firm_id && Actor::Firm(id) != owner && firm.holding(sg) / outstanding >= threshold {
-            return true;
+        if id != firm_id && Actor::Firm(id) != owner {
+            largest = largest.max(firm.holding(sg) / outstanding);
         }
     }
-    false
+    factor(largest, 1.0)
+}
+
+/// # Registry Roll Chance
+///
+/// base times score, capped at max and 1. A score of 0 gives 0.
+fn registry_chance(base: f64, max: f64, score: f64) -> f64 {
+    let chance = base.max(0.0) * score.max(0.0);
+    factor(chance.min(max), 1.0)
+}
+
+/// # Listing Open Chance
+///
+/// Chance at one evaluation that an AI firm builds a Share Registry or steps
+/// one stage toward public ownership.
+///
+/// capital is the unmet share of needed capital, openness is
+/// (cooperation - centralization) / 2, and size_ratio is the firm's wealth
+/// over the median live firm's wealth. step is 0 for a first listing and
+/// grows with each stage already opened.
+pub(crate) fn listing_open_chance(cfg: &crate::game::config::MarketConfig, capital: f64, openness: f64, size_ratio: f64, step: usize) -> f64 {
+    let capital = factor(capital, 1.0);
+    let openness = factor(openness, 1.0);
+    let size = factor(size_ratio / cfg.listing_size_pressure_ratio.max(1e-9), 1.0);
+    let score = cfg.listing_capital_weight.max(0.0) * capital
+        + cfg.listing_openness_weight.max(0.0) * openness
+        + cfg.listing_size_weight.max(0.0) * size * size;
+    let scale = cfg.listing_step_factor.clamp(0.0, 1.0).powi(step.min(i32::MAX as usize) as i32);
+    registry_chance(cfg.listing_base_chance * scale, cfg.listing_max_chance, score)
+}
+
+/// # Registry Retreat Chance
+///
+/// Chance at one evaluation that an AI firm steps back toward owner control
+/// or drops its Share Registry.
+///
+/// upkeep and profit are daily coin, openness is the owner's openness,
+/// capital is the unmet capital share, which dampens the wish for control,
+/// and outside_share is the largest outside non-owner's share.
+pub(crate) fn registry_retreat_chance(cfg: &crate::game::config::MarketConfig, upkeep: f64, profit: f64, openness: f64, capital: f64, outside_share: f64) -> f64 {
+    let burden = if !(upkeep > 0.0) {
+        0.0
+    } else if profit > 0.0 {
+        factor((upkeep / profit) / cfg.registry_upkeep_profit_ratio.max(1e-9), 1.5)
+    } else {
+        1.0 - 0.5 * factor(capital, 1.0)
+    };
+    let control = factor(-openness, 1.0) * (1.0 - factor(capital, 1.0));
+    let threat = factor(outside_share / cfg.registry_takeover_threat_share.max(1e-9), 1.0);
+    let score = cfg.registry_upkeep_weight.max(0.0) * burden * burden
+        + cfg.registry_control_weight.max(0.0) * control
+        + cfg.registry_takeover_weight.max(0.0) * threat * threat;
+    registry_chance(cfg.registry_retreat_base_chance, cfg.registry_retreat_max_chance, score)
+}
+
+/// # Registry Roll
+///
+/// A deterministic roll in [0, 1) for firm_id on turn, seeded from the turn
+/// like the roll that adds production lines, with its own salt. Each firm
+/// has its own roll, so one firm's decision does not shift another's.
+pub(crate) fn registry_roll(turn: u64, firm_id: usize) -> f64 {
+    use rand::{Rng, SeedableRng};
+    let firm = (firm_id as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(turn ^ 0x005E_6157 ^ firm);
+    rng.r#gen::<f64>()
 }
 
 /// # Median Wealth
@@ -886,8 +959,8 @@ fn median_wealth(state: &PlayState) -> f64 {
 /// # Run Listing Day
 ///
 /// Refreshes share caps and settles Share Registry clerical upkeep every day.
-/// On evaluation days, splits large firms and lets AI firms build, step, or
-/// drop a Share Registry only when they have a concrete reason.
+/// On evaluation days, splits large firms and lets AI firms roll a weighted
+/// chance to build, step, or drop a Share Registry.
 ///
 /// Firms are visited in ascending id order for determinism.
 pub fn run_listing_day(state: &mut PlayState) {
@@ -948,19 +1021,19 @@ pub fn run_listing_day(state: &mut PlayState) {
             continue;
         }
         let Some(firm) = state.actors.firms.get(&id) else { continue };
+        let roll = registry_roll(state.turn, id);
         if !firm.is_listed() {
-            // Never auto-list on tech unlock alone: require age, profit, and a reason.
+            // Never auto-list on tech unlock alone: require age, profit, and a winning roll.
             if firm.age < cfg.listing_min_age_days || firm.profit_avg.unwrap_or(0.0) <= 0.0 {
                 continue;
             }
-            let capital_reason = has_unmet_capital_need(state, firm, wealth);
-            let open_reason = owner_openness(state, id) >= cfg.listing_open_personality_threshold
-                && ratio + 1e-9 >= cfg.listing_min_size_ratio;
-            let size_reason = ratio + 1e-9 >= cfg.listing_size_pressure_ratio;
-            if !(capital_reason || open_reason || size_reason) {
+            let capital = capital_need_ratio(state, firm, wealth);
+            let openness = owner_openness(state, id);
+            if roll >= listing_open_chance(&cfg, capital, openness, ratio, 0) {
                 continue;
             }
-            let initial = if capital_reason && open_reason {
+            // A firm short of capital with an open owner offers a larger float.
+            let initial = if capital > 0.0 && openness > 0.0 && ratio >= 1.0 {
                 RegistryStage::Retained60
             } else {
                 RegistryStage::Retained80
@@ -973,16 +1046,12 @@ pub fn run_listing_day(state: &mut PlayState) {
             let delist_ready = state.turn >= firm.listing_cooldown_until;
             let est_upkeep = reg.estimated_daily_upkeep_coin(&state.market, &state.factuals);
             let profit = firm.profit_avg.unwrap_or(0.0);
-            let capital_reason = has_unmet_capital_need(state, firm, wealth);
+            let capital = capital_need_ratio(state, firm, wealth);
             let openness = owner_openness(state, id);
+            let outside = largest_outside_share(state, id);
+            let retreat = registry_retreat_chance(&cfg, est_upkeep, profit, openness, capital, outside);
 
-            let upkeep_heavy = est_upkeep > 0.0
-                && ((profit > 0.0 && est_upkeep > profit * cfg.registry_upkeep_profit_ratio)
-                    || (profit <= 0.0 && !capital_reason));
-            let wants_control = openness <= -cfg.listing_open_personality_threshold && !capital_reason;
-            let threat = has_takeover_threat(state, id, cfg.registry_takeover_threat_share);
-
-            if upkeep_heavy || wants_control || threat {
+            if roll < retreat {
                 if let Some(higher) = stage.step_up() {
                     if stage_ready {
                         set_registry_stage(state, id, higher);
@@ -995,15 +1064,13 @@ pub fn run_listing_day(state: &mut PlayState) {
                 continue;
             }
 
+            let open = listing_open_chance(&cfg, capital, openness, ratio, stage.step_index() + 1);
+            // A firm with stronger reasons to pull back does not open further.
+            if retreat > 0.0 && retreat >= open {
+                continue;
+            }
             if let Some(lower) = stage.step_down() {
-                if !stage_ready {
-                    continue;
-                }
-                let step_mult = 1.0 + 0.5 * (stage.step_index() as f64);
-                let open_reason = openness >= cfg.listing_open_personality_threshold
-                    && ratio + 1e-9 >= cfg.listing_min_size_ratio;
-                let size_reason = ratio + 1e-9 >= cfg.listing_size_pressure_ratio * step_mult;
-                if capital_reason || open_reason || size_reason {
+                if stage_ready && roll < retreat + open * (1.0 - retreat) {
                     set_registry_stage(state, id, lower);
                 }
             }

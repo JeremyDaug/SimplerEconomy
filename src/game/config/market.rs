@@ -75,21 +75,36 @@ pub struct MarketConfig {
     /// Default fraction of shares the owner keeps when an AI firm lists.
     /// Must be from 0 to 1.
     pub listing_retained_percent: f64,
-    /// Minimum wealth relative to the median live firm before an AI firm
-    /// lists. Larger firms clear this ratio more easily. Must be `>= 0`.
-    pub listing_min_size_ratio: f64,
-    /// Days a firm must wait between Share Registry stage moves. Must be `>= 0`.
+    /// Days a firm must wait between Share Registry stage moves.
     pub registry_stage_cooldown_days: u64,
-    /// Wealth-to-median ratio that creates size pressure to list or step down.
-    /// Must be `> 0`.
+    /// Wealth-to-median ratio at which firm size gives its full weight toward listing. Smaller firms give a smaller, squared share.
     pub listing_size_pressure_ratio: f64,
-    /// Personality openness threshold `(cooperation - centralization) / 2`
-    /// for an AI owner to favor opening up (or its negation to pull back).
-    pub listing_open_personality_threshold: f64,
-    /// Share of daily profit above which registry upkeep outweighs its benefit.
+    /// Share of daily profit at which registry upkeep gives its full weight toward pulling back.
     pub registry_upkeep_profit_ratio: f64,
-    /// Non-owner outside holding fraction that triggers a takeover-threat step-up.
+    /// Non-owner outside holding fraction that gives a takeover threat its full weight.
     pub registry_takeover_threat_share: f64,
+    /// Base chance at each evaluation that an AI firm lists or steps down a stage when its weighted listing score is 1. The chance is this base times the score, capped by listing_max_chance.
+    pub listing_base_chance: f64,
+    /// Weight of unmet capital need in the listing score.
+    pub listing_capital_weight: f64,
+    /// Weight of owner openness, (cooperation - centralization) / 2, in the listing score.
+    pub listing_openness_weight: f64,
+    /// Weight of firm size relative to the median live firm in the listing score.
+    pub listing_size_weight: f64,
+    /// Highest chance at one evaluation that an AI firm lists or steps down.
+    pub listing_max_chance: f64,
+    /// Factor on the chance of each further step toward a fully public firm.
+    pub listing_step_factor: f64,
+    /// Base chance at each evaluation that an AI firm steps up or drops its registry when its weighted retreat score is 1.
+    pub registry_retreat_base_chance: f64,
+    /// Weight of registry upkeep relative to profit in the retreat score.
+    pub registry_upkeep_weight: f64,
+    /// Weight of the owner wanting control in the retreat score.
+    pub registry_control_weight: f64,
+    /// Weight of takeover threats in the retreat score.
+    pub registry_takeover_weight: f64,
+    /// Highest chance at one evaluation that an AI firm steps up or drops its registry.
+    pub registry_retreat_max_chance: f64,
     /// Central time preference. 1.0 is neutral. Below 1 shortens the
     /// horizon (impatient), above 1 lengthens it. Placeholder for later.
     pub time_preference: f64,
@@ -270,12 +285,21 @@ impl Default for MarketConfig {
             delist_premium: 0.20,
             large_split_ratio: 2.0,
             listing_retained_percent: 0.60,
-            listing_min_size_ratio: 1.0,
             registry_stage_cooldown_days: 90,
             listing_size_pressure_ratio: 2.5,
-            listing_open_personality_threshold: 0.45,
             registry_upkeep_profit_ratio: 0.25,
             registry_takeover_threat_share: 0.20,
+            listing_base_chance: 0.10,
+            listing_capital_weight: 1.0,
+            listing_openness_weight: 1.2,
+            listing_size_weight: 1.0,
+            listing_max_chance: 0.40,
+            listing_step_factor: 0.75,
+            registry_retreat_base_chance: 0.08,
+            registry_upkeep_weight: 1.0,
+            registry_control_weight: 0.6,
+            registry_takeover_weight: 1.2,
+            registry_retreat_max_chance: 0.35,
             time_preference: 1.0,
         }
     }
@@ -316,6 +340,20 @@ impl MarketConfig {
         at_least(problems, "market.cap_lift_fall", self.cap_lift_fall, 0.0);
         at_least(problems, "market.cap_lift_max", self.cap_lift_max, 0.0);
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
+        above(problems, "market.listing_size_pressure_ratio", self.listing_size_pressure_ratio, 0.0);
+        above(problems, "market.registry_upkeep_profit_ratio", self.registry_upkeep_profit_ratio, 0.0);
+        above(problems, "market.registry_takeover_threat_share", self.registry_takeover_threat_share, 0.0);
+        unit_share(problems, "market.listing_base_chance", self.listing_base_chance);
+        at_least(problems, "market.listing_capital_weight", self.listing_capital_weight, 0.0);
+        at_least(problems, "market.listing_openness_weight", self.listing_openness_weight, 0.0);
+        at_least(problems, "market.listing_size_weight", self.listing_size_weight, 0.0);
+        unit_share(problems, "market.listing_max_chance", self.listing_max_chance);
+        unit_share(problems, "market.listing_step_factor", self.listing_step_factor);
+        unit_share(problems, "market.registry_retreat_base_chance", self.registry_retreat_base_chance);
+        at_least(problems, "market.registry_upkeep_weight", self.registry_upkeep_weight, 0.0);
+        at_least(problems, "market.registry_control_weight", self.registry_control_weight, 0.0);
+        at_least(problems, "market.registry_takeover_weight", self.registry_takeover_weight, 0.0);
+        unit_share(problems, "market.registry_retreat_max_chance", self.registry_retreat_max_chance);
         unit_share(problems, "market.no_trade_damp", self.no_trade_damp);
         at_least(problems, "market.core_weight", self.core_weight, 0.0);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
