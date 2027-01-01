@@ -4697,6 +4697,12 @@ mod player_firm_should {
         use crate::game::econ_module::RegistryStage;
         let mut state = listing_world();
         assert!(!state.actors.firms[&1].is_listed());
+        // TESTING setup: the default world temporarily unlocks the registry
+        // at the root tech. Move the lock back to tech 145 for this check.
+        for tech in state.factuals.tech_tree.techs.values_mut() {
+            tech.features.retain(|f| f != "econ_module:share_registry");
+        }
+        state.factuals.tech_tree.techs.get_mut(&145).unwrap().features.push("econ_module:share_registry".into());
         assert!(!crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60), "locked until joint-stock exchange");
         state.market.tech.unlocked.insert(145);
         assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60));

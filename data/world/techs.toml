@@ -84,6 +84,9 @@ features = [
   "econ_module:border_merchant",
   "econ_module:bank",
   "share_cap:+0",
+  # TESTING: registry unlocked at root; move back to tech 145 before release
+  "econ_module:share_registry",
+  "share_cap:*10",
 ]
 
 [[techs]]
@@ -1444,7 +1447,9 @@ description = "A market where firms can list shares. Raises the share cap tenfol
 categories = ["bureaucracy"]
 cost = 1800
 parents = [19]
-features = ["econ_module:share_registry", "share_cap:*10"]
+# TESTING: registry unlocked at root; move back to tech 145 before release
+# Original features: ["econ_module:share_registry", "share_cap:*10"]
+features = []
 
 [[techs]]
 id = 146

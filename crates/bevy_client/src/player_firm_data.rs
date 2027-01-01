@@ -1412,6 +1412,53 @@ mod tests {
     use simpler_economy::game::process::ProcessTag;
 
     #[test]
+    fn player_can_build_share_registry_on_day_one() {
+        use simpler_economy::game::econ_module::RegistryStage;
+        let mut state = load_example(0).expect("load example");
+        state.seed_player_starter(15.0);
+        let fid = state.player_firm.expect("player firm");
+        assert!(state.turn <= 1, "starting day, got {}", state.turn);
+        for tech in [145, 146, 147] {
+            assert!(!state.market.tech.unlocked.contains(&tech));
+            assert!(!state.actors.firms[&fid].tech.unlocked.contains(&tech));
+        }
+        {
+            let firm = &state.actors.firms[&fid];
+            assert!(!firm.is_listed());
+            assert!(simpler_economy::game::listing::stock_exchange_open(&state, firm));
+            assert!(simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained80));
+            assert!(simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained60));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained40));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained20));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Public0));
+        }
+
+        let mut other = load_example(0).expect("load example");
+        other.seed_player_starter(15.0);
+        assert_eq!(other.player_firm, Some(fid));
+        assert!(apply_player_action(&mut state, &PlayerAction::AddModule {
+            firm_id: fid,
+            kind: EconomicModuleKind::ShareRegistry,
+            process: None,
+        }));
+        let firm = &state.actors.firms[&fid];
+        assert!(firm.is_listed());
+        assert_eq!(firm.registry_stage(), Some(RegistryStage::Retained80));
+        assert!(firm.share_split);
+        state.advance_turn_with_player_seed(false);
+        let firm = &state.actors.firms[&fid];
+        let sg = simpler_economy::game::share::share_id(fid);
+        assert!(firm.share_cap >= 100.0);
+        assert!(firm.outstanding_shares() + firm.holding(sg) <= firm.share_cap + 1e-9);
+
+        assert!(apply_player_action(&mut other, &PlayerAction::BuildShareRegistry {
+            firm_id: fid,
+            stage: RegistryStage::Retained60,
+        }));
+        assert_eq!(other.actors.firms[&fid].registry_stage(), Some(RegistryStage::Retained60));
+    }
+
+    #[test]
     fn add_configure_and_remove_all_module_types_and_respect_tech_lock() {
         let mut state = load_example(0).expect("load example");
         for _ in 0..5 {
