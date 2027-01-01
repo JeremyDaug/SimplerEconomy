@@ -1077,8 +1077,8 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 Some(r) => {
                     let held: f64 = r.holders.iter().filter(|h| !h.treasury).map(|h| h.units).sum();
                     format!(
-                        "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. Click a holder to open its details.",
-                        r.shares_outstanding, held, r.treasury
+                        "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. Retained {:.0}%. Float {:.0}. Click a holder to open its details.",
+                        r.shares_outstanding, held, r.treasury, r.retained_percent * 100.0, r.float_shares
                     )
                 }
                 None => String::new(),

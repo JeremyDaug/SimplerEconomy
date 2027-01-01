@@ -519,6 +519,15 @@ pub fn run_auctions_with(
         if good == TIME || market.principal() == Some(good) || restricted_shares.contains(&good) {
             continue;
         }
+        // Unlisted firms do not sell their own shares to outsiders.
+        // Holders can still trade other firms' shares once those firms list.
+        if good > crate::game::good::SHARE_BASE {
+            let firm_id = good - crate::game::good::SHARE_BASE;
+            let listed = firms.iter().any(|f| f.id == firm_id && f.listed);
+            if !listed {
+                continue;
+            }
+        }
         // Seed a starting price if none exists so the first bids have something
         // to shade against.
         if !market.amv.contains_key(&good) {
@@ -1019,6 +1028,7 @@ mod tests {
         seller.property.get_mut(&share_good).unwrap().quantity = 5.0;
         target.property.get_mut(&share_good).unwrap().quantity = 0.0;
         target.shares_outstanding = 10.0;
+        target.listed = true;
         target.budget.dividend = 10.0;
         market.set_amv(share_good, 20.0);
         seller.auction_notes.insert(share_good, crate::game::auction_note::AuctionNote { daily: 0.05, days: 5, bid: 15.0, ask: 18.0, ..Default::default() });

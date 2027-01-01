@@ -397,6 +397,12 @@ pub fn merge_partnership(
         for (actor, units) in ext_holders {
             let share_grant = ((total_new * (units / ext_total)).round()).max(1.0);
             let treasury = survivor.property.get(&survivor_sg).map(|r| r.quantity).unwrap_or(0.0);
+            let held_total = survivor.outstanding_shares() + treasury.max(0.0);
+            let mint_room = (survivor.share_cap.floor() - held_total).max(0.0).floor();
+            let share_grant = share_grant.min(treasury.floor() + mint_room);
+            if share_grant < 1.0 {
+                continue;
+            }
             let from_treasury = share_grant.min(treasury).floor();
             if from_treasury > 0.0 {
                 if let Some(row) = survivor.property.get_mut(&survivor_sg) {

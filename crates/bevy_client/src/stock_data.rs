@@ -101,8 +101,12 @@ pub struct StockRow {
     /// Average shares traded per day over the last [VOLUME_WINDOW_DAYS]
     /// recorded days.
     pub avg_volume: f64,
-    /// Whether the firm counts as listed, see [is_listed].
+    /// Whether the firm is listed, from its listed flag.
     pub listed: bool,
+    /// Fraction of shares the owner kept at listing.
+    pub retained_percent: f64,
+    /// Treasury shares offered for sale after listing.
+    pub float_shares: f64,
 }
 
 /// # Portfolio Line
@@ -314,7 +318,7 @@ impl StockHistory {
                 .collect();
             holders.sort_by(|a, b| b.units.total_cmp(&a.units).then(a.name.cmp(&b.name)));
             let owning_pops = holders.iter().filter(|h| h.kind == "Pop" && h.units >= 1.0).count();
-            let listed = is_listed(&holders);
+            let listed = firm.listed;
             // Treasury shares sit with the firm itself and are not outstanding.
             let treasury = firm.holding(good);
             if treasury > 0.0 {
@@ -344,6 +348,8 @@ impl StockHistory {
                 owning_pops,
                 avg_volume,
                 listed,
+                retained_percent: firm.retained_percent,
+                float_shares: firm.float_shares,
                 firm: firm.id,
                 share_good: good,
                 name: firm.name.clone(),
@@ -600,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn listed_needs_two_holders_and_treasury_is_shown_apart() {
+    fn listed_follows_the_firm_flag_and_treasury_is_shown_apart() {
         let h = |kind: &str, units: f64, treasury: bool| StockHolder { kind: kind.into(), units, treasury, ..Default::default() };
         assert!(!is_listed(&[]));
         assert!(!is_listed(&[h("Pop", 1.0, false), h("Treasury", 9.0, true)]));
@@ -614,7 +620,8 @@ mod tests {
         let mut unlisted = 0;
         for row in &screen.rows {
             let outside: Vec<&StockHolder> = row.holders.iter().filter(|h| !h.treasury).collect();
-            assert_eq!(row.listed, outside.len() >= 2);
+            let firm = state.actors.firms.get(&row.firm).expect("firm");
+            assert_eq!(row.listed, firm.listed);
             if !row.listed {
                 unlisted += 1;
             }

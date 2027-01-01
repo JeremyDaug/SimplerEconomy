@@ -521,8 +521,26 @@ pub struct Firm {
     pub auction_notes: crate::game::util::HashMap<usize, crate::game::auction_note::AuctionNote>,
     /// Intent this firm recorded for the next auction. Planning writes it.
     pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
-    /// Shares currently issued. Whole units only. Set when shares are minted.
+    /// Shares held outside this firm's own treasury. Whole units only.
+    /// Treasury shares are not outstanding. See [`Firm::outstanding_shares`].
     pub shares_outstanding: f64,
+    /// Hard cap on this firm's shares, treasury included.
+    ///
+    /// Starts at [`crate::game::good::SHARES_PER_FIRM`]. The daily listing
+    /// step writes the tech value from [`crate::game::techtree::TechTree::share_cap`].
+    pub share_cap: f64,
+    /// Whether this firm is listed on the stock exchange.
+    pub listed: bool,
+    /// Day this firm last listed. 0 if it has never listed.
+    pub listing_day: u64,
+    /// Fraction of all its shares the owner kept at listing, from 0 to 1.
+    pub retained_percent: f64,
+    /// Treasury shares offered for sale after listing. Phase 3 clears them.
+    pub float_shares: f64,
+    /// First day this firm may list or delist again. 0 when no cooldown is set.
+    pub listing_cooldown_until: u64,
+    /// Whether this firm's shares have already been split tenfold.
+    pub share_split: bool,
     /// Whether this firm draws dividends from subsidiaries it owns.
     /// Defaults to `true`; when `false`, its share of subsidiary dividends is
     /// retained inside the subsidiary.
@@ -810,6 +828,15 @@ pub struct FirmPRow {
 const STARVE_DAYS: u32 = 5;
 
 impl Firm {
+    /// # Outstanding Shares
+    ///
+    /// Shares of this firm held outside its own treasury.
+    ///
+    /// Treasury shares are not outstanding. Returns [`Self::shares_outstanding`].
+    pub fn outstanding_shares(&self) -> f64 {
+        self.shares_outstanding.max(0.0)
+    }
+
     /// # New
     ///
     /// A firm with this id and name.
@@ -874,6 +901,13 @@ impl Firm {
             auction_notes: crate::game::util::HashMap::default(),
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
+            share_cap: crate::game::good::SHARES_PER_FIRM,
+            listed: false,
+            listing_day: 0,
+            retained_percent: 0.0,
+            float_shares: 0.0,
+            listing_cooldown_until: 0,
+            share_split: false,
             draw_subfirm_dividends: true,
             spinoff_streak: 0,
             spinoff_cooldown: 0,

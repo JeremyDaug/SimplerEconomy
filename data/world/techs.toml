@@ -1436,3 +1436,12 @@ parents = [141]
 goods = [533]
 processes = [292]
 features = ["bonus:build_cost:-10"]
+
+[[techs]]
+id = 145
+name = "joint-stock exchange"
+description = "A market where firms can list shares. Raises the share cap tenfold."
+categories = ["bureaucracy"]
+cost = 1800
+parents = [19]
+features = ["market:stock_exchange", "share_cap:*10"]

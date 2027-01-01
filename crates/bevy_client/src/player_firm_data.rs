@@ -95,6 +95,8 @@ pub enum PlayerAction {
     IssueShares { firm_id: usize, count: f64 },
     /// Buy back whole shares from the owner pop into treasury.
     BuybackShares { firm_id: usize, count: f64 },
+    /// List `firm_id` on the stock exchange, with the owner keeping `retained_percent`.
+    ListFirm { firm_id: usize, retained_percent: f64 },
     /// Assign owner pop labor at `slot` to `process` with time `share` (0..=1).
     SetOwnerLabor { slot: usize, process: usize, share: f64 },
 }
@@ -1279,6 +1281,10 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
         }
         PlayerAction::BuybackShares { firm_id, count } => {
             state.buyback_firm_shares(*firm_id, *count).0 > 0.0
+        }
+        PlayerAction::ListFirm { firm_id, retained_percent } => {
+            state.player_firm == Some(*firm_id)
+                && simpler_economy::game::listing::list_firm(state, *firm_id, *retained_percent)
         }
         PlayerAction::SetOwnerLabor { slot, process, share } => {
             let Some(pop_id) = state.player_pop else { return false };

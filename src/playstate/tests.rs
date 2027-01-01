@@ -4667,4 +4667,100 @@ mod player_firm_should {
         let after_buyback = state.actors.pops[&pop_id].holding(coin) + state.actors.firms[&firm_id].holding(coin);
         assert!((before - after_buyback).abs() < 1e-6);
     }
+
+    fn listing_world() -> crate::playstate::PlayState {
+        let mut state = closed_market();
+        let world = crate::game::factuals::Factuals::load_from_path("data/world").expect("world data");
+        state.factuals.tech_tree = world.tech_tree;
+        let mut owner = state.actors.pops.get(&1).cloned().expect("pop");
+        let mut firm = state.actors.firms.remove(&1).expect("firm");
+        crate::game::share::mint_for_firm(&mut state.factuals, &mut firm, &mut owner);
+        state.actors.pops.insert(1, owner);
+        state.actors.firms.insert(1, firm);
+        state
+    }
+
+    #[test]
+    fn retained_stake_moves_shares_between_owner_and_firm() {
+        let mut state = listing_world();
+        let sg = crate::game::share::share_id(1);
+        assert_eq!(state.actors.pops[&1].holding(sg), 1.0);
+        assert_eq!(state.actors.firms[&1].holding(sg), 9.0);
+        assert!(crate::game::listing::move_owner_stake(&mut state, 1, 0.6));
+        assert_eq!(state.actors.pops[&1].holding(sg), 6.0);
+        assert_eq!(state.actors.firms[&1].holding(sg), 4.0);
+        assert_eq!(state.actors.firms[&1].outstanding_shares(), 6.0);
+    }
+
+    #[test]
+    fn listing_requires_exchange_tech_and_split_preserves_percentages() {
+        let mut state = listing_world();
+        assert!(!crate::game::listing::list_firm(&mut state, 1, 0.6), "locked until joint-stock exchange");
+        state.market.tech.unlocked.insert(145);
+        assert!(crate::game::listing::list_firm(&mut state, 1, 0.6));
+        let sg = crate::game::share::share_id(1);
+        let firm = &state.actors.firms[&1];
+        assert!(firm.listed);
+        assert!(firm.share_split);
+        let owner = state.actors.pops[&1].holding(sg);
+        let treasury = firm.holding(sg);
+        assert_eq!(owner, 60.0);
+        assert_eq!(treasury, 40.0);
+        assert_eq!(firm.float_shares, 40.0);
+        assert!((firm.retained_percent - 0.6).abs() < 1e-9);
+        assert_eq!(firm.outstanding_shares(), 60.0);
+    }
+
+    #[test]
+    fn delist_needs_two_thirds_and_respects_cooldown() {
+        let mut state = listing_world();
+        state.market.tech.unlocked.insert(145);
+        assert!(crate::game::listing::list_firm(&mut state, 1, 0.6));
+        let buyer = crate::game::actor::Actor::Pop(1);
+        assert!(!crate::game::listing::delist_firm(&mut state, 1, buyer), "cooldown");
+        state.turn = state.actors.firms[&1].listing_cooldown_until;
+        // Owner holds 60 of 60 outstanding, which is two-thirds.
+        let coin = state.market.principal().expect("coin");
+        state.actors.pops.get_mut(&1).unwrap().property.entry(coin).or_default().quantity += 1_000_000.0;
+        assert!(crate::game::listing::delist_firm(&mut state, 1, buyer));
+        assert!(!state.actors.firms[&1].listed);
+        assert!(!crate::game::listing::list_firm(&mut state, 1, 0.6), "cooldown after delist");
+    }
+
+    #[test]
+    fn unlisted_firm_shares_do_not_trade_on_the_legacy_auction() {
+        let mut state = listing_world();
+        let sg = crate::game::share::share_id(1);
+        state.actors.pops.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 5.0;
+        state.actors.pops.get_mut(&2).unwrap().property.entry(1).or_default().quantity += 500.0;
+        let mut pops: Vec<_> = state.actors.pops.values().cloned().collect();
+        pops.sort_by_key(|p| p.id);
+        let mut firms: Vec<_> = state.actors.firms.values().cloned().collect();
+        firms.sort_by_key(|f| f.id);
+        let intents = vec![
+            crate::game::auction::AuctionIntent { actor: crate::game::actor::Actor::Pop(2), good: sg, bid: Some(100.0), reasonable_ask: None, unreasonable_ask: None },
+            crate::game::auction::AuctionIntent { actor: crate::game::actor::Actor::Pop(1), good: sg, bid: None, reasonable_ask: Some(1.0), unreasonable_ask: None },
+        ];
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        crate::game::auction::run_auctions_with(&mut state.market, &state.factuals, &mut pops, &mut firms, &mut rng, &intents);
+        let buyer_before = pops.iter().find(|p| p.id == 2).unwrap().holding(sg);
+        assert_eq!(buyer_before, 0.0, "unlisted firm shares must not trade");
+        firms.iter_mut().find(|f| f.id == 1).unwrap().listed = true;
+        crate::game::auction::run_auctions_with(&mut state.market, &state.factuals, &mut pops, &mut firms, &mut rng, &intents);
+        let buyer_after = pops.iter().find(|p| p.id == 2).unwrap().holding(sg);
+        assert!(buyer_after > 0.0, "listed shares still use the legacy auction, buyer holds {buyer_after}");
+    }
+
+    #[test]
+    fn issue_for_capital_respects_share_cap() {
+        let mut state = listing_world();
+        let mut investor = crate::game::firm::Firm::new(2, "investor".into());
+        investor.property.insert(1, crate::game::firm::FirmPRow::new().with_quantity(500.0));
+        let mut target = state.actors.firms.remove(&1).unwrap();
+        let (issued, _) = crate::game::share::issue_for_capital(&mut state.factuals, &mut target, &mut investor, 1, 200.0, 10.0);
+        assert_eq!(issued, 9.0);
+        assert_eq!(target.outstanding_shares(), 10.0);
+        assert_eq!(target.holding(crate::game::share::share_id(1)), 0.0);
+    }
 }

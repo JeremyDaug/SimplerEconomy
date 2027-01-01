@@ -59,6 +59,25 @@ pub struct MarketConfig {
     /// Long on purpose so ownership is a commitment. Default 75. Time
     /// preference scales it later; 1.0 is neutral.
     pub auction_horizon: f64,
+    /// Days between AI listing and large-split checks. Must be `>= 1`.
+    pub listing_eval_days: u64,
+    /// Minimum firm age in days before an AI firm may list. Must be `>= 0`.
+    pub listing_min_age_days: u32,
+    /// Days a firm must wait after listing or delisting before it may list
+    /// or delist again. About one year. Must be `>= 0`.
+    pub listing_cooldown_days: u64,
+    /// Premium over the blended share value paid to buy out the holders who
+    /// do not support a delisting. A ratio, must be `>= 0`.
+    pub delist_premium: f64,
+    /// A firm splits its shares tenfold when its wealth is at least this
+    /// many times the median live firm's wealth. Must be `> 0`.
+    pub large_split_ratio: f64,
+    /// Default fraction of shares the owner keeps when an AI firm lists.
+    /// Must be from 0 to 1.
+    pub listing_retained_percent: f64,
+    /// Minimum wealth relative to the median live firm before an AI firm
+    /// lists. Larger firms clear this ratio more easily. Must be `>= 0`.
+    pub listing_min_size_ratio: f64,
     /// Central time preference. 1.0 is neutral. Below 1 shortens the
     /// horizon (impatient), above 1 lengthens it. Placeholder for later.
     pub time_preference: f64,
@@ -233,6 +252,13 @@ impl Default for MarketConfig {
             price_stab_weight: PRICE_STAB_WEIGHT,
             price_tick: PRICE_TICK,
             auction_horizon: 75.0,
+            listing_eval_days: 10,
+            listing_min_age_days: 30,
+            listing_cooldown_days: 365,
+            delist_premium: 0.20,
+            large_split_ratio: 2.0,
+            listing_retained_percent: 0.60,
+            listing_min_size_ratio: 1.0,
             time_preference: 1.0,
         }
     }
