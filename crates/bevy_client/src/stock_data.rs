@@ -146,6 +146,8 @@ pub struct StockScreenSnapshot {
     /// Per-firm daily records, oldest first.
     pub history: Arc<BTreeMap<usize, Vec<StockDaySample>>>,
     pub portfolio: Vec<PortfolioLine>,
+    /// Daily aggregates of the listed firms, oldest first.
+    pub overview: Arc<Vec<crate::stock_overview_data::StockOverviewDay>>,
 }
 
 /// # Stock History
@@ -154,6 +156,8 @@ pub struct StockScreenSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StockHistory {
     pub firms: BTreeMap<usize, Vec<StockDaySample>>,
+    /// Daily aggregates of the listed firms.
+    pub overview: crate::stock_overview_data::StockOverviewHistory,
 }
 
 /// # Earnings
@@ -271,6 +275,7 @@ impl StockHistory {
             };
             push_sample(history.firms.entry(firm.id).or_default(), sample);
         }
+        history.overview.record(state, &history.firms);
         history
     }
 
@@ -404,7 +409,7 @@ impl StockHistory {
                 }
             }
         }
-        StockScreenSnapshot { day: state.turn, rows, index, index_change, volume, history: Arc::new(self.firms.clone()), portfolio }
+        StockScreenSnapshot { day: state.turn, rows, index, index_change, volume, history: Arc::new(self.firms.clone()), portfolio, overview: Arc::new(self.overview.days.clone()) }
     }
 }
 

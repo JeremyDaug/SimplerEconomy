@@ -25,6 +25,9 @@ use crate::sim_bridge::{SimCommand, SimSnapshot};
 use crate::stock_data::{matches_stock_filter, StockFilter, StockRow};
 use crate::UiAction;
 
+#[path = "stock_overview.rs"]
+pub mod overview;
+
 const MUTED: u32 = 0x5E5952;
 const ROW_ALT: u32 = 0xEFE8D8;
 const ACTIVE: u32 = 0xF1DFA8;
@@ -124,7 +127,8 @@ fn holder_key(actor: simpler_economy::game::actor::Actor) -> crate::sim_bridge::
 /// # Listing Lines
 ///
 /// [rows] split into a Listed section and an Unlisted section, each sorted
-/// as [visible_rows] sorts them. An empty section is left out.
+/// as [visible_rows] sorts them. An empty section is left out. A collapsed
+/// Unlisted section keeps only its heading.
 pub fn listing_lines<'a>(rows: &'a [StockRow], state: &StockMarketState, favorites: &BTreeSet<usize>) -> Vec<ListingLine<'a>> {
     let visible = visible_rows(rows, state, favorites);
     let listed: Vec<&StockRow> = visible.iter().copied().filter(|r| r.listed).collect();
@@ -136,7 +140,9 @@ pub fn listing_lines<'a>(rows: &'a [StockRow], state: &StockMarketState, favorit
     }
     if !unlisted.is_empty() {
         out.push(ListingLine::Section("Unlisted", unlisted.len()));
-        out.extend(unlisted.into_iter().map(ListingLine::Row));
+        if state.unlisted_open {
+            out.extend(unlisted.into_iter().map(ListingLine::Row));
+        }
     }
     out
 }
@@ -186,6 +192,11 @@ pub struct StockMarketState {
     sector_step: usize,
     cap_step: usize,
     yield_step: usize,
+    /// Whether the Unlisted section shows its firms. Starts collapsed and
+    /// is kept while the app runs.
+    pub unlisted_open: bool,
+    /// Whether the Overview tab is shown instead of Listings.
+    pub overview: bool,
 }
 
 impl Default for StockMarketState {
@@ -200,6 +211,8 @@ impl Default for StockMarketState {
             sector_step: 0,
             cap_step: 0,
             yield_step: 0,
+            unlisted_open: false,
+            overview: false,
         }
     }
 }
@@ -217,6 +230,21 @@ impl StockMarketState {
     /// Closes the screen.
     pub fn close(&mut self) {
         self.open = false;
+    }
+
+    /// # Select From Overview
+    ///
+    /// Switches to Listings and selects [row]'s firm. Clears filters that
+    /// would hide it and opens the Unlisted section if the firm is unlisted.
+    pub fn select_from_overview(&mut self, row: &StockRow, favorites: &BTreeSet<usize>) {
+        if !matches_stock_filter(row, &self.filter, favorites.contains(&row.share_good)) {
+            self.clear_filters();
+        }
+        if !row.listed {
+            self.unlisted_open = true;
+        }
+        self.selected = Some(row.firm);
+        self.overview = false;
     }
 
     /// # Toggle Sort
@@ -434,6 +462,8 @@ struct DrawnKey {
     favorites: BTreeSet<usize>,
     rows: usize,
     commands: u64,
+    unlisted_open: bool,
+    overview: bool,
 }
 
 /// # Setup Stock Market
@@ -547,9 +577,16 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                 .with_children(|h| {
                     button(h, "< Back", UiAction::CloseStock, 80.0, None);
                     h.spawn(label("Stock Market", 22.0, INK));
+                    h.spawn(Node { align_items: AlignItems::Center, column_gap: px(4), ..default() }).with_children(|tabs| {
+                        button(tabs, "Listings", UiAction::StockTab(false), 70.0, None);
+                        tabs.spawn(label("|", 14.0, MUTED));
+                        button(tabs, "Overview", UiAction::StockTab(true), 76.0, None);
+                    });
                     h.spawn(Node { flex_grow: 1.0, ..default() });
                     for (i, name) in STRIP.iter().enumerate() {
+                        // The Overview has its own summary, limited to listed firms.
                         h.spawn((
+                            overview::StockListingsView,
                             Node {
                                 flex_direction: FlexDirection::Column,
                                 align_items: AlignItems::FlexEnd,
@@ -567,7 +604,7 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                     }
                 });
             // Body: listings and holders on top, charts across the bottom.
-            root.spawn(Node { flex_grow: 1.0, min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(6), ..default() }).with_children(|body| {
+            root.spawn((overview::StockListingsView, Node { flex_grow: 1.0, min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(6), ..default() })).with_children(|body| {
                 body.spawn(Node { flex_grow: 1.0, min_height: px(0), column_gap: px(12), ..default() }).with_children(|body| {
                 body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), row_gap: px(4), ..default() })
                     .with_children(|left| {
@@ -715,6 +752,7 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
             });
             // Portfolio.
             root.spawn((
+                overview::StockListingsView,
                 Node {
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
@@ -851,6 +889,25 @@ pub struct StockUi<'w, 's> {
     detail_bar: Query<'w, 's, &'static mut Visibility, (With<crate::DetailBar>, Without<crate::CrumbBar>)>,
 }
 
+/// # Strip Text
+///
+/// Text and color of header strip item [i]; [shown] firms match the filters.
+fn strip_text(s: &crate::stock_data::StockScreenSnapshot, i: usize, shown: usize) -> (String, u32) {
+    match i {
+        0 => (fmt_price(s.index), INK),
+        1 => {
+            let tint = match s.index_change {
+                Some(c) if c > 0.0 => 0x3E6B3A,
+                Some(c) if c < 0.0 => TERRACOTTA,
+                _ => INK,
+            };
+            (fmt_change(s.index_change), tint)
+        }
+        2 => (format!("{:.0}", s.volume), INK),
+        _ => (format!("{} of {}", shown, s.rows.len()), INK),
+    }
+}
+
 /// # Refresh Stock Market
 ///
 /// Tells the sim thread whether the screen is watching, spawns the screen
@@ -898,14 +955,43 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
         favorites: ui.prefs.favorites.clone(),
         rows: s.rows.len(),
         commands: ui.snapshot.commands_applied,
+        unlisted_open: ui.state.unlisted_open,
+        overview: ui.state.overview,
     };
     if mem.drawn.as_ref() == Some(&key) {
         return;
     }
     mem.drawn = Some(key);
 
+    // The Overview tab draws itself; only the shared header changes here.
+    if ui.state.overview {
+        let shown = visible_rows(&s.rows, &ui.state, &ui.prefs.favorites).len();
+        for (kind, mut text, _, mut color) in ui.texts.iter_mut() {
+            if let StockText::Strip(i) = *kind {
+                let (out, tint) = strip_text(s, i, shown);
+                set_text(&mut text, &out);
+                if color.0 != hex(tint) {
+                    color.0 = hex(tint);
+                }
+            }
+        }
+        for (action, mut bg) in ui.headers.iter_mut() {
+            if let UiAction::StockTab(is_overview) = *action {
+                let want = hex(if is_overview { ACTIVE } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+            }
+        }
+        return;
+    }
+
     let lines = listing_lines(&s.rows, &ui.state, &ui.prefs.favorites);
-    let shown_firms = lines.iter().filter(|l| line_row(l).is_some()).count();
+    // Firms matching the filters, including those in a collapsed section.
+    let shown_firms: usize = lines.iter().map(|l| match l {
+        ListingLine::Section(_, n) => *n,
+        ListingLine::Row(_) => 0,
+    }).sum();
     let selected = ui.state.selected.filter(|f| s.rows.iter().any(|r| r.firm == *f));
 
     // Row pool: show the visible rows, hide the rest.
@@ -929,8 +1015,13 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 if bg.0 != want {
                     bg.0 = want;
                 }
-                if *action != UiAction::StockRow(i) {
-                    *action = UiAction::StockRow(i);
+                let want_action = if matches!(lines.get(i), Some(ListingLine::Section("Unlisted", _))) {
+                    UiAction::StockToggleUnlisted
+                } else {
+                    UiAction::StockRow(i)
+                };
+                if *action != want_action {
+                    *action = want_action;
                 }
             }
             None => node.display = Display::None,
@@ -989,19 +1080,11 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
         let mut shown: Option<Display> = None;
         let mut tint = INK;
         let out: String = match *kind {
-            StockText::Strip(i) => match i {
-                0 => fmt_price(s.index),
-                1 => {
-                    tint = match s.index_change {
-                        Some(c) if c > 0.0 => 0x3E6B3A,
-                        Some(c) if c < 0.0 => TERRACOTTA,
-                        _ => INK,
-                    };
-                    fmt_change(s.index_change)
-                }
-                2 => format!("{:.0}", s.volume),
-                _ => format!("{} of {}", shown_firms, s.rows.len()),
-            },
+            StockText::Strip(i) => {
+                let (out, t) = strip_text(s, i, shown_firms);
+                tint = t;
+                out
+            }
             StockText::Search => {
                 tint = if filter.search.is_empty() && !focused { MUTED } else { INK };
                 search_text(&filter.search, focused, "click to type a firm name")
@@ -1023,7 +1106,15 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 None => String::new(),
             },
             StockText::Cell(i, c) => match lines.get(i) {
-                Some(ListingLine::Section(title, n)) => if c == 0 { format!("{title} ({n})") } else { String::new() },
+                Some(ListingLine::Section(title, n)) => {
+                    if c != 0 {
+                        String::new()
+                    } else if *title == "Unlisted" {
+                        format!("{} {title} ({n})", if ui.state.unlisted_open { "-" } else { "+" })
+                    } else {
+                        format!("{title} ({n})")
+                    }
+                }
                 Some(ListingLine::Row(r)) => match c {
                     0 => r.name.clone(),
                     1 => r.stage.map_or_else(|| "-".into(), |st| st.label().into()),
@@ -1146,6 +1237,7 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
             UiAction::StockCycleSector => Some(filter.sector.is_some()),
             UiAction::StockCycleCap => Some(filter.min_market_cap > 0.0),
             UiAction::StockCycleYield => Some(filter.min_yield > 0.0),
+            UiAction::StockTab(is_overview) => Some(is_overview == ui.state.overview),
             _ => None,
         };
         if let Some(on) = want {
@@ -1293,6 +1385,10 @@ pub fn stock_tooltip(
     let mut found = None;
     if let (Some(w), Some(c)) = (window, cursor) {
         for (tip, node, tf, clip) in targets.iter() {
+            // Hidden listings leave no hover explanations over the Overview.
+            if state.overview != (tip.0 >= overview::OVERVIEW_TIP_BASE) {
+                continue;
+            }
             // UI geometry is physical; convert the cursor with the node's scale.
             let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { w.scale_factor() };
             let point = c * scale;
@@ -1329,7 +1425,11 @@ pub fn stock_tooltip(
         }
         return;
     };
-    let text = COLUMN_TIPS.get(tip).copied().unwrap_or("");
+    let text = if tip >= overview::OVERVIEW_TIP_BASE {
+        overview::OVERVIEW_TIPS.get(tip - overview::OVERVIEW_TIP_BASE).copied().unwrap_or("")
+    } else {
+        COLUMN_TIPS.get(tip).copied().unwrap_or("")
+    };
     for child in children.iter() {
         if let Ok(mut t) = texts.get_mut(child) {
             set_text(&mut t, text);
@@ -1408,7 +1508,8 @@ mod tests {
         let mut c = row(3, "Brewery", 1.0, 10.0);
         c.listed = true;
         let rows = vec![a, b, c];
-        let state = StockMarketState::default();
+        let mut state = StockMarketState::default();
+        state.unlisted_open = true;
         let fav = BTreeSet::new();
         let lines = listing_lines(&rows, &state, &fav);
         let labels: Vec<String> = lines
@@ -1420,9 +1521,44 @@ mod tests {
             .collect();
         assert_eq!(labels, ["Listed 2", "Bakery", "Brewery", "Unlisted 1", "Mill"]);
         let mut only_unlisted = StockMarketState::default();
+        only_unlisted.unlisted_open = true;
         only_unlisted.filter.search = "mill".into();
         let lines = listing_lines(&rows, &only_unlisted, &fav);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], ListingLine::Section("Unlisted", 1));
+    }
+
+    #[test]
+    fn unlisted_starts_collapsed_and_keeps_its_state_across_reopening() {
+        let mut a = row(1, "Bakery", 3.0, 30.0);
+        a.listed = true;
+        let b = row(2, "Mill", 5.0, 50.0);
+        let c = row(3, "Brewery", 1.0, 10.0);
+        let rows = vec![a.clone(), b.clone(), c];
+        let fav = BTreeSet::new();
+        let mut state = StockMarketState::default();
+        assert!(!state.unlisted_open);
+        assert!(!state.overview);
+        state.open_screen();
+        assert_eq!(
+            listing_lines(&rows, &state, &fav),
+            [ListingLine::Section("Listed", 1), ListingLine::Row(&rows[0]), ListingLine::Section("Unlisted", 2)]
+        );
+        state.unlisted_open = true;
+        state.close();
+        state.open_screen();
+        assert!(state.unlisted_open);
+        assert_eq!(listing_lines(&rows, &state, &fav).len(), 5);
+        state.unlisted_open = false;
+        // A search still shows the collapsed heading and its count.
+        state.filter.search = "mill".into();
+        assert_eq!(listing_lines(&rows, &state, &fav), [ListingLine::Section("Unlisted", 1)]);
+        // Picking a ranked firm opens Listings and clears a filter hiding it.
+        state.overview = true;
+        state.select_from_overview(&a, &fav);
+        assert!(!state.overview);
+        assert_eq!(state.selected, Some(1));
+        assert!(state.filter.search.is_empty());
+        assert!(!state.unlisted_open);
     }
 }

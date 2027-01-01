@@ -321,6 +321,81 @@ pub fn holders(
         .collect()
 }
 
+/// # Listed Outstanding Shares
+///
+/// Counts the shares held outside the treasury of every live listed firm,
+/// in one pass over the pops, firms, and ownership rows.
+///
+/// Uses the same weights as [holders]: units when someone holds units,
+/// otherwise ownership fractions. Returns firm id to outstanding shares.
+pub fn listed_outstanding(pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>, market: &Market) -> std::collections::BTreeMap<usize, f64> {
+    #[derive(Default)]
+    struct Held {
+        units: f64,
+        any: bool,
+        fallback: f64,
+    }
+    let mut held: std::collections::BTreeMap<usize, Held> = firms
+        .values()
+        .filter(|f| !f.is_dead() && f.is_listed())
+        .map(|f| (f.id, Held::default()))
+        .collect();
+    if held.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    // Share units held by pops, in property and savings.
+    for pop in pops.values() {
+        let savings = pop.savings();
+        for (&good, row) in &pop.property {
+            if good < SHARE_BASE {
+                continue;
+            }
+            if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                let units = row.holding() + if savings.is_empty() { 0.0 } else { savings.get(&good).copied().unwrap_or(0.0) };
+                if units > 1e-9 {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+        for (&good, &units) in savings {
+            if good >= SHARE_BASE && units > 1e-9 && !pop.property.contains_key(&good) {
+                if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+    }
+    // Share units held by other live firms.
+    for firm in firms.values().filter(|f| !f.is_dead()) {
+        for (&good, row) in &firm.property {
+            if good < SHARE_BASE || good - SHARE_BASE == firm.id {
+                continue;
+            }
+            let units = row.holding();
+            if units > 1e-9 {
+                if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+    }
+    // Ownership fractions count only for firms whose shares no one holds.
+    for row in &market.ownership {
+        let OwnershipSubject::Firm(id) = row.subject;
+        if row.fraction > 0.0 && matches!(row.holder, Actor::Pop(_) | Actor::Nation(_)) {
+            if let Some(h) = held.get_mut(&id) {
+                if !h.any {
+                    h.fallback += row.fraction;
+                }
+            }
+        }
+    }
+    held.into_iter().map(|(id, h)| (id, if h.any { h.units } else { h.fallback })).collect()
+}
+
 /// # Give To
 ///
 /// Adds `units` of `good` to `holder`'s property.
