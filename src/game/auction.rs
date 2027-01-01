@@ -349,9 +349,20 @@ pub fn default_intents(
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))
         .collect();
+    // Only a live listed firm's shares trade in an auction. An unlisted
+    // firm's owner and firm move shares between themselves outside it, and
+    // a dead or retired firm's shares do not trade at all.
+    let listed_share_goods: crate::game::util::HashSet<usize> = firms
+        .iter()
+        .filter(|f| f.is_listed() && !f.is_dead())
+        .map(|f| crate::game::share::share_id(f.id))
+        .collect();
     intents.reserve(auctioned.len() * (pops.len() + firms.len()) / 2);
     for good in auctioned {
         if good == TIME || principal == Some(good) || restricted_shares.contains(&good) {
+            continue;
+        }
+        if good > crate::game::good::SHARE_BASE && !listed_share_goods.contains(&good) {
             continue;
         }
         let price = market.price(good).max(factuals.config.market.price_tick);
@@ -506,6 +517,12 @@ pub fn run_auctions_with(
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))
         .collect();
+    // Listed share goods, looked up once per share good below.
+    let listed_shares: crate::game::util::HashSet<usize> = firms
+        .iter()
+        .filter(|f| f.is_listed())
+        .map(|f| crate::game::share::share_id(f.id))
+        .collect();
     // Volume is today's traded units: every auctioned good starts the auction
     // phase at 0, so a good that is skipped (time, principal, or a
     // membership-restricted share) or does not clear today reads 0 rather than
@@ -522,8 +539,7 @@ pub fn run_auctions_with(
         // Unlisted firms do not sell their own shares to outsiders.
         // Holders can still trade other firms' shares once those firms list.
         if good > crate::game::good::SHARE_BASE {
-            let firm_id = good - crate::game::good::SHARE_BASE;
-            let listed = firms.iter().any(|f| f.id == firm_id && f.is_listed());
+            let listed = listed_shares.contains(&good);
             if !listed {
                 continue;
             }
@@ -1050,5 +1066,50 @@ mod tests {
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
         run_auctions_with(&mut market, &factuals, &mut pops, &mut firms, &mut rng, &intents);
         assert!(firms[0].holding(share_good) >= 6.0, "Acquirer should buy past 50% (got {})", firms[0].holding(share_good));
+    }
+
+    #[test]
+    fn default_intents_skip_shares_of_unlisted_dead_or_missing_firms() {
+        let mut factuals = Factuals::new();
+        let coin = 1;
+        factuals.goods.insert(coin, Good {
+            id: coin, name: "coin".into(), class: None, decay_rate: 0.0, wear_rate: 0.0,
+            decay_result: Default::default(), mass: 0.0, volume: 0.0,
+            tags: Default::default(), categories: Default::default(), storage: Default::default(),
+        });
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(coin, 1.0);
+
+        let mut owner = Pop::new(1);
+        let mut listed = Firm::new(2, "Listed".into());
+        let mut unlisted = Firm::new(3, "Unlisted".into());
+        let mut dead = Firm::new(4, "Dead listed".into());
+        let listed_share = crate::game::share::mint_for_firm(&mut factuals, &mut listed, &mut owner);
+        let unlisted_share = crate::game::share::mint_for_firm(&mut factuals, &mut unlisted, &mut owner);
+        let dead_share = crate::game::share::mint_for_firm(&mut factuals, &mut dead, &mut owner);
+        let registry = || crate::game::econ_module::EconomicModule::new_share_registry(
+            crate::game::econ_module::ShareRegistry::default_new(),
+        );
+        listed.econ_modules.push(registry());
+        dead.econ_modules.push(registry());
+        dead.dead = true;
+        // A retired firm's share good stays in the book after the firm is gone.
+        let gone_share = crate::game::share::share_id(5);
+        let mut gone = crate::game::share::abstract_share();
+        gone.id = gone_share;
+        factuals.goods.insert(gone_share, gone);
+        owner.property.entry(coin).or_default().quantity = 100.0;
+
+        let pops = vec![owner];
+        let firms = vec![listed, unlisted, dead];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        assert!(intents.iter().any(|i| i.good == listed_share), "a listed firm's shares still get intents");
+        assert!(!intents.iter().any(|i| i.good == unlisted_share), "an unlisted firm's shares get no intents");
+        assert!(!intents.iter().any(|i| i.good == dead_share), "a dead firm's shares get no intents");
+        assert!(!intents.iter().any(|i| i.good == gone_share), "a retired firm's shares get no intents");
+        let again = default_intents(&market, &factuals, &pops, &firms);
+        assert_eq!(intents.len(), again.len());
+        assert!(intents.iter().zip(&again).all(|(x, y)| x.actor == y.actor && x.good == y.good));
     }
 }
