@@ -188,8 +188,14 @@ pub struct Market {
     pub special_offer_tilt: std::collections::BTreeMap<usize, f64>,
     /// Highest pop id ever observed on this market, preventing dead pop id reuse.
     pub highest_pop_id: usize,
-    /// Actions this day, for the visualizer. Cleared by the reader.
+    /// Actions this day, for the visualizer. Cleared by the reader, or at
+    /// the start of the next turn when no reader took them, see
+    /// [`Self::start_event_day`].
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
+    /// Actions relations has not applied yet, in the order they happened.
+    /// [`Self::take_relation_events`] empties it once per relations step, so
+    /// each action counts once, even one recorded after that step.
+    pub relation_events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
     pub auction_records: crate::game::util::HashMap<usize, crate::game::auction_record::AuctionRecord>,
     /// Firms founded here, oldest first.
@@ -391,6 +397,49 @@ pub struct MarketGood {
 }
 
 impl Market {
+    /// # Record Event
+    ///
+    /// Records one action for both readers of the market's actions.
+    ///
+    /// `event` goes on [`Self::events`], the day's actions a reader such as
+    /// the visualizer takes, and on [`Self::relation_events`], which the
+    /// relations step applies once and empties.
+    pub fn record_event(&self, event: SimEvent) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push(event.clone());
+        }
+        if let Ok(mut pending) = self.relation_events.lock() {
+            pending.push(event);
+        }
+    }
+
+    /// # Take Relation Events
+    ///
+    /// Hands over every action relations has not applied yet and leaves
+    /// [`Self::relation_events`] empty, so the next call returns only
+    /// actions recorded after this one.
+    ///
+    /// Returns the actions in the order they were recorded.
+    pub fn take_relation_events(&self) -> Vec<SimEvent> {
+        self.relation_events
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default()
+    }
+
+    /// # Start Event Day
+    ///
+    /// Drops the previous day's actions from [`Self::events`] when no
+    /// reader took them, so the log holds at most one day's actions.
+    ///
+    /// [`Self::relation_events`] is left alone: actions recorded after the
+    /// relations step wait there for the next step.
+    pub fn start_event_day(&mut self) {
+        if let Ok(mut events) = self.events.lock() {
+            events.clear();
+        }
+    }
+
     /// # New
     ///
     /// Empty market with this id.
@@ -422,6 +471,7 @@ impl Market {
             special_offer_tilt: std::collections::BTreeMap::new(),
             highest_pop_id: 0,
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            relation_events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: crate::game::util::HashMap::default(),
             foundings: Vec::new(),
             tech: crate::game::techtree::TechState::default(),
@@ -657,7 +707,7 @@ impl Market {
                         firms[firm_at].budget.wage += wage;
                         pops[pop_at].records.owner_pay += wage;
                         if wage > 0.0 {
-                            self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
+                            self.record_event(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
                         }
                         let dividend = pay_tender(
                             &mut firms[firm_at],

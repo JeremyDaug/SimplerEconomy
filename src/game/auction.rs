@@ -748,16 +748,14 @@ fn clear(
             traded_value += price;
             traded_units += 1.0;
             ask.amount -= 1.0;
-            if let Ok(mut events) = market.events.lock() {
-                events.push(SimEvent::Trade {
+            market.record_event(SimEvent::Trade {
                     buyer: actor_id(bid.actor),
                     buyer_firm: matches!(bid.actor, Actor::Firm(_)),
                     seller: actor_id(ask.actor),
                     seller_firm: matches!(ask.actor, Actor::Firm(_)),
                     good,
                     money: price,
-                });
-            }
+            });
         }
     }
 
@@ -1108,6 +1106,52 @@ mod tests {
         assert!(!intents.iter().any(|i| i.good == unlisted_share), "an unlisted firm's shares get no intents");
         assert!(!intents.iter().any(|i| i.good == dead_share), "a dead firm's shares get no intents");
         assert!(!intents.iter().any(|i| i.good == gone_share), "a retired firm's shares get no intents");
+        let again = default_intents(&market, &factuals, &pops, &firms);
+        assert_eq!(intents.len(), again.len());
+        assert!(intents.iter().zip(&again).all(|(x, y)| x.actor == y.actor && x.good == y.good));
+    }
+
+    #[test]
+    fn default_intents_skip_shares_of_dead_or_missing_firms() {
+        let mut factuals = Factuals::new();
+        let coin = 1;
+        factuals.goods.insert(coin, Good {
+            id: coin, name: "coin".into(), class: None, decay_rate: 0.0, wear_rate: 0.0,
+            decay_result: Default::default(), mass: 0.0, volume: 0.0,
+            tags: Default::default(), categories: Default::default(), storage: Default::default(),
+        });
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(coin, 1.0);
+
+        let mut owner = Pop::new(1);
+        let mut live = Firm::new(2, "Live".into());
+        let mut dead = Firm::new(3, "Dead".into());
+        let live_share = crate::game::share::mint_for_firm(&mut factuals, &mut live, &mut owner);
+        let dead_share = crate::game::share::mint_for_firm(&mut factuals, &mut dead, &mut owner);
+        // List both firms so this test isolates the dead and retired cases.
+        for firm in [&mut live, &mut dead] {
+            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_share_registry(
+                crate::game::econ_module::ShareRegistry::default_new(),
+            ));
+        }
+        dead.dead = true;
+        // A retired firm's share good stays in the book after the firm is gone.
+        let gone_share = crate::game::share::share_id(4);
+        let mut gone = crate::game::share::abstract_share();
+        gone.id = gone_share;
+        factuals.goods.insert(gone_share, gone);
+        owner.property.entry(coin).or_default().quantity = 100.0;
+        owner.property.entry(dead_share).or_default().quantity = 2.0;
+        owner.property.entry(gone_share).or_default().quantity = 2.0;
+
+        let pops = vec![owner];
+        let firms = vec![live, dead];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        assert!(intents.iter().any(|i| i.good == live_share), "a live firm's shares still get intents");
+        assert!(!intents.iter().any(|i| i.good == dead_share), "a dead firm's shares get no intents");
+        assert!(!intents.iter().any(|i| i.good == gone_share), "a retired firm's shares get no intents");
+        // Same inputs, same intents.
         let again = default_intents(&market, &factuals, &pops, &firms);
         assert_eq!(intents.len(), again.len());
         assert!(intents.iter().zip(&again).all(|(x, y)| x.actor == y.actor && x.good == y.good));

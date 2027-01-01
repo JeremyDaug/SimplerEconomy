@@ -105,6 +105,8 @@ impl PlayState {
     /// once the market is established.
     pub fn advance_turn_with_player_seed(&mut self, seed_player_on_day_1: bool) {
         self.turn += 1;
+        // A reader had its chance to take yesterday's actions; drop them.
+        self.market.start_event_day();
         self.market.relations.sync_tuning(&self.factuals.config.relations);
         self.market.subfirm_stats = crate::game::subfirm::SubfirmDayStats::default();
         self.market.anchor_prices(&self.factuals);
@@ -135,7 +137,7 @@ impl PlayState {
         self.drift_religions();
         let market_borrowed = self.market_day();
         if let Some(coin) = self.market.principal() {
-            let today_events = self.market.events.lock().unwrap().clone();
+            let today_events = self.market.take_relation_events();
             let mut rel = std::mem::take(&mut self.market.relations);
             crate::game::relations::apply_daily_trade_and_dividend_events(
                 &mut rel,
@@ -2295,7 +2297,7 @@ impl PlayState {
         pops.retain(|_, pop| pop.demographics.household.count >= 1.0);
         let died: Vec<usize> = dying_ids.iter().copied().filter(|id| !self.actors.pops.contains_key(id)).collect();
         for id in died {
-            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::DiePop { id });
+            self.market.record_event(crate::game::market::SimEvent::DiePop { id });
         }
     }
 
@@ -2828,7 +2830,7 @@ impl PlayState {
             }
             into.rescale();
         }
-        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Migration { from: src, to: dest, households });
+        self.market.record_event(crate::game::market::SimEvent::Migration { from: src, to: dest, households });
     }
 
 
