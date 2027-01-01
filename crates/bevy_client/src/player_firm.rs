@@ -1977,12 +1977,13 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 c.spawn((
                     label(
                         format!(
-                            "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d",
+                            "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d  |  Fulfillment: {:.0}% (scales payouts)",
                             reg.stage.label(),
                             reg.float_shares,
                             reg.holder_count,
                             reg.daily_clerical_need,
                             reg.last_upkeep_coin,
+                            reg.fulfillment * 100.0,
                         ),
                         13.0,
                         INK,
@@ -2990,12 +2991,13 @@ pub fn sync_player_firm(
             },
             FirmText::RegistrySummary => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
                 Some(ModuleDetailSnapshot::ShareRegistry(reg)) => format!(
-                    "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d",
+                    "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d  |  Fulfillment: {:.0}% (scales payouts)",
                     reg.stage.label(),
                     reg.float_shares,
                     reg.holder_count,
                     reg.daily_clerical_need,
                     reg.last_upkeep_coin,
+                    reg.fulfillment * 100.0,
                 ),
                 _ => String::new(),
             },

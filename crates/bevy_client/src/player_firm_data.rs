@@ -512,6 +512,8 @@ pub struct ShareRegistrySnapshot {
     pub holder_count: usize,
     pub daily_clerical_need: f64,
     pub last_upkeep_coin: f64,
+    /// Share of clerical work met, which scales payouts to holders.
+    pub fulfillment: f64,
     pub cooldown_until: u64,
     pub delist_cooldown_until: u64,
     pub current_turn: u64,
@@ -974,6 +976,7 @@ pub fn capture_firm_screen(
                         holder_count: reg.holder_count,
                         daily_clerical_need: reg.daily_clerical_need(),
                         last_upkeep_coin: reg.last_upkeep_coin,
+                        fulfillment: reg.payout_scale(),
                         cooldown_until: reg.cooldown_until,
                         delist_cooldown_until: firm.listing_cooldown_until,
                         current_turn: state.turn,

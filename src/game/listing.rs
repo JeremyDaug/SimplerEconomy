@@ -522,8 +522,10 @@ pub fn build_share_registry(state: &mut PlayState, firm_id: usize, stage: Regist
 ///
 /// Stepping down releases the extra shares from the owner to treasury as
 /// float (proceeds to the firm). Stepping up buys back shares toward the
-/// owner at the blended share value, strictly conserving coin. Returns
-/// whether the stage changed.
+/// owner at the blended share value, strictly conserving coin. The owner
+/// funds this buyback entirely with their own coin; the firm does not pay
+/// for the owner to consolidate control. If the owner cannot pay, the stage
+/// does not change. Returns whether the stage changed.
 pub fn set_registry_stage(state: &mut PlayState, firm_id: usize, new_stage: RegistryStage) -> bool {
     let (old_stage, cooldown_until) = {
         let Some(firm) = state.actors.firms.get(&firm_id) else { return false };
@@ -916,6 +918,11 @@ pub fn run_listing_day(state: &mut PlayState) {
                 };
                 if let Some(reg) = firm.share_registry_mut() {
                     reg.settle_overhead(supplied);
+                    // A world without clerical work places no clerical
+                    // requirement on the registry, so payouts stay full.
+                    if clerical_id.is_none() {
+                        reg.fulfillment = 1.0;
+                    }
                 }
             }
         }

@@ -111,6 +111,8 @@ pub struct StockRow {
     pub float_shares: f64,
     /// Last settled daily clerical upkeep coin for the Share Registry.
     pub upkeep_coin: f64,
+    /// Share of the registry's clerical work met, which scales payouts.
+    pub registry_fulfillment: f64,
 }
 
 /// # Portfolio Line
@@ -356,6 +358,7 @@ impl StockHistory {
                 retained_percent: firm.retained_percent(),
                 float_shares: firm.float_shares(),
                 upkeep_coin: firm.share_registry().map_or(0.0, |r| r.last_upkeep_coin),
+                registry_fulfillment: firm.share_registry().map_or(0.0, |r| r.payout_scale()),
                 firm: firm.id,
                 share_good: good,
                 name: firm.name.clone(),

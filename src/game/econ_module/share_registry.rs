@@ -5,6 +5,11 @@
 //! [`ShareRegistry`] module. Dropping the module is delisting and requires the
 //! two-thirds holder and premium buyout rules in [`crate::game::listing`].
 //!
+//! When the registry cannot meet all of its clerical work, the firm's daily
+//! payouts to holders are scaled by its fulfillment; the rest stays with the
+//! firm as cash. Stepping up to a higher retained stage is funded entirely by
+//! the owner's own coin.
+//!
 //! The module's internal [`RegistryStage`] sets the minimum stake the owner
 //! keeps: 80%, 60%, 40%, 20%, or 0%. At 0% the firm is a full public company
 //! with no required owner, governed by the largest holder under the existing
@@ -245,6 +250,19 @@ impl ShareRegistry {
     /// shareholders: base overhead plus a per-holder term.
     pub fn clerical_for_holders(holders: usize) -> f64 {
         SHARE_REGISTRY_BASE_CLERICAL + SHARE_REGISTRY_CLERICAL_PER_HOLDER * (holders as f64)
+    }
+
+    /// # Payout Scale
+    ///
+    /// The fraction of its daily payouts a listed firm pays to its holders:
+    /// its clerical fulfillment clamped to 0..=1, with no floor. A non-finite
+    /// fulfillment pays nothing. Returns that fraction.
+    pub fn payout_scale(&self) -> f64 {
+        if self.fulfillment.is_finite() {
+            self.fulfillment.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     /// # Daily Clerical Need

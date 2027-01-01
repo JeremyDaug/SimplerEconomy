@@ -1082,7 +1082,7 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
             StockText::ShareCheck => match selected_row {
                 Some(r) => {
                     let held: f64 = r.holders.iter().filter(|h| !h.treasury).map(|h| h.units).sum();
-                    let stage_str = r.stage.map_or_else(|| "Unlisted".into(), |st| format!("Stage {} (upkeep {:.2}/d)", st.label(), r.upkeep_coin));
+                    let stage_str = r.stage.map_or_else(|| "Unlisted".into(), |st| format!("Stage {} (upkeep {:.2}/d, fulfillment {:.0}%)", st.label(), r.upkeep_coin, r.registry_fulfillment * 100.0));
                     format!(
                         "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. {} · Retained {:.0}% · Float {:.0}. Click a holder to open its details.",
                         r.shares_outstanding, held, r.treasury, stage_str, r.retained_percent * 100.0, r.float_shares
