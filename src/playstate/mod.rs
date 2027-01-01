@@ -251,6 +251,7 @@ impl PlayState {
         crate::game::relations::run_firm_diplomacy(&self.factuals, &mut self.market, &self.actors.firms);
         crate::game::mutual::classify_mutual_structures(&self.factuals, &self.market, &self.actors.pops, &mut self.actors.firms);
         crate::game::mutual::recheck_mutual_structures(&mut self.factuals, &self.market, &mut self.actors.pops, &mut self.actors.firms);
+        crate::game::listing::run_listing_day(self);
         crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
         let cofounded = crate::game::mutual::run_association_cofounding(
             self.turn,
@@ -748,8 +749,13 @@ impl PlayState {
         let Some(pop_id) = self.player_pop else { return 0.0 };
         let share_good = crate::game::share::share_id(firm_id);
         let Some(firm) = self.actors.firms.get(&firm_id) else { return 0.0 };
-        let cap = crate::game::good::SHARES_PER_FIRM.floor();
-        let room = (cap - firm.shares_outstanding).max(0.0).floor();
+        // Before listing, the owner and the firm may move shares between
+        // each other at no cost. After listing that free transfer stops.
+        if firm.is_listed() {
+            return 0.0;
+        }
+        let cap = firm.share_cap.floor();
+        let room = (cap - firm.outstanding_shares()).max(0.0).floor();
         let issued = want.min(room);
         if issued < 1.0 {
             return 0.0;

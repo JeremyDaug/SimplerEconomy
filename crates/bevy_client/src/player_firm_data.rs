@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use simpler_economy::game::actor::Actor;
 use simpler_economy::game::econ_module::{
-    is_storable, Bank, BorderMerchant, DomesticMerchant, EconomicModule, EconomicModuleKind,
+    is_storable, Bank, BorderMerchant, DomesticMerchant, EconomicModule, EconomicModuleKind, RegistryStage,
     ProductionLine, BANK_DEFAULT_RESERVE_RATIO, BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE,
     BANK_MIN_SPREAD,
 };
@@ -95,6 +95,12 @@ pub enum PlayerAction {
     IssueShares { firm_id: usize, count: f64 },
     /// Buy back whole shares from the owner pop into treasury.
     BuybackShares { firm_id: usize, count: f64 },
+    /// Build a Share Registry module on `firm_id` at `stage` (80% or 60%).
+    BuildShareRegistry { firm_id: usize, stage: RegistryStage },
+    /// Move `firm_id`'s Share Registry by one adjacent stage.
+    SetShareRegistryStage { firm_id: usize, stage: RegistryStage },
+    /// Drop `firm_id`'s Share Registry module (delist via buyout gate).
+    DropShareRegistry { firm_id: usize },
     /// Assign owner pop labor at `slot` to `process` with time `share` (0..=1).
     SetOwnerLabor { slot: usize, process: usize, share: f64 },
 }
@@ -153,6 +159,11 @@ pub enum ModuleDaySample {
         deposits: f64,
         loans: f64,
     },
+    ShareRegistry {
+        index: usize,
+        float_shares: f64,
+        upkeep: f64,
+    },
 }
 
 impl ModuleDaySample {
@@ -161,7 +172,8 @@ impl ModuleDaySample {
             Self::Production { index, .. }
             | Self::DomesticMerchant { index, .. }
             | Self::BorderMerchant { index, .. }
-            | Self::Bank { index, .. } => *index,
+            | Self::Bank { index, .. }
+            | Self::ShareRegistry { index, .. } => *index,
         }
     }
 
@@ -183,6 +195,7 @@ impl ModuleDaySample {
             Self::Bank { loans, deposits, .. } => {
                 if *deposits > 1e-9 { (loans / deposits).clamp(0.0, 1.0) } else { 0.0 }
             }
+            Self::ShareRegistry { float_shares, .. } => float_shares.max(0.0),
         }
     }
 }
@@ -300,6 +313,11 @@ fn capture_visual_day(state: &PlayState, firm_id: usize) -> FirmVisualDay {
                 index,
                 deposits: bk.total_deposits(),
                 loans: bk.total_loans(),
+            }),
+            EconomicModule::ShareRegistry(reg) => modules.push(ModuleDaySample::ShareRegistry {
+                index,
+                float_shares: reg.float_shares,
+                upkeep: reg.last_upkeep_coin,
             }),
         }
     }
@@ -485,6 +503,24 @@ pub struct BankModuleSnapshot {
     pub loans_list: Vec<(String, f64, f64, u32)>,
 }
 
+/// # Share Registry Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShareRegistrySnapshot {
+    pub stage: RegistryStage,
+    pub retained_percent: f64,
+    pub float_shares: f64,
+    pub holder_count: usize,
+    pub daily_clerical_need: f64,
+    pub last_upkeep_coin: f64,
+    /// Share of clerical work met, which scales payouts to holders.
+    pub fulfillment: f64,
+    pub cooldown_until: u64,
+    pub delist_cooldown_until: u64,
+    pub current_turn: u64,
+    pub step_up: Option<(RegistryStage, bool)>,
+    pub step_down: Option<(RegistryStage, bool)>,
+}
+
 /// # Module Detail Snapshot
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModuleDetailSnapshot {
@@ -492,6 +528,7 @@ pub enum ModuleDetailSnapshot {
     DomesticMerchant(DomMerchantSnapshot),
     BorderMerchant(BorderMerchantSnapshot),
     Bank(BankModuleSnapshot),
+    ShareRegistry(ShareRegistrySnapshot),
 }
 
 /// # Module Row Snapshot
@@ -912,6 +949,42 @@ pub fn capture_firm_screen(
                     }),
                 });
             }
+            EconomicModule::ShareRegistry(reg) => {
+                let summary = format!(
+                    "stage {}  |  float {:.0}  |  holders {}  |  upkeep {:.2}/d  |  next d{}",
+                    reg.stage.label(),
+                    reg.float_shares,
+                    reg.holder_count,
+                    reg.last_upkeep_coin,
+                    reg.cooldown_until,
+                );
+                let step_up = reg.stage.step_up().map(|st| {
+                    (st, simpler_economy::game::listing::is_stage_open(state, firm, st))
+                });
+                let step_down = reg.stage.step_down().map(|st| {
+                    (st, simpler_economy::game::listing::is_stage_open(state, firm, st))
+                });
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::ShareRegistry,
+                    title: format!("Share Registry ({})", reg.stage.label()),
+                    summary,
+                    detail: ModuleDetailSnapshot::ShareRegistry(ShareRegistrySnapshot {
+                        stage: reg.stage,
+                        retained_percent: reg.stage.retained_percent(),
+                        float_shares: reg.float_shares,
+                        holder_count: reg.holder_count,
+                        daily_clerical_need: reg.daily_clerical_need(),
+                        last_upkeep_coin: reg.last_upkeep_coin,
+                        fulfillment: reg.payout_scale(),
+                        cooldown_until: reg.cooldown_until,
+                        delist_cooldown_until: firm.listing_cooldown_until,
+                        current_turn: state.turn,
+                        step_up,
+                        step_down,
+                    }),
+                });
+            }
         }
     }
 
@@ -1170,6 +1243,14 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     bk.reserve_ratio = BANK_DEFAULT_RESERVE_RATIO;
                     EconomicModule::Bank(bk)
                 }
+                EconomicModuleKind::ShareRegistry => {
+                    return state.player_firm == Some(*firm_id)
+                        && simpler_economy::game::listing::build_share_registry(
+                            state,
+                            *firm_id,
+                            RegistryStage::Retained80,
+                        );
+                }
             };
             if let Some(firm) = state.actors.firms.get_mut(firm_id) {
                 firm.econ_modules.push(new_mod);
@@ -1179,6 +1260,21 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             }
         }
         PlayerAction::RemoveModule { firm_id, module_index } => {
+            let is_registry = state
+                .actors
+                .firms
+                .get(firm_id)
+                .and_then(|f| f.econ_modules.get(*module_index))
+                .is_some_and(|m| matches!(m, EconomicModule::ShareRegistry(_)));
+            if is_registry {
+                let Some(pop_id) = state.player_pop else { return false };
+                return state.player_firm == Some(*firm_id)
+                    && simpler_economy::game::listing::drop_share_registry(
+                        state,
+                        *firm_id,
+                        simpler_economy::game::actor::Actor::Pop(pop_id),
+                    );
+            }
             let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
             if *module_index >= firm.econ_modules.len() {
                 return false;
@@ -1280,6 +1376,23 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
         PlayerAction::BuybackShares { firm_id, count } => {
             state.buyback_firm_shares(*firm_id, *count).0 > 0.0
         }
+        PlayerAction::BuildShareRegistry { firm_id, stage } => {
+            state.player_firm == Some(*firm_id)
+                && simpler_economy::game::listing::build_share_registry(state, *firm_id, *stage)
+        }
+        PlayerAction::SetShareRegistryStage { firm_id, stage } => {
+            state.player_firm == Some(*firm_id)
+                && simpler_economy::game::listing::set_registry_stage(state, *firm_id, *stage)
+        }
+        PlayerAction::DropShareRegistry { firm_id } => {
+            let Some(pop_id) = state.player_pop else { return false };
+            state.player_firm == Some(*firm_id)
+                && simpler_economy::game::listing::drop_share_registry(
+                    state,
+                    *firm_id,
+                    simpler_economy::game::actor::Actor::Pop(pop_id),
+                )
+        }
         PlayerAction::SetOwnerLabor { slot, process, share } => {
             let Some(pop_id) = state.player_pop else { return false };
             let Some(pop) = state.actors.pops.get_mut(&pop_id) else { return false };
@@ -1297,6 +1410,53 @@ mod tests {
     use super::*;
     use crate::scenario::load_example;
     use simpler_economy::game::process::ProcessTag;
+
+    #[test]
+    fn player_can_build_share_registry_on_day_one() {
+        use simpler_economy::game::econ_module::RegistryStage;
+        let mut state = load_example(0).expect("load example");
+        state.seed_player_starter(15.0);
+        let fid = state.player_firm.expect("player firm");
+        assert!(state.turn <= 1, "starting day, got {}", state.turn);
+        for tech in [145, 146, 147] {
+            assert!(!state.market.tech.unlocked.contains(&tech));
+            assert!(!state.actors.firms[&fid].tech.unlocked.contains(&tech));
+        }
+        {
+            let firm = &state.actors.firms[&fid];
+            assert!(!firm.is_listed());
+            assert!(simpler_economy::game::listing::stock_exchange_open(&state, firm));
+            assert!(simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained80));
+            assert!(simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained60));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained40));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Retained20));
+            assert!(!simpler_economy::game::listing::is_stage_open(&state, firm, RegistryStage::Public0));
+        }
+
+        let mut other = load_example(0).expect("load example");
+        other.seed_player_starter(15.0);
+        assert_eq!(other.player_firm, Some(fid));
+        assert!(apply_player_action(&mut state, &PlayerAction::AddModule {
+            firm_id: fid,
+            kind: EconomicModuleKind::ShareRegistry,
+            process: None,
+        }));
+        let firm = &state.actors.firms[&fid];
+        assert!(firm.is_listed());
+        assert_eq!(firm.registry_stage(), Some(RegistryStage::Retained80));
+        assert!(firm.share_split);
+        state.advance_turn_with_player_seed(false);
+        let firm = &state.actors.firms[&fid];
+        let sg = simpler_economy::game::share::share_id(fid);
+        assert!(firm.share_cap >= 100.0);
+        assert!(firm.outstanding_shares() + firm.holding(sg) <= firm.share_cap + 1e-9);
+
+        assert!(apply_player_action(&mut other, &PlayerAction::BuildShareRegistry {
+            firm_id: fid,
+            stage: RegistryStage::Retained60,
+        }));
+        assert_eq!(other.actors.firms[&fid].registry_stage(), Some(RegistryStage::Retained60));
+    }
 
     #[test]
     fn add_configure_and_remove_all_module_types_and_respect_tech_lock() {

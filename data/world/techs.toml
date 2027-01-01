@@ -84,6 +84,10 @@ features = [
   "econ_module:border_merchant",
   "econ_module:bank",
   "share_cap:+0",
+  # TESTING: registry unlocked at root; move back to tech 145 before release
+  "econ_module:share_registry",
+  "share_cap:*10",
+  "share:active_trading",
 ]
 
 [[techs]]
@@ -1436,3 +1440,32 @@ parents = [141]
 goods = [533]
 processes = [292]
 features = ["bonus:build_cost:-10"]
+
+[[techs]]
+id = 145
+name = "joint-stock exchange"
+description = "A market where firms can list shares. Raises the share cap tenfold."
+categories = ["bureaucracy"]
+cost = 1800
+parents = [19]
+# TESTING: registry unlocked at root; move back to tech 145 before release
+# Original features: ["econ_module:share_registry", "share_cap:*10", "share:active_trading"]
+features = []
+
+[[techs]]
+id = 146
+name = "securities law"
+description = "Rules for wider public shareholdings, opening the 40% and 20% Share Registry stages."
+categories = ["bureaucracy"]
+cost = 2400
+parents = [145]
+features = ["share_registry:stage40"]
+
+[[techs]]
+id = 147
+name = "public corporation"
+description = "Full public companies with no required owner, opening the 0% Share Registry stage."
+categories = ["bureaucracy"]
+cost = 3200
+parents = [146]
+features = ["share_registry:stage0"]

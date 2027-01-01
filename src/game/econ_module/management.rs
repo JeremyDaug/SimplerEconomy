@@ -378,6 +378,9 @@ pub fn complexity(firm: &Firm, factuals: &Factuals, extra: Option<(&Process, f64
                 let scale = cfg.bank_scale_per_account * accounts + cfg.bank_scale_per_coin * book;
                 push(&mut scored, Kind::Bank, None, scale.max(cfg.module_scale_floor));
             }
+            EconomicModule::ShareRegistry(_) => {
+                // The Share Registry buys its own clerical upkeep directly.
+            }
         }
     }
     if let Some((process, runs)) = extra {

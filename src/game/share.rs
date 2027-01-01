@@ -104,8 +104,9 @@ pub fn mint_for_firm_owner(factuals: &mut Factuals, child: &mut Firm, parent: &m
 ///
 /// `investor` injects `capital` of `coin` into `target` in exchange for newly
 /// issued whole shares priced at `share_price`. Uses `target`'s treasury shares
-/// first and mints above `SHARES_PER_FIRM` if needed. Coin moves from
-/// `investor` to `target` (strictly conserving coin).
+/// first and mints only up to the target's [`Firm::share_cap`]. Coin moves from
+/// `investor` to `target` (strictly conserving coin). At the cap, minting
+/// fails, but existing treasury shares can still be sold.
 ///
 /// Returns `(shares_issued, capital_paid)`. Returns `(0.0, 0.0)` if inputs
 /// are non-positive or `investor` cannot pay for at least one whole share.
@@ -147,6 +148,24 @@ pub fn issue_for_capital(
         factuals.goods.insert(id, share);
     }
     let treasury = target.property.get(&id).map(|r| r.quantity).unwrap_or(0.0);
+    // Total shares are outstanding shares plus treasury. Minting cannot
+    // push that total past the cap; treasury shares can still be sold.
+    let total = target.outstanding_shares() + treasury.max(0.0);
+    let mint_room = (target.share_cap.floor() - total).max(0.0).floor();
+    let allowed = treasury.floor() + mint_room;
+    let shares = shares.min(allowed);
+    if shares < 1.0 {
+        target.release_good(coin, paid);
+        investor.receive_good(coin, paid);
+        return (0.0, 0.0);
+    }
+    let cost = round_coin(shares * share_price);
+    if cost + 1e-9 < paid {
+        let refund = paid - cost;
+        target.release_good(coin, refund);
+        investor.receive_good(coin, refund);
+    }
+    let paid = paid.min(cost);
     let from_treasury = shares.min(treasury).floor();
     if from_treasury > 0.0 {
         if let Some(row) = target.property.get_mut(&id) {
@@ -176,13 +195,18 @@ const W_LIQ: f64 = 0.3;
 const W_MKT: f64 = 0.2;
 
 pub fn value_share(firm: &Firm, market: &Market, share_good: usize) -> ShareValue {
-    let shares = firm.shares_outstanding.max(SHARES_PER_FIRM).max(1.0);
+    let shares = firm.outstanding_shares().max(1.0);
     let div = firm.budget.dividend / shares;
     // Goods in id order, so the sum comes out the same each run.
     let mut goods: Vec<(usize, f64)> = firm.property.iter().map(|(&good, row)| (good, row.quantity)).collect();
     goods.sort_unstable_by_key(|(good, _)| *good);
     let mut wealth = 0.0;
+    let own_share = share_id(firm.id);
     for (good, quantity) in goods {
+        // Own treasury shares are not firm wealth.
+        if good == own_share {
+            continue;
+        }
         wealth += quantity * market.price(good);
     }
     ShareValue {
@@ -297,6 +321,81 @@ pub fn holders(
         .collect()
 }
 
+/// # Listed Outstanding Shares
+///
+/// Counts the shares held outside the treasury of every live listed firm,
+/// in one pass over the pops, firms, and ownership rows.
+///
+/// Uses the same weights as [holders]: units when someone holds units,
+/// otherwise ownership fractions. Returns firm id to outstanding shares.
+pub fn listed_outstanding(pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>, market: &Market) -> std::collections::BTreeMap<usize, f64> {
+    #[derive(Default)]
+    struct Held {
+        units: f64,
+        any: bool,
+        fallback: f64,
+    }
+    let mut held: std::collections::BTreeMap<usize, Held> = firms
+        .values()
+        .filter(|f| !f.is_dead() && f.is_listed())
+        .map(|f| (f.id, Held::default()))
+        .collect();
+    if held.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    // Share units held by pops, in property and savings.
+    for pop in pops.values() {
+        let savings = pop.savings();
+        for (&good, row) in &pop.property {
+            if good < SHARE_BASE {
+                continue;
+            }
+            if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                let units = row.holding() + if savings.is_empty() { 0.0 } else { savings.get(&good).copied().unwrap_or(0.0) };
+                if units > 1e-9 {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+        for (&good, &units) in savings {
+            if good >= SHARE_BASE && units > 1e-9 && !pop.property.contains_key(&good) {
+                if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+    }
+    // Share units held by other live firms.
+    for firm in firms.values().filter(|f| !f.is_dead()) {
+        for (&good, row) in &firm.property {
+            if good < SHARE_BASE || good - SHARE_BASE == firm.id {
+                continue;
+            }
+            let units = row.holding();
+            if units > 1e-9 {
+                if let Some(h) = held.get_mut(&(good - SHARE_BASE)) {
+                    h.units += units;
+                    h.any = true;
+                }
+            }
+        }
+    }
+    // Ownership fractions count only for firms whose shares no one holds.
+    for row in &market.ownership {
+        let OwnershipSubject::Firm(id) = row.subject;
+        if row.fraction > 0.0 && matches!(row.holder, Actor::Pop(_) | Actor::Nation(_)) {
+            if let Some(h) = held.get_mut(&id) {
+                if !h.any {
+                    h.fallback += row.fraction;
+                }
+            }
+        }
+    }
+    held.into_iter().map(|(id, h)| (id, if h.any { h.units } else { h.fallback })).collect()
+}
+
 /// # Give To
 ///
 /// Adds `units` of `good` to `holder`'s property.
@@ -398,9 +497,9 @@ pub fn liquidate(
 
 /// # Reissue
 ///
-/// Moves treasury shares back out, then mints up to the cap.
+/// Moves treasury shares back out, then mints up to the firm's share cap.
 pub fn reissue(firm: &mut Firm, owner: &mut Pop) -> f64 {
-    let room = (SHARES_PER_FIRM - firm.shares_outstanding).max(0.0).floor();
+    let room = (firm.share_cap.floor() - firm.outstanding_shares()).max(0.0).floor();
     if room < 1.0 {
         return 0.0;
     }
@@ -597,20 +696,20 @@ mod tests {
     }
 
     #[test]
-    fn issue_for_capital_transfers_coin_and_mints_above_ten() {
+    fn issue_for_capital_sells_treasury_and_does_not_mint_past_cap() {
         let (mut factuals, _market, _owner, mut target) = setup();
         let mut investor = Firm::new(2, "investor".into());
         investor.property.insert(1, FirmPRow::new().with_quantity(500.0));
         let before_total = target.holding(1) + investor.holding(1);
 
-        // Target has 1 outstanding, 9 in treasury. Issuing 12 shares at 10 coin each
-        // drains 9 treasury shares and mints 3 new shares (total outstanding = 13).
+        // Target has 1 outstanding, 9 in treasury, cap 10. A request for 12
+        // shares sells the 9 treasury shares and mints none past the cap.
         let (issued, paid) = issue_for_capital(&mut factuals, &mut target, &mut investor, 1, 120.0, 10.0);
-        assert_eq!(issued, 12.0);
-        assert!((paid - 120.0).abs() < 1e-9);
-        assert_eq!(target.shares_outstanding, 13.0);
+        assert_eq!(issued, 9.0);
+        assert!((paid - 90.0).abs() < 1e-9);
+        assert_eq!(target.shares_outstanding, 10.0);
         assert_eq!(target.holding(share_id(1)), 0.0);
-        assert_eq!(investor.holding(share_id(1)), 12.0);
+        assert_eq!(investor.holding(share_id(1)), 9.0);
         assert!(((target.holding(1) + investor.holding(1)) - before_total).abs() < 1e-9);
     }
 }

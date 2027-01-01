@@ -1892,6 +1892,62 @@ mod pay_should {
         near(firm_row.spent, 0.0);
     }
 
+    #[test]
+    fn registry_fulfillment_scales_payouts_and_firm_retains_the_rest() {
+        let run = |fulfillment: Option<f64>, excess: bool| {
+            let mut market = priced();
+            market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+            let mut firms = [stocked(100.0, 10.0, 30.0, 10.0, 6.0)];
+            if excess {
+                firms[0].excess_payout_share = Some(0.5);
+                firms[0].reserve_days = Some(0.0);
+                firms[0].held_days = 0;
+                firms[0].starting_capital = Some(0.0);
+            }
+            if let Some(f) = fulfillment {
+                let mut reg = crate::game::econ_module::ShareRegistry::default_new();
+                reg.fulfillment = f;
+                firms[0].econ_modules.push(crate::game::econ_module::EconomicModule::new_share_registry(reg));
+            }
+            let mut pops = [owner(30, GRAIN, 3.0)];
+            let before = held(&firms[0], COIN) + purse(&pops[0], COIN);
+            let mut factuals = no_excess();
+            if excess {
+                factuals.config.firm.reserve_floor_days = 0.0;
+            }
+            market.pay_owners(&factuals, &mut pops, &mut firms);
+            let after = held(&firms[0], COIN) + purse(&pops[0], COIN);
+            near(before, after);
+            let value = crate::game::share::value_share(&firms[0], &market, crate::game::share::share_id(1));
+            (held(&firms[0], COIN), purse(&pops[0], COIN), firms[0].budget.wage, firms[0].budget.dividend, value.dividend)
+        };
+
+        let unlisted = run(None, false);
+        let full = run(Some(1.0), false);
+        let half = run(Some(0.5), false);
+        let none = run(Some(0.0), false);
+        near(full.1, unlisted.1);
+        near(full.1, 10.4);
+        near(half.2, 4.5);
+        near(half.3, 0.7);
+        near(half.1, full.1 * 0.5);
+        // The unpaid remainder stays with the firm.
+        near(half.0, 100.0 - half.1);
+        near(half.0 - full.0, full.1 - half.1);
+        near(none.1, 0.0);
+        near(none.0, 100.0);
+        assert!(half.4 < full.4, "lower realized dividends lower the dividend value");
+
+        let excess_full = run(Some(1.0), true);
+        let excess_half = run(Some(0.5), true);
+        let excess_none = run(Some(0.0), true);
+        assert!(excess_full.1 > full.1, "the excess dividend is paid in this case");
+        assert!((excess_half.1 - excess_full.1 * 0.5).abs() < 0.01,
+            "full {}, half {}", excess_full.1, excess_half.1);
+        near(excess_none.1, 0.0);
+        near(excess_none.0, 100.0);
+    }
+
     /// A mill whose `runs` a day spend one grain each and use `tools` of
     /// capital each, holding 300 coins and `held` tools, owned by pop 30.
     fn mill(runs: f64, tools: f64, held: f64) -> (Firm, Factuals) {

@@ -397,6 +397,13 @@ pub struct MarketGood {
 }
 
 impl Market {
+    /// # Get Tech State
+    ///
+    /// Returns the technologies this market knows.
+    pub fn get_tech_state(&self) -> &crate::game::techtree::TechState {
+        &self.tech
+    }
+
     /// # Record Event
     ///
     /// Records one action for both readers of the market's actions.
@@ -574,6 +581,12 @@ impl Market {
         out
     }
 
+    /// # Pay Owners
+    ///
+    /// Pays each live firm's holders their daily owner wage, profit dividend
+    /// and excess dividend. A firm with a Share Registry scales all three by
+    /// the registry's clerical fulfillment; the unpaid remainder stays with
+    /// the firm as cash. Unlisted firms pay in full. Returns the paid units.
     pub fn pay_owners(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm],
     ) -> HashMap<usize, f64> {
@@ -668,6 +681,11 @@ impl Market {
             let mut full_wage = 0.0;
             let mut owner_basic_needs = 0.0;
             let mut owner_wage_paid = 0.0;
+            // An under-staffed share register slows every payout to holders.
+            let payout_scale = firms[firm_at]
+                .share_registry()
+                .map_or(1.0, |reg| reg.payout_scale());
+            let mut withheld = 0.0;
             for &(holder, share_frac) in &holders {
                 match holder {
                     Actor::Pop(pop) => {
@@ -684,11 +702,12 @@ impl Market {
                                 wage_bill = wage_bill.min(share_frac * cap);
                             }
                         }
+                        let paid_wage_bill = crate::game::market::deals::scale_registry_bill(wage_bill, payout_scale, false, &mut withheld);
                         let wage = pay_tender(
                             &mut firms[firm_at],
                             &mut pops[pop_at],
                             &tender,
-                            wage_bill,
+                            paid_wage_bill,
                             &mut paid,
                         );
                         owner_wage_paid += wage;
@@ -701,7 +720,7 @@ impl Market {
                             &mut firms[firm_at],
                             &mut pops[pop_at],
                             &tender,
-                            crate::game::share::round_coin(share_frac * profit * firm_profit_share),
+                            crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld),
                             &mut paid,
                         );
                         firms[firm_at].budget.dividend += dividend;
@@ -714,7 +733,7 @@ impl Market {
                         if owner_at == firm_at || !firms[owner_at].draw_subfirm_dividends {
                             continue;
                         }
-                        let bill = crate::game::share::round_coin(share_frac * profit * firm_profit_share);
+                        let bill = crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld);
                         let dividend = if firm_at < owner_at {
                             let (left, right) = firms.split_at_mut(owner_at);
                             pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
@@ -769,9 +788,12 @@ impl Market {
             // Working capital the firm's economic modules need stays too.
             let econ_reserve = firms[firm_at].econ_reserve_need(self, factuals);
             let keep = held + reserve + kept + econ_reserve;
+            // Cash withheld by the registry is not paid out again as excess
+            // on the same day.
+            let excess_purse = if withheld > 0.0 { (purse - withheld).max(0.0) } else { purse };
             let ratio = if keep > 1e-9 {
-                purse / keep
-            } else if purse > 1e-9 {
+                excess_purse / keep
+            } else if excess_purse > 1e-9 {
                 f64::INFINITY
             } else {
                 0.0
@@ -787,8 +809,8 @@ impl Market {
             }
             let smooth = firms[firm_at].average_dividend();
             let excess = match firm_excess_override {
-                Some(s) => ((purse - keep).max(0.0) * s).max(0.0),
-                None => excess_payout(purse, keep, margin, profit_multiple, share, smooth),
+                Some(s) => ((excess_purse - keep).max(0.0) * s).max(0.0),
+                None => excess_payout(excess_purse, keep, margin, profit_multiple, share, smooth),
             };
             for &(holder, share_frac) in holders.iter().filter(|_| excess > 0.0) {
                 match holder {
@@ -800,7 +822,7 @@ impl Market {
                             &mut firms[firm_at],
                             &mut pops[pop_at],
                             &tender,
-                            crate::game::share::round_coin(share_frac * excess),
+                            crate::game::market::deals::scale_registry_bill(share_frac * excess, payout_scale, true, &mut withheld),
                             &mut paid,
                         );
                         firms[firm_at].budget.dividend += dividend;
@@ -813,7 +835,7 @@ impl Market {
                         if owner_at == firm_at || !firms[owner_at].draw_subfirm_dividends {
                             continue;
                         }
-                        let bill = crate::game::share::round_coin(share_frac * excess);
+                        let bill = crate::game::market::deals::scale_registry_bill(share_frac * excess, payout_scale, true, &mut withheld);
                         let dividend = if firm_at < owner_at {
                             let (left, right) = firms.split_at_mut(owner_at);
                             pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)

@@ -955,6 +955,12 @@ impl Firm {
             if let Some(intent) = crate::game::auction::intent_for(
                 crate::game::actor::Actor::Firm(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, selling == Some(good),
             ) {
+                let mut intent = intent;
+                if !self.is_controlled() && crate::game::auction::share_trading::is_share_trading_open(market, factuals, None, Some(self), good) {
+                    intent = crate::game::auction::share_trading::adjust_intent(
+                        intent, factuals, price, daily, horizon, held, coin, self.get_reserve_target().max(0.0), selling == Some(good),
+                    );
+                }
                 if let Some(b) = intent.bid { self.auction_notes.entry(good).or_default().bid = b; }
                 if let Some(a) = intent.reasonable_ask { self.auction_notes.entry(good).or_default().ask = a; }
                 self.auction_intent.push(intent);

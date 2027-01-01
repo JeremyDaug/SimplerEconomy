@@ -21,7 +21,7 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
-use simpler_economy::game::econ_module::EconomicModuleKind;
+use simpler_economy::game::econ_module::{EconomicModuleKind, RegistryStage};
 use simpler_economy::game::firm::PriceMode;
 
 use crate::frame::BOTTOM_BAR_HEIGHT;
@@ -171,6 +171,11 @@ enum BodySig {
         deposits: usize,
         loans: usize,
     },
+    ShareRegistryEditor {
+        firm_id: usize,
+        module_index: usize,
+        stage: RegistryStage,
+    },
     MissingModule(usize),
     Goods {
         firm_id: usize,
@@ -283,6 +288,7 @@ pub enum FirmText {
     BankLoanRate,
     BankReserveRatio,
     BankSummary,
+    RegistrySummary,
     BankDepositRow(usize),
     BankLoanRow(usize),
     // Goods table
@@ -354,6 +360,8 @@ pub enum FirmUiAction {
     AdjustBankDepositRate(usize, f64),
     AdjustBankLoanRate(usize, f64),
     AdjustBankReserveRatio(usize, f64),
+    SetRegistryStage(RegistryStage),
+    DropShareRegistry,
     CycleGoodBidMode(usize),
     AdjustGoodBidValue(usize, f64),
     CycleGoodAskMode(usize),
@@ -927,6 +935,12 @@ pub fn on_firm_button(
                 }));
             }
         }
+        FirmUiAction::SetRegistryStage(stage) => {
+            sim.send(SimCommand::Player(PlayerAction::SetShareRegistryStage { firm_id, stage }));
+        }
+        FirmUiAction::DropShareRegistry => {
+            sim.send(SimCommand::Player(PlayerAction::DropShareRegistry { firm_id }));
+        }
         FirmUiAction::AdjustBankReserveRatio(module_index, delta) => {
             if let Some(ModuleDetailSnapshot::Bank(b)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
@@ -1317,6 +1331,11 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
                 deposits: b.deposits_list.len().min(8),
                 loans: b.loans_list.len().min(8),
             },
+            Some(ModuleDetailSnapshot::ShareRegistry(reg)) => BodySig::ShareRegistryEditor {
+                firm_id: s.firm_id,
+                module_index: idx,
+                stage: reg.stage,
+            },
             None => BodySig::MissingModule(idx),
         },
         FirmTab::Goods => BodySig::Goods {
@@ -1621,6 +1640,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                             EconomicModuleKind::DomesticMerchant => "Buy low and sell high locally.",
                             EconomicModuleKind::BorderMerchant => "Import & export across the border.",
                             EconomicModuleKind::Bank => "Accept deposits and originate loans.",
+                            EconomicModuleKind::ShareRegistry => "List shares on the exchange and manage public stage.",
                         };
                         box_node.spawn(label(desc, 12.0, MUTED));
                         btn(
@@ -1940,6 +1960,55 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 legend(c, &[("holdings or imports", SAGE), ("profit or exports", TERRACOTTA)]);
                 chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
                 chart_note(c, ChartNote::ModuleHist);
+            });
+        }
+        Some(ModuleDetailSnapshot::ShareRegistry(reg)) => {
+            card(p, "Share Registry", |c| {
+                let stage_wait = if reg.current_turn >= reg.cooldown_until {
+                    "Ready".into()
+                } else {
+                    format!("day {}", reg.cooldown_until)
+                };
+                let delist_wait = if reg.current_turn >= reg.delist_cooldown_until {
+                    "Ready".into()
+                } else {
+                    format!("day {}", reg.delist_cooldown_until)
+                };
+                c.spawn((
+                    label(
+                        format!(
+                            "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d  |  Fulfillment: {:.0}% (scales payouts)",
+                            reg.stage.label(),
+                            reg.float_shares,
+                            reg.holder_count,
+                            reg.daily_clerical_need,
+                            reg.last_upkeep_coin,
+                            reg.fulfillment * 100.0,
+                        ),
+                        13.0,
+                        INK,
+                    ),
+                    FirmText::RegistrySummary,
+                ));
+                c.spawn(label(
+                    format!("Next stage change: {}  |  Next delist: {}", stage_wait, delist_wait),
+                    12.0,
+                    MUTED,
+                ));
+                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() })
+                    .with_children(|r| {
+                        if let Some((up, open)) = reg.step_up {
+                            if open {
+                                btn(r, &format!("Step up ({})", up.label()), FirmUiAction::SetRegistryStage(up), 116.0, PAPER_SHADE);
+                            }
+                        }
+                        if let Some((down, open)) = reg.step_down {
+                            if open {
+                                btn(r, &format!("Step down ({})", down.label()), FirmUiAction::SetRegistryStage(down), 126.0, PAPER_SHADE);
+                            }
+                        }
+                        btn(r, "Drop Registry (Delist)", FirmUiAction::DropShareRegistry, 150.0, PAPER_SHADE);
+                    });
             });
         }
         Some(ModuleDetailSnapshot::Bank(b)) => {
@@ -2653,6 +2722,9 @@ pub fn sync_player_firm(
                         crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
                             a.push(*deposits); b.push(*loans);
                         }
+                        crate::player_firm_data::ModuleDaySample::ShareRegistry { float_shares, upkeep, .. } => {
+                            a.push(*float_shares); b.push(*upkeep);
+                        }
                     }
                 }
             }
@@ -2917,6 +2989,18 @@ pub fn sync_player_firm(
                 Some(ModuleDetailSnapshot::Bank(b)) => fmt_pct(b.reserve_ratio),
                 _ => String::new(),
             },
+            FirmText::RegistrySummary => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
+                Some(ModuleDetailSnapshot::ShareRegistry(reg)) => format!(
+                    "Stage: {} retained (float {:.0})  |  Holders: {}  |  Clerical: {:.2}/d  |  Upkeep: {:.2}/d  |  Fulfillment: {:.0}% (scales payouts)",
+                    reg.stage.label(),
+                    reg.float_shares,
+                    reg.holder_count,
+                    reg.daily_clerical_need,
+                    reg.last_upkeep_coin,
+                    reg.fulfillment * 100.0,
+                ),
+                _ => String::new(),
+            },
             FirmText::BankSummary => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
                 Some(ModuleDetailSnapshot::Bank(b)) => format!(
                     "Deposits: {} ({})  |  Loans: {} ({})  |  Day Net: {}  |  Arrears: {}",
@@ -3097,6 +3181,10 @@ pub fn sync_player_firm(
                                         crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
                                             a.push(*deposits); b.push(*loans);
                                             names = ("deposits", "loans");
+                                        }
+                                        crate::player_firm_data::ModuleDaySample::ShareRegistry { float_shares, upkeep, .. } => {
+                                            a.push(*float_shares); b.push(*upkeep);
+                                            names = ("float", "upkeep");
                                         }
                                     }
                                 }

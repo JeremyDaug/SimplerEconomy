@@ -397,3 +397,15 @@ pub const BANK_FOUNDING_CAPITAL_DAYS: f64 = 15.0;
 /// Existing banks must also average this return per [`BANK_VIABLE_CAPITAL`] of
 /// equity before another is founded.
 pub const BANK_FOUNDING_MIN_RETURN: f64 = 0.001;
+
+/// One-time clerical work (units) needed to establish a Share Registry module.
+pub const SHARE_REGISTRY_SETUP_CLERICAL: f64 = 2.0;
+
+/// Daily clerical work (units) a Share Registry needs at a minimum.
+pub const SHARE_REGISTRY_BASE_CLERICAL: f64 = 0.05;
+
+/// Daily clerical work (units) per outside shareholder on the register.
+pub const SHARE_REGISTRY_CLERICAL_PER_HOLDER: f64 = 0.02;
+
+/// A Share Registry bids up to this multiple of the market price for clerical work.
+pub const SHARE_REGISTRY_OVERHEAD_PRICE_MULT: f64 = 2.0;

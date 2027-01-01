@@ -101,8 +101,18 @@ pub struct StockRow {
     /// Average shares traded per day over the last [VOLUME_WINDOW_DAYS]
     /// recorded days.
     pub avg_volume: f64,
-    /// Whether the firm counts as listed, see [is_listed].
+    /// Whether the firm is listed (carries a Share Registry module).
     pub listed: bool,
+    /// Share Registry retained-stake stage, or None when unlisted.
+    pub stage: Option<simpler_economy::game::econ_module::RegistryStage>,
+    /// Fraction of shares the owner kept at listing.
+    pub retained_percent: f64,
+    /// Treasury shares offered for sale after listing.
+    pub float_shares: f64,
+    /// Last settled daily clerical upkeep coin for the Share Registry.
+    pub upkeep_coin: f64,
+    /// Share of the registry's clerical work met, which scales payouts.
+    pub registry_fulfillment: f64,
 }
 
 /// # Portfolio Line
@@ -136,6 +146,8 @@ pub struct StockScreenSnapshot {
     /// Per-firm daily records, oldest first.
     pub history: Arc<BTreeMap<usize, Vec<StockDaySample>>>,
     pub portfolio: Vec<PortfolioLine>,
+    /// Daily aggregates of the listed firms, oldest first.
+    pub overview: Arc<Vec<crate::stock_overview_data::StockOverviewDay>>,
 }
 
 /// # Stock History
@@ -144,6 +156,8 @@ pub struct StockScreenSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StockHistory {
     pub firms: BTreeMap<usize, Vec<StockDaySample>>,
+    /// Daily aggregates of the listed firms.
+    pub overview: crate::stock_overview_data::StockOverviewHistory,
 }
 
 /// # Earnings
@@ -261,6 +275,7 @@ impl StockHistory {
             };
             push_sample(history.firms.entry(firm.id).or_default(), sample);
         }
+        history.overview.record(state, &history.firms);
         history
     }
 
@@ -314,7 +329,7 @@ impl StockHistory {
                 .collect();
             holders.sort_by(|a, b| b.units.total_cmp(&a.units).then(a.name.cmp(&b.name)));
             let owning_pops = holders.iter().filter(|h| h.kind == "Pop" && h.units >= 1.0).count();
-            let listed = is_listed(&holders);
+            let listed = firm.is_listed();
             // Treasury shares sit with the firm itself and are not outstanding.
             let treasury = firm.holding(good);
             if treasury > 0.0 {
@@ -344,6 +359,11 @@ impl StockHistory {
                 owning_pops,
                 avg_volume,
                 listed,
+                stage: firm.registry_stage(),
+                retained_percent: firm.retained_percent(),
+                float_shares: firm.float_shares(),
+                upkeep_coin: firm.share_registry().map_or(0.0, |r| r.last_upkeep_coin),
+                registry_fulfillment: firm.share_registry().map_or(0.0, |r| r.payout_scale()),
                 firm: firm.id,
                 share_good: good,
                 name: firm.name.clone(),
@@ -389,7 +409,7 @@ impl StockHistory {
                 }
             }
         }
-        StockScreenSnapshot { day: state.turn, rows, index, index_change, volume, history: Arc::new(self.firms.clone()), portfolio }
+        StockScreenSnapshot { day: state.turn, rows, index, index_change, volume, history: Arc::new(self.firms.clone()), portfolio, overview: Arc::new(self.overview.days.clone()) }
     }
 }
 
@@ -600,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn listed_needs_two_holders_and_treasury_is_shown_apart() {
+    fn listed_follows_the_firm_flag_and_treasury_is_shown_apart() {
         let h = |kind: &str, units: f64, treasury: bool| StockHolder { kind: kind.into(), units, treasury, ..Default::default() };
         assert!(!is_listed(&[]));
         assert!(!is_listed(&[h("Pop", 1.0, false), h("Treasury", 9.0, true)]));
@@ -614,7 +634,8 @@ mod tests {
         let mut unlisted = 0;
         for row in &screen.rows {
             let outside: Vec<&StockHolder> = row.holders.iter().filter(|h| !h.treasury).collect();
-            assert_eq!(row.listed, outside.len() >= 2);
+            let firm = state.actors.firms.get(&row.firm).expect("firm");
+            assert_eq!(row.listed, firm.is_listed());
             if !row.listed {
                 unlisted += 1;
             }

@@ -64,6 +64,29 @@
 # soft_fall_share = 0.5
 # price_stab_weight = 1.0
 # price_tick = 0.0001
+# AI Share Registry decisions, all ratios. Each evaluation rolls a chance of
+# base chance times a weighted score, capped at the maximum chance.
+# listing_size_pressure_ratio = 2.5
+# registry_upkeep_profit_ratio = 0.25
+# registry_takeover_threat_share = 0.20
+# listing_base_chance = 0.10
+# listing_capital_weight = 1.0
+# listing_openness_weight = 1.2
+# listing_size_weight = 1.0
+# listing_max_chance = 0.40
+# listing_step_factor = 0.75
+# registry_retreat_base_chance = 0.08
+# registry_upkeep_weight = 1.0
+# registry_control_weight = 0.6
+# registry_takeover_weight = 1.2
+# registry_retreat_max_chance = 0.35
+# AI trading of listed shares, as ratios and days.
+# share_daily_trade_ratio = 0.10
+# share_buy_cash_ratio = 0.10
+# share_cash_reserve_days = 5.0
+# share_cash_reserve_ratio = 0.50
+# share_cash_discount_ratio = 0.20
+# share_take_profit_ratio = 0.05
 
 # [labor]
 # time_per_labor = 16.0

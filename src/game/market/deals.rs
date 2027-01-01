@@ -1393,6 +1393,22 @@ pub(crate) fn lag_buffer(buffer: f64, current: f64) -> f64 {
     }
 }
 
+/// # Scale Registry Bill
+///
+/// Scales one payout bill by a Share Registry's payout `scale` and adds the
+/// withheld part to `withheld`. `round` applies coin rounding, as dividends
+/// do. At a scale of 1 the bill is unchanged. Returns the bill to pay.
+pub(crate) fn scale_registry_bill(bill: f64, scale: f64, round: bool, withheld: &mut f64) -> f64 {
+    let finish = |v: f64| if round { crate::game::share::round_coin(v) } else { v };
+    let full = finish(bill);
+    if scale >= 1.0 || !(bill.is_finite() && bill > 0.0) {
+        return full;
+    }
+    let scaled = finish(bill * scale.max(0.0));
+    *withheld += (full - scaled).max(0.0);
+    scaled
+}
+
 pub(crate) fn pay_tender(
     firm: &mut Firm, pop: &mut Pop, tender: &[(usize, f64)], bill: f64,
     paid_units: &mut HashMap<usize, f64>,

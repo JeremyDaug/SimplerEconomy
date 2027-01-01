@@ -821,8 +821,8 @@ fn live_pop_owner_stake(
     out
 }
 
-/// Sets firm.shares_outstanding to the live held share units of the firm: its
-/// treasury plus every outside holder (pops and other firms).
+/// Sets firm.shares_outstanding to the live share units held outside its
+/// treasury: pops and other firms. The firm's own treasury is not outstanding.
 fn sync_shares_outstanding(id: usize, pops: &HashMap<usize, Pop>, firms: &mut HashMap<usize, Firm>) {
     let sg = crate::game::share::share_id(id);
     let mut total = 0.0;
@@ -830,7 +830,9 @@ fn sync_shares_outstanding(id: usize, pops: &HashMap<usize, Pop>, firms: &mut Ha
         total += p.holding(sg).max(0.0);
     }
     for f in firms.values() {
-        total += f.holding(sg).max(0.0);
+        if f.id != id {
+            total += f.holding(sg).max(0.0);
+        }
     }
     if let Some(f) = firms.get_mut(&id) {
         f.shares_outstanding = total;
@@ -2263,6 +2265,7 @@ mod tests {
         let (mut factuals, mut market) = base_world();
         let mut firm = Firm::new(10, "Trader".into());
         firm.shares_outstanding = 10.0;
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_share_registry(crate::game::econ_module::ShareRegistry::default_new()));
         let sg = share_id(10);
         let mut share = make_good(sg, "Trader share");
         share.tags = [crate::game::good::GoodTag::Share, crate::game::good::GoodTag::Auctioned].into_iter().collect();

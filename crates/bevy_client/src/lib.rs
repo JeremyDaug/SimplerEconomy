@@ -11,6 +11,7 @@ pub mod foreign_data;
 pub mod foreign_exchange;
 pub mod stock_data;
 pub mod stock_market;
+pub mod stock_overview_data;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -314,6 +315,12 @@ pub enum UiAction {
     StockRow(usize),
     /// Select the firm of a Stock Market row.
     StockFirm(usize),
+    /// Expand or collapse the Unlisted section of the Stock Market.
+    StockToggleUnlisted,
+    /// Show the Stock Market Listings tab (false) or Overview tab (true).
+    StockTab(bool),
+    /// Select a ranked firm of the Overview in the Listings tab.
+    StockOverviewFirm(usize),
     /// A pooled Stock Market favorite mark before it is bound to a firm.
     StockStarSlot(usize),
     /// Focus the Stock Market search box.
@@ -467,7 +474,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, stock_market::refresh_stock_market).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
@@ -1177,6 +1184,9 @@ fn on_button(
         | UiAction::StockSort(_)
         | UiAction::StockRow(_)
         | UiAction::StockFirm(_)
+        | UiAction::StockToggleUnlisted
+        | UiAction::StockTab(_)
+        | UiAction::StockOverviewFirm(_)
         | UiAction::StockStarSlot(_)
         | UiAction::StockSearchFocus
         | UiAction::StockToggleMine
@@ -2914,6 +2924,16 @@ fn on_stock_button(
         }
         UiAction::StockSort(col) => stock.toggle_sort(col),
         UiAction::StockFirm(firm) => stock.selected = Some(firm),
+        UiAction::StockToggleUnlisted => stock.unlisted_open = !stock.unlisted_open,
+        UiAction::StockTab(overview) => {
+            stock.overview = overview;
+            focus.0 = stock_market::SearchTarget::None;
+        }
+        UiAction::StockOverviewFirm(firm) => {
+            if let Some(row) = snapshot.stock.as_ref().and_then(|s| s.rows.iter().find(|r| r.firm == firm)) {
+                stock.select_from_overview(row, &prefs.favorites);
+            }
+        }
         UiAction::StockStarSlot(i) => {
             if let Some(s) = snapshot.stock.as_ref() {
                 let lines = stock_market::listing_lines(&s.rows, &stock, &prefs.favorites);

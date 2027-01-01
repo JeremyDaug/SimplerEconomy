@@ -521,8 +521,18 @@ pub struct Firm {
     pub auction_notes: crate::game::util::HashMap<usize, crate::game::auction_note::AuctionNote>,
     /// Intent this firm recorded for the next auction. Planning writes it.
     pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
-    /// Shares currently issued. Whole units only. Set when shares are minted.
+    /// Shares held outside this firm's own treasury. Whole units only.
+    /// Treasury shares are not outstanding. See [`Firm::outstanding_shares`].
     pub shares_outstanding: f64,
+    /// Hard cap on this firm's shares, treasury included.
+    ///
+    /// Starts at [`crate::game::good::SHARES_PER_FIRM`]. The daily listing
+    /// step writes the tech value from [`crate::game::techtree::TechTree::share_cap`].
+    pub share_cap: f64,
+    /// First day this firm may build or drop a Share Registry again. 0 when no cooldown is set.
+    pub listing_cooldown_until: u64,
+    /// Whether this firm's shares have already been split tenfold.
+    pub share_split: bool,
     /// Whether this firm draws dividends from subsidiaries it owns.
     /// Defaults to `true`; when `false`, its share of subsidiary dividends is
     /// retained inside the subsidiary.
@@ -810,6 +820,65 @@ pub struct FirmPRow {
 const STARVE_DAYS: u32 = 5;
 
 impl Firm {
+    /// # Outstanding Shares
+    ///
+    /// Shares of this firm held outside its own treasury.
+    ///
+    /// Treasury shares are not outstanding. Returns [`Self::shares_outstanding`].
+    pub fn outstanding_shares(&self) -> f64 {
+        self.shares_outstanding.max(0.0)
+    }
+
+    /// # Auction Holdings
+    ///
+    /// Auctioned goods this firm holds at least one whole unit of. Returns
+    /// good and quantity pairs in id order.
+    pub(crate) fn auction_holdings(&self, factuals: &crate::game::factuals::Factuals) -> Vec<(usize, f64)> {
+        let mut ids: Vec<usize> = self.property.keys().copied()
+            .filter(|&g| g != crate::game::good::TIME && g != crate::game::good::SHARE_BASE && factuals.is_auctioned(g))
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|g| (g, self.holding(g)))
+            .filter(|&(_, q)| q >= 1.0)
+            .collect()
+    }
+
+    /// # Get Tech State
+    ///
+    /// Returns the technologies this firm knows.
+    pub fn get_tech_state(&self) -> &crate::game::techtree::TechState {
+        &self.tech
+    }
+
+    /// # Get Time Preference
+    ///
+    /// Returns this firm's time preference.
+    pub fn get_time_preference(&self) -> f64 {
+        self.time_preference
+    }
+
+    /// # Get Reserve Target
+    ///
+    /// Returns the coin this firm keeps back before an excess dividend.
+    pub fn get_reserve_target(&self) -> f64 {
+        self.reserve_target
+    }
+
+    /// # Is Controlled
+    ///
+    /// Returns whether the player controls this firm.
+    pub fn is_controlled(&self) -> bool {
+        self.controlled
+    }
+
+    /// # Is Acquiring
+    ///
+    /// Returns whether this firm's active goal is to acquire `target`.
+    pub fn is_acquiring(&self, target: usize) -> bool {
+        matches!(self.plan.active(), Some(crate::game::personality::FirmGoal::Acquire { firm }) if *firm == target)
+    }
+
     /// # New
     ///
     /// A firm with this id and name.
@@ -874,6 +943,9 @@ impl Firm {
             auction_notes: crate::game::util::HashMap::default(),
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
+            share_cap: crate::game::good::SHARES_PER_FIRM,
+            listing_cooldown_until: 0,
+            share_split: false,
             draw_subfirm_dividends: true,
             spinoff_streak: 0,
             spinoff_cooldown: 0,
@@ -1305,6 +1377,62 @@ impl Firm {
 
     pub fn is_bank(&self) -> bool {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
+    }
+
+    /// # Share Registry
+    ///
+    /// The firm's Share Registry economic module, if it has one.
+    pub fn share_registry(&self) -> Option<&crate::game::econ_module::ShareRegistry> {
+        self.econ_modules.iter().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::ShareRegistry(reg) => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// # Share Registry Mut
+    ///
+    /// Mutable reference to the firm's Share Registry module, if it has one.
+    pub fn share_registry_mut(&mut self) -> Option<&mut crate::game::econ_module::ShareRegistry> {
+        self.econ_modules.iter_mut().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::ShareRegistry(reg) => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// # Is Listed
+    ///
+    /// Whether this firm is listed on the stock exchange: true if and only if
+    /// it carries a Share Registry economic module.
+    pub fn is_listed(&self) -> bool {
+        self.share_registry().is_some()
+    }
+
+    /// # Registry Stage
+    ///
+    /// The retained-stake stage of this firm's Share Registry, if listed.
+    pub fn registry_stage(&self) -> Option<crate::game::econ_module::RegistryStage> {
+        self.share_registry().map(|reg| reg.stage)
+    }
+
+    /// # Retained Percent
+    ///
+    /// Minimum owner retained share fraction from the Share Registry, or 0 if unlisted.
+    pub fn retained_percent(&self) -> f64 {
+        self.share_registry().map_or(0.0, |reg| reg.stage.retained_percent())
+    }
+
+    /// # Float Shares
+    ///
+    /// Treasury shares offered for sale by the Share Registry, or 0 if unlisted.
+    pub fn float_shares(&self) -> f64 {
+        self.share_registry().map_or(0.0, |reg| reg.float_shares)
+    }
+
+    /// # Listing Day
+    ///
+    /// Day the current Share Registry was built, or 0 if unlisted.
+    pub fn listing_day(&self) -> u64 {
+        self.share_registry().map_or(0, |reg| reg.listed_day)
     }
 
     pub fn econ_reserve_need(&self, market: &Market, factuals: &Factuals) -> f64 {

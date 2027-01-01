@@ -49,6 +49,10 @@ pub fn admit_member_pop(
         requested_shares.max(0.0).floor()
     };
     let issue = requested_shares.max(0.0).floor().min(room);
+    let treasury = group.property.get(&sg).map(|r| r.quantity).unwrap_or(0.0);
+    let total = group.outstanding_shares() + treasury.max(0.0);
+    let mint_room = (group.share_cap.floor() - total).max(0.0).floor();
+    let issue = issue.min(treasury.floor() + mint_room);
     if issue < 1.0 {
         return (0.0, 0.0);
     }
@@ -106,6 +110,10 @@ pub fn admit_member_firm(
         requested_shares.max(0.0).floor()
     };
     let issue = requested_shares.max(0.0).floor().min(room);
+    let treasury = group.property.get(&sg).map(|r| r.quantity).unwrap_or(0.0);
+    let total = group.outstanding_shares() + treasury.max(0.0);
+    let mint_room = (group.share_cap.floor() - total).max(0.0).floor();
+    let issue = issue.min(treasury.floor() + mint_room);
     if issue < 1.0 {
         return (0.0, 0.0);
     }
