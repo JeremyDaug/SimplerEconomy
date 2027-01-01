@@ -523,7 +523,7 @@ pub fn run_auctions_with(
         // Holders can still trade other firms' shares once those firms list.
         if good > crate::game::good::SHARE_BASE {
             let firm_id = good - crate::game::good::SHARE_BASE;
-            let listed = firms.iter().any(|f| f.id == firm_id && f.listed);
+            let listed = firms.iter().any(|f| f.id == firm_id && f.is_listed());
             if !listed {
                 continue;
             }
@@ -1028,7 +1028,7 @@ mod tests {
         seller.property.get_mut(&share_good).unwrap().quantity = 5.0;
         target.property.get_mut(&share_good).unwrap().quantity = 0.0;
         target.shares_outstanding = 10.0;
-        target.listed = true;
+        target.econ_modules.push(crate::game::econ_module::EconomicModule::new_share_registry(crate::game::econ_module::ShareRegistry::default_new()));
         target.budget.dividend = 10.0;
         market.set_amv(share_good, 20.0);
         seller.auction_notes.insert(share_good, crate::game::auction_note::AuctionNote { daily: 0.05, days: 5, bid: 15.0, ask: 18.0, ..Default::default() });

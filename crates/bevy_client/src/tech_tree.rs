@@ -2012,7 +2012,7 @@ mod tests {
     #[test]
     fn default_world_techs_have_tiers_and_industries() {
         let techs = default_tree();
-        assert_eq!(techs.len(), 139, "{techs:#?}");
+        assert_eq!(techs.len(), 141, "{techs:#?}");
         let by_id: BTreeMap<usize, &TechSnapshot> = techs.iter().map(|t| (t.id, t)).collect();
         assert_eq!(by_id[&1].tier, 0);
         assert_eq!(by_id[&100].tier, 0);
@@ -2114,7 +2114,7 @@ mod tests {
         }
         // Curves: pixels between iron and bronze working (12) and steelmaking (32) are drawn.
         let edges = edges_of(&techs);
-        assert_eq!(edges.len(), 181);
+        assert_eq!(edges.len(), 183);
         assert!(edges.contains(&Edge { from: 12, to: 32 }));
         let from = layout.card(12).unwrap();
         let to = layout.card(32).unwrap();
@@ -2193,7 +2193,7 @@ mod tests {
         w.run_system_once(refresh_tech_tree).unwrap();
         w.run_system_once(refresh_tech_tree).unwrap();
         assert_eq!(count::<TechTreeRoot>(&mut w), 1);
-        assert_eq!(count::<TechCard>(&mut w), 139);
+        assert_eq!(count::<TechCard>(&mut w), 141);
         let cards: Vec<Entity> = w.query_filtered::<Entity, With<TechCard>>().iter(&w).collect();
 
         // A new day changes statuses: cards are updated in place, not respawned.
@@ -2230,7 +2230,7 @@ mod tests {
         w.resource_mut::<TechTreeState>().open = true;
         w.run_system_once(refresh_tech_tree).unwrap();
         assert_eq!(count::<TechTreeRoot>(&mut w), 1);
-        assert_eq!(count::<TechCard>(&mut w), 139);
+        assert_eq!(count::<TechCard>(&mut w), 141);
         let image = w.query_filtered::<&ImageNode, With<TechTreeImage>>().single(&w).unwrap().image.clone();
         assert_eq!(image, handle);
     }

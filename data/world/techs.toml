@@ -1444,4 +1444,22 @@ description = "A market where firms can list shares. Raises the share cap tenfol
 categories = ["bureaucracy"]
 cost = 1800
 parents = [19]
-features = ["market:stock_exchange", "share_cap:*10"]
+features = ["econ_module:share_registry", "share_cap:*10"]
+
+[[techs]]
+id = 146
+name = "securities law"
+description = "Rules for wider public shareholdings, opening the 40% and 20% Share Registry stages."
+categories = ["bureaucracy"]
+cost = 2400
+parents = [145]
+features = ["share_registry:stage40"]
+
+[[techs]]
+id = 147
+name = "public corporation"
+description = "Full public companies with no required owner, opening the 0% Share Registry stage."
+categories = ["bureaucracy"]
+cost = 3200
+parents = [146]
+features = ["share_registry:stage0"]

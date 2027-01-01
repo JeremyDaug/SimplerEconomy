@@ -440,6 +440,13 @@ fn actor_amounts(map: &std::collections::BTreeMap<Actor, f64>) -> String {
 fn write_econ_module(out: &mut String, module: &EconomicModule) {
     match module {
         EconomicModule::Production(_) => {}
+        EconomicModule::ShareRegistry(reg) => {
+            let _ = writeln!(
+                out,
+                "[[firms.econ_modules]]\nkind = \"share_registry\"\nstage = {}\nlisted_day = {}\nfloat_shares = {}\nholder_count = {}\n",
+                q(reg.stage.label()), reg.listed_day, f(reg.float_shares), reg.holder_count
+            );
+        }
         EconomicModule::BorderMerchant(b) => {
             let _ = writeln!(
                 out,

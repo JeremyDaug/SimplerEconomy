@@ -2265,7 +2265,7 @@ mod tests {
         let (mut factuals, mut market) = base_world();
         let mut firm = Firm::new(10, "Trader".into());
         firm.shares_outstanding = 10.0;
-        firm.listed = true;
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_share_registry(crate::game::econ_module::ShareRegistry::default_new()));
         let sg = share_id(10);
         let mut share = make_good(sg, "Trader share");
         share.tags = [crate::game::good::GoodTag::Share, crate::game::good::GoodTag::Auctioned].into_iter().collect();

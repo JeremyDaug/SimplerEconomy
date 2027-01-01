@@ -78,6 +78,18 @@ pub struct MarketConfig {
     /// Minimum wealth relative to the median live firm before an AI firm
     /// lists. Larger firms clear this ratio more easily. Must be `>= 0`.
     pub listing_min_size_ratio: f64,
+    /// Days a firm must wait between Share Registry stage moves. Must be `>= 0`.
+    pub registry_stage_cooldown_days: u64,
+    /// Wealth-to-median ratio that creates size pressure to list or step down.
+    /// Must be `> 0`.
+    pub listing_size_pressure_ratio: f64,
+    /// Personality openness threshold `(cooperation - centralization) / 2`
+    /// for an AI owner to favor opening up (or its negation to pull back).
+    pub listing_open_personality_threshold: f64,
+    /// Share of daily profit above which registry upkeep outweighs its benefit.
+    pub registry_upkeep_profit_ratio: f64,
+    /// Non-owner outside holding fraction that triggers a takeover-threat step-up.
+    pub registry_takeover_threat_share: f64,
     /// Central time preference. 1.0 is neutral. Below 1 shortens the
     /// horizon (impatient), above 1 lengthens it. Placeholder for later.
     pub time_preference: f64,
@@ -259,6 +271,11 @@ impl Default for MarketConfig {
             large_split_ratio: 2.0,
             listing_retained_percent: 0.60,
             listing_min_size_ratio: 1.0,
+            registry_stage_cooldown_days: 90,
+            listing_size_pressure_ratio: 2.5,
+            listing_open_personality_threshold: 0.45,
+            registry_upkeep_profit_ratio: 0.25,
+            registry_takeover_threat_share: 0.20,
             time_preference: 1.0,
         }
     }

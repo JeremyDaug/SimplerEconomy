@@ -101,12 +101,16 @@ pub struct StockRow {
     /// Average shares traded per day over the last [VOLUME_WINDOW_DAYS]
     /// recorded days.
     pub avg_volume: f64,
-    /// Whether the firm is listed, from its listed flag.
+    /// Whether the firm is listed (carries a Share Registry module).
     pub listed: bool,
+    /// Share Registry retained-stake stage, or None when unlisted.
+    pub stage: Option<simpler_economy::game::econ_module::RegistryStage>,
     /// Fraction of shares the owner kept at listing.
     pub retained_percent: f64,
     /// Treasury shares offered for sale after listing.
     pub float_shares: f64,
+    /// Last settled daily clerical upkeep coin for the Share Registry.
+    pub upkeep_coin: f64,
 }
 
 /// # Portfolio Line
@@ -318,7 +322,7 @@ impl StockHistory {
                 .collect();
             holders.sort_by(|a, b| b.units.total_cmp(&a.units).then(a.name.cmp(&b.name)));
             let owning_pops = holders.iter().filter(|h| h.kind == "Pop" && h.units >= 1.0).count();
-            let listed = firm.listed;
+            let listed = firm.is_listed();
             // Treasury shares sit with the firm itself and are not outstanding.
             let treasury = firm.holding(good);
             if treasury > 0.0 {
@@ -348,8 +352,10 @@ impl StockHistory {
                 owning_pops,
                 avg_volume,
                 listed,
-                retained_percent: firm.retained_percent,
-                float_shares: firm.float_shares,
+                stage: firm.registry_stage(),
+                retained_percent: firm.retained_percent(),
+                float_shares: firm.float_shares(),
+                upkeep_coin: firm.share_registry().map_or(0.0, |r| r.last_upkeep_coin),
                 firm: firm.id,
                 share_good: good,
                 name: firm.name.clone(),
@@ -621,7 +627,7 @@ mod tests {
         for row in &screen.rows {
             let outside: Vec<&StockHolder> = row.holders.iter().filter(|h| !h.treasury).collect();
             let firm = state.actors.firms.get(&row.firm).expect("firm");
-            assert_eq!(row.listed, firm.listed);
+            assert_eq!(row.listed, firm.is_listed());
             if !row.listed {
                 unlisted += 1;
             }

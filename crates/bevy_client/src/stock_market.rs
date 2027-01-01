@@ -64,12 +64,15 @@ pub enum StockSortCol {
     OwningPops,
     /// Rolling average volume.
     Volume,
+    /// Share Registry retained-stake stage.
+    Stage,
 }
 
 /// Column titles, sort keys, widths, and alignment.
-const COLUMNS: [(&str, StockSortCol, f32, bool); 10] = [
-    ("Firm", StockSortCol::Name, 124.0, false),
-    ("Price", StockSortCol::Price, 56.0, true),
+const COLUMNS: [(&str, StockSortCol, f32, bool); 11] = [
+    ("Firm", StockSortCol::Name, 120.0, false),
+    ("Stage", StockSortCol::Stage, 44.0, true),
+    ("Price", StockSortCol::Price, 54.0, true),
     ("Change", StockSortCol::Change, 54.0, true),
     ("Shares", StockSortCol::Outstanding, 46.0, true),
     ("Pops", StockSortCol::OwningPops, 38.0, true),
@@ -81,8 +84,9 @@ const COLUMNS: [(&str, StockSortCol, f32, bool); 10] = [
 ];
 
 /// Header hover explanations, in [COLUMNS] order.
-const COLUMN_TIPS: [&str; 10] = [
+const COLUMN_TIPS: [&str; 11] = [
     "Firm: the firm whose shares this row lists. Click a row to select it; click the mark at its left to pin or unpin it as a favorite.",
+    "Stage: Share Registry retained-stake stage (80% or 60% capital drives, 40% or 20% publicly traded, 0% full public company, - unlisted).",
     "Price: the share's last auction or clearing price.",
     "Change: how far the price moved since the previous recorded day, as a percentage of that day's price.",
     "Shares: shares outstanding, the shares held outside the firm's own treasury. Treasury shares are shown in the holders table.",
@@ -298,6 +302,7 @@ pub fn visible_rows<'a>(rows: &'a [StockRow], state: &StockMarketState, favorite
             StockSortCol::Valuation => r.valuation,
             StockSortCol::OwningPops => r.owning_pops as f64,
             StockSortCol::Volume => r.avg_volume,
+            StockSortCol::Stage => r.stage.map_or(-1.0, |st| st.retained_percent()),
         }
     };
     let name = |r: &StockRow| r.name.to_lowercase();
@@ -1021,8 +1026,9 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 Some(ListingLine::Section(title, n)) => if c == 0 { format!("{title} ({n})") } else { String::new() },
                 Some(ListingLine::Row(r)) => match c {
                     0 => r.name.clone(),
-                    1 => fmt_price(r.price),
-                    2 => {
+                    1 => r.stage.map_or_else(|| "-".into(), |st| st.label().into()),
+                    2 => fmt_price(r.price),
+                    3 => {
                         tint = match r.change {
                             Some(ch) if ch > 0.0 => 0x3E6B3A,
                             Some(ch) if ch < 0.0 => TERRACOTTA,
@@ -1030,12 +1036,12 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                         };
                         fmt_change(r.change)
                     }
-                    3 => format!("{:.0}", r.shares_outstanding),
-                    4 => r.owning_pops.to_string(),
-                    5 => format!("{:.0} / {:.1}", r.volume, r.avg_volume),
-                    6 => fmt_price(r.market_cap),
-                    7 => fmt_percent(r.dividend_yield),
-                    8 => r.pe.map_or_else(|| "-".into(), |p| format!("{p:.1}")),
+                    4 => format!("{:.0}", r.shares_outstanding),
+                    5 => r.owning_pops.to_string(),
+                    6 => format!("{:.0} / {:.1}", r.volume, r.avg_volume),
+                    7 => fmt_price(r.market_cap),
+                    8 => fmt_percent(r.dividend_yield),
+                    9 => r.pe.map_or_else(|| "-".into(), |p| format!("{p:.1}")),
                     _ => fmt_price(r.valuation),
                 },
                 None => String::new(),
@@ -1076,9 +1082,10 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
             StockText::ShareCheck => match selected_row {
                 Some(r) => {
                     let held: f64 = r.holders.iter().filter(|h| !h.treasury).map(|h| h.units).sum();
+                    let stage_str = r.stage.map_or_else(|| "Unlisted".into(), |st| format!("Stage {} (upkeep {:.2}/d)", st.label(), r.upkeep_coin));
                     format!(
-                        "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. Retained {:.0}%. Float {:.0}. Click a holder to open its details.",
-                        r.shares_outstanding, held, r.treasury, r.retained_percent * 100.0, r.float_shares
+                        "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. {} · Retained {:.0}% · Float {:.0}. Click a holder to open its details.",
+                        r.shares_outstanding, held, r.treasury, stage_str, r.retained_percent * 100.0, r.float_shares
                     )
                 }
                 None => String::new(),

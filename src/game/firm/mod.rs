@@ -529,15 +529,7 @@ pub struct Firm {
     /// Starts at [`crate::game::good::SHARES_PER_FIRM`]. The daily listing
     /// step writes the tech value from [`crate::game::techtree::TechTree::share_cap`].
     pub share_cap: f64,
-    /// Whether this firm is listed on the stock exchange.
-    pub listed: bool,
-    /// Day this firm last listed. 0 if it has never listed.
-    pub listing_day: u64,
-    /// Fraction of all its shares the owner kept at listing, from 0 to 1.
-    pub retained_percent: f64,
-    /// Treasury shares offered for sale after listing. Phase 3 clears them.
-    pub float_shares: f64,
-    /// First day this firm may list or delist again. 0 when no cooldown is set.
+    /// First day this firm may build or drop a Share Registry again. 0 when no cooldown is set.
     pub listing_cooldown_until: u64,
     /// Whether this firm's shares have already been split tenfold.
     pub share_split: bool,
@@ -902,10 +894,6 @@ impl Firm {
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
             share_cap: crate::game::good::SHARES_PER_FIRM,
-            listed: false,
-            listing_day: 0,
-            retained_percent: 0.0,
-            float_shares: 0.0,
             listing_cooldown_until: 0,
             share_split: false,
             draw_subfirm_dividends: true,
@@ -1339,6 +1327,62 @@ impl Firm {
 
     pub fn is_bank(&self) -> bool {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
+    }
+
+    /// # Share Registry
+    ///
+    /// The firm's Share Registry economic module, if it has one.
+    pub fn share_registry(&self) -> Option<&crate::game::econ_module::ShareRegistry> {
+        self.econ_modules.iter().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::ShareRegistry(reg) => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// # Share Registry Mut
+    ///
+    /// Mutable reference to the firm's Share Registry module, if it has one.
+    pub fn share_registry_mut(&mut self) -> Option<&mut crate::game::econ_module::ShareRegistry> {
+        self.econ_modules.iter_mut().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::ShareRegistry(reg) => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// # Is Listed
+    ///
+    /// Whether this firm is listed on the stock exchange: true if and only if
+    /// it carries a Share Registry economic module.
+    pub fn is_listed(&self) -> bool {
+        self.share_registry().is_some()
+    }
+
+    /// # Registry Stage
+    ///
+    /// The retained-stake stage of this firm's Share Registry, if listed.
+    pub fn registry_stage(&self) -> Option<crate::game::econ_module::RegistryStage> {
+        self.share_registry().map(|reg| reg.stage)
+    }
+
+    /// # Retained Percent
+    ///
+    /// Minimum owner retained share fraction from the Share Registry, or 0 if unlisted.
+    pub fn retained_percent(&self) -> f64 {
+        self.share_registry().map_or(0.0, |reg| reg.stage.retained_percent())
+    }
+
+    /// # Float Shares
+    ///
+    /// Treasury shares offered for sale by the Share Registry, or 0 if unlisted.
+    pub fn float_shares(&self) -> f64 {
+        self.share_registry().map_or(0.0, |reg| reg.float_shares)
+    }
+
+    /// # Listing Day
+    ///
+    /// Day the current Share Registry was built, or 0 if unlisted.
+    pub fn listing_day(&self) -> u64 {
+        self.share_registry().map_or(0, |reg| reg.listed_day)
     }
 
     pub fn econ_reserve_need(&self, market: &Market, factuals: &Factuals) -> f64 {

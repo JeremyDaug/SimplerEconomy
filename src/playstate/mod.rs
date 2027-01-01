@@ -749,7 +749,7 @@ impl PlayState {
         let Some(firm) = self.actors.firms.get(&firm_id) else { return 0.0 };
         // Before listing, the owner and the firm may move shares between
         // each other at no cost. After listing that free transfer stops.
-        if firm.listed {
+        if firm.is_listed() {
             return 0.0;
         }
         let cap = firm.share_cap.floor();

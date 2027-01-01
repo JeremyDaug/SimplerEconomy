@@ -4693,38 +4693,177 @@ mod player_firm_should {
     }
 
     #[test]
-    fn listing_requires_exchange_tech_and_split_preserves_percentages() {
+    fn share_registry_module_gates_listing_and_splits_preserving_percentages() {
+        use crate::game::econ_module::RegistryStage;
         let mut state = listing_world();
-        assert!(!crate::game::listing::list_firm(&mut state, 1, 0.6), "locked until joint-stock exchange");
+        assert!(!state.actors.firms[&1].is_listed());
+        assert!(!crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60), "locked until joint-stock exchange");
         state.market.tech.unlocked.insert(145);
-        assert!(crate::game::listing::list_firm(&mut state, 1, 0.6));
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60));
         let sg = crate::game::share::share_id(1);
         let firm = &state.actors.firms[&1];
-        assert!(firm.listed);
+        assert!(firm.is_listed());
+        assert_eq!(firm.registry_stage(), Some(RegistryStage::Retained60));
         assert!(firm.share_split);
-        let owner = state.actors.pops[&1].holding(sg);
-        let treasury = firm.holding(sg);
-        assert_eq!(owner, 60.0);
-        assert_eq!(treasury, 40.0);
-        assert_eq!(firm.float_shares, 40.0);
-        assert!((firm.retained_percent - 0.6).abs() < 1e-9);
+        assert_eq!(state.actors.pops[&1].holding(sg), 60.0);
+        assert_eq!(firm.holding(sg), 40.0);
+        assert_eq!(firm.float_shares(), 40.0);
+        assert!((firm.retained_percent() - 0.6).abs() < 1e-9);
         assert_eq!(firm.outstanding_shares(), 60.0);
     }
 
     #[test]
-    fn delist_needs_two_thirds_and_respects_cooldown() {
+    fn tech_unlock_alone_never_auto_lists_ai_firms() {
         let mut state = listing_world();
         state.market.tech.unlocked.insert(145);
-        assert!(crate::game::listing::list_firm(&mut state, 1, 0.6));
-        let buyer = crate::game::actor::Actor::Pop(1);
-        assert!(!crate::game::listing::delist_firm(&mut state, 1, buyer), "cooldown");
-        state.turn = state.actors.firms[&1].listing_cooldown_until;
-        // Owner holds 60 of 60 outstanding, which is two-thirds.
+        state.market.tech.unlocked.insert(146);
+        state.market.tech.unlocked.insert(147);
+        // Established, profitable, cash-rich, neutral personality, median size -> no reason to list.
+        if let Some(firm) = state.actors.firms.get_mut(&1) {
+            firm.age = 60;
+            firm.profit_avg = Some(10.0);
+            firm.reserve_target = 100.0;
+            firm.line_fund = 0.0;
+        }
+        state.turn = state.factuals.config.market.listing_eval_days;
+        crate::game::listing::run_listing_day(&mut state);
+        assert!(!state.actors.firms[&1].is_listed(), "must not auto-list just because tech is unlocked");
+
+        // Now give it an unmet capital need -> builds Share Registry.
+        if let Some(firm) = state.actors.firms.get_mut(&1) {
+            firm.reserve_target = 5000.0;
+        }
+        state.turn += state.factuals.config.market.listing_eval_days;
+        crate::game::listing::run_listing_day(&mut state);
+        assert!(state.actors.firms[&1].is_listed(), "lists once it has an unmet capital need");
+    }
+
+    #[test]
+    fn stages_are_tech_gated_one_step_at_a_time_with_cooldown_and_float_release() {
+        use crate::game::econ_module::RegistryStage;
+        let mut state = listing_world();
+        state.market.tech.unlocked.insert(145);
+        assert!(!crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained40), "cannot open directly at 40%");
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained80));
+        let sg = crate::game::share::share_id(1);
+        assert_eq!(state.actors.pops[&1].holding(sg), 80.0);
+        assert_eq!(state.actors.firms[&1].float_shares(), 20.0);
+
+        // Cooldown blocks immediate stage move.
+        assert!(!crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained60), "blocked by cooldown");
+
+        // Advance past cooldown: 80% -> 60% releases 20 more shares to treasury float.
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained60));
+        assert_eq!(state.actors.firms[&1].registry_stage(), Some(RegistryStage::Retained60));
+        assert_eq!(state.actors.pops[&1].holding(sg), 60.0);
+        assert_eq!(state.actors.firms[&1].holding(sg), 40.0);
+        assert_eq!(state.actors.firms[&1].float_shares(), 40.0);
+
+        // 60% -> 40% blocked until securities law (146) is unlocked.
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(!crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained40), "needs securities law");
+        state.market.tech.unlocked.insert(146);
+        // Jumping two steps (60% -> 20%) is rejected even when unlocked.
+        assert!(!crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained20), "cannot skip a stage");
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained40));
+        assert_eq!(state.actors.pops[&1].holding(sg), 40.0);
+        assert_eq!(state.actors.firms[&1].float_shares(), 60.0);
+
+        // 40% -> 20% succeeds; 20% -> 0% blocked until public corporation (147) is unlocked.
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained20));
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(!crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Public0), "needs public corporation");
+        state.market.tech.unlocked.insert(147);
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Public0));
+        assert_eq!(state.actors.firms[&1].registry_stage(), Some(RegistryStage::Public0));
+        assert!(!RegistryStage::Public0.requires_owner());
+        assert_eq!(state.actors.firms[&1].float_shares(), 100.0);
+
+        // Stepping up 0% -> 20% buys back toward the owner and conserves coin.
         let coin = state.market.principal().expect("coin");
+        state.actors.pops.get_mut(&1).unwrap().property.entry(coin).or_default().quantity += 100_000.0;
+        state.actors.pops.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 5.0;
+        state.actors.firms.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 95.0;
+        let before_coin = state.actors.pops[&1].holding(coin) + state.actors.firms[&1].holding(coin);
+        state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+        assert!(crate::game::listing::set_registry_stage(&mut state, 1, RegistryStage::Retained20));
+        assert_eq!(state.actors.pops[&1].holding(sg), 20.0);
+        assert_eq!(state.actors.firms[&1].float_shares(), 80.0);
+        let after_coin = state.actors.pops[&1].holding(coin) + state.actors.firms[&1].holding(coin);
+        assert!((before_coin - after_coin).abs() < 1e-6, "step-up buyback must conserve coin");
+    }
+
+    #[test]
+    fn public_zero_stage_needs_no_owner_and_largest_holder_controls() {
+        use crate::game::econ_module::RegistryStage;
+        let mut state = listing_world();
+        state.market.tech.unlocked.insert(145);
+        state.market.tech.unlocked.insert(146);
+        state.market.tech.unlocked.insert(147);
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60));
+        for stage in [RegistryStage::Retained40, RegistryStage::Retained20, RegistryStage::Public0] {
+            state.turn = state.actors.firms[&1].share_registry().unwrap().cooldown_until;
+            assert!(crate::game::listing::set_registry_stage(&mut state, 1, stage));
+        }
+        let sg = crate::game::share::share_id(1);
+        // Original owner pop 1 holds 0 shares; pop 2 holds 15 and pop 3 holds 35.
+        state.actors.pops.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 0.0;
+        state.actors.pops.get_mut(&2).unwrap().property.entry(sg).or_default().quantity = 15.0;
+        state.actors.pops.get_mut(&3).unwrap().property.entry(sg).or_default().quantity = 35.0;
+        state.actors.firms.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 50.0;
+        let (ctrl, frac) = crate::game::listing::controlling_holder(&state, 1).expect("controller");
+        assert_eq!(ctrl, crate::game::actor::Actor::Pop(3));
+        assert!((frac - 0.7).abs() < 1e-9);
+    }
+
+    #[test]
+    fn registry_upkeep_scales_with_number_of_holders() {
+        use crate::game::econ_module::{RegistryStage, ShareRegistry};
+        assert!(ShareRegistry::clerical_for_holders(10) > ShareRegistry::clerical_for_holders(1));
+        let mut state = listing_world();
+        state.market.tech.unlocked.insert(145);
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60));
+        let need_one = state.actors.firms[&1].share_registry().unwrap().daily_clerical_need();
+        let sg = crate::game::share::share_id(1);
+        state.actors.pops.get_mut(&2).unwrap().property.entry(sg).or_default().quantity = 10.0;
+        state.actors.pops.get_mut(&3).unwrap().property.entry(sg).or_default().quantity = 10.0;
+        state.turn += 1;
+        crate::game::listing::run_listing_day(&mut state);
+        let reg = state.actors.firms[&1].share_registry().unwrap();
+        assert_eq!(reg.holder_count, 3);
+        assert!(reg.daily_clerical_need() > need_one);
+    }
+
+    #[test]
+    fn dropping_share_registry_delists_with_two_thirds_buyout_and_cooldown() {
+        use crate::game::econ_module::RegistryStage;
+        let mut state = listing_world();
+        state.market.tech.unlocked.insert(145);
+        assert!(crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained60));
+        let sg = crate::game::share::share_id(1);
+        // Give pop 2 15 shares (pop 1 has 60, so pop 1 holds 60/75 = 80% >= 2/3; pop 2 has 20% < 2/3).
+        state.actors.pops.get_mut(&2).unwrap().property.entry(sg).or_default().quantity = 15.0;
+        state.actors.firms.get_mut(&1).unwrap().property.entry(sg).or_default().quantity = 25.0;
+        let buyer = crate::game::actor::Actor::Pop(1);
+        let minority = crate::game::actor::Actor::Pop(2);
+        assert!(!crate::game::listing::drop_share_registry(&mut state, 1, buyer), "blocked by listing cooldown");
+        state.turn = state.actors.firms[&1].listing_cooldown_until;
+        let coin = state.market.principal().expect("coin");
+        state.actors.pops.get_mut(&2).unwrap().property.entry(coin).or_default().quantity += 1_000_000.0;
+        assert!(!crate::game::listing::drop_share_registry(&mut state, 1, minority), "minority cannot delist");
         state.actors.pops.get_mut(&1).unwrap().property.entry(coin).or_default().quantity += 1_000_000.0;
-        assert!(crate::game::listing::delist_firm(&mut state, 1, buyer));
-        assert!(!state.actors.firms[&1].listed);
-        assert!(!crate::game::listing::list_firm(&mut state, 1, 0.6), "cooldown after delist");
+        let before_coin = state.actors.pops[&1].holding(coin) + state.actors.pops[&2].holding(coin);
+        let before_p2 = state.actors.pops[&2].holding(coin);
+        assert!(crate::game::listing::drop_share_registry(&mut state, 1, buyer));
+        assert!(!state.actors.firms[&1].is_listed());
+        assert_eq!(state.actors.pops[&1].holding(sg), 75.0);
+        assert_eq!(state.actors.pops[&2].holding(sg), 0.0);
+        assert!(state.actors.pops[&2].holding(coin) > before_p2, "minority paid buyout");
+        let after_coin = state.actors.pops[&1].holding(coin) + state.actors.pops[&2].holding(coin);
+        assert!((before_coin - after_coin).abs() < 1e-6, "buyout conserves coin");
+        assert!(!crate::game::listing::build_share_registry(&mut state, 1, RegistryStage::Retained80), "cooldown after delist");
     }
 
     #[test]
@@ -4746,7 +4885,9 @@ mod player_firm_should {
         crate::game::auction::run_auctions_with(&mut state.market, &state.factuals, &mut pops, &mut firms, &mut rng, &intents);
         let buyer_before = pops.iter().find(|p| p.id == 2).unwrap().holding(sg);
         assert_eq!(buyer_before, 0.0, "unlisted firm shares must not trade");
-        firms.iter_mut().find(|f| f.id == 1).unwrap().listed = true;
+        firms.iter_mut().find(|f| f.id == 1).unwrap().econ_modules.push(
+            crate::game::econ_module::EconomicModule::new_share_registry(crate::game::econ_module::ShareRegistry::default_new()),
+        );
         crate::game::auction::run_auctions_with(&mut state.market, &state.factuals, &mut pops, &mut firms, &mut rng, &intents);
         let buyer_after = pops.iter().find(|p| p.id == 2).unwrap().holding(sg);
         assert!(buyer_after > 0.0, "listed shares still use the legacy auction, buyer holds {buyer_after}");
@@ -4764,3 +4905,4 @@ mod player_firm_should {
         assert_eq!(target.holding(crate::game::share::share_id(1)), 0.0);
     }
 }
+
