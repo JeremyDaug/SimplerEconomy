@@ -349,9 +349,19 @@ pub fn default_intents(
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))
         .collect();
+    // Shares of a firm that is gone, dead, or was never here have no
+    // auction, so they are skipped before any actor is checked.
+    let live_share_goods: crate::game::util::HashSet<usize> = firms
+        .iter()
+        .filter(|f| !f.is_dead())
+        .map(|f| crate::game::share::share_id(f.id))
+        .collect();
     intents.reserve(auctioned.len() * (pops.len() + firms.len()) / 2);
     for good in auctioned {
         if good == TIME || principal == Some(good) || restricted_shares.contains(&good) {
+            continue;
+        }
+        if good > crate::game::good::SHARE_BASE && !live_share_goods.contains(&good) {
             continue;
         }
         let price = market.price(good).max(factuals.config.market.price_tick);
@@ -723,16 +733,14 @@ fn clear(
             traded_value += price;
             traded_units += 1.0;
             ask.amount -= 1.0;
-            if let Ok(mut events) = market.events.lock() {
-                events.push(SimEvent::Trade {
+            market.record_event(SimEvent::Trade {
                     buyer: actor_id(bid.actor),
                     buyer_firm: matches!(bid.actor, Actor::Firm(_)),
                     seller: actor_id(ask.actor),
                     seller_firm: matches!(ask.actor, Actor::Firm(_)),
                     good,
                     money: price,
-                });
-            }
+            });
         }
     }
 
@@ -1040,5 +1048,45 @@ mod tests {
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
         run_auctions_with(&mut market, &factuals, &mut pops, &mut firms, &mut rng, &intents);
         assert!(firms[0].holding(share_good) >= 6.0, "Acquirer should buy past 50% (got {})", firms[0].holding(share_good));
+    }
+
+    #[test]
+    fn default_intents_skip_shares_of_dead_or_missing_firms() {
+        let mut factuals = Factuals::new();
+        let coin = 1;
+        factuals.goods.insert(coin, Good {
+            id: coin, name: "coin".into(), class: None, decay_rate: 0.0, wear_rate: 0.0,
+            decay_result: Default::default(), mass: 0.0, volume: 0.0,
+            tags: Default::default(), categories: Default::default(), storage: Default::default(),
+        });
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(coin, 1.0);
+
+        let mut owner = Pop::new(1);
+        let mut live = Firm::new(2, "Live".into());
+        let mut dead = Firm::new(3, "Dead".into());
+        let live_share = crate::game::share::mint_for_firm(&mut factuals, &mut live, &mut owner);
+        let dead_share = crate::game::share::mint_for_firm(&mut factuals, &mut dead, &mut owner);
+        dead.dead = true;
+        // A retired firm's share good stays in the book after the firm is gone.
+        let gone_share = crate::game::share::share_id(4);
+        let mut gone = crate::game::share::abstract_share();
+        gone.id = gone_share;
+        factuals.goods.insert(gone_share, gone);
+        owner.property.entry(coin).or_default().quantity = 100.0;
+        owner.property.entry(dead_share).or_default().quantity = 2.0;
+        owner.property.entry(gone_share).or_default().quantity = 2.0;
+
+        let pops = vec![owner];
+        let firms = vec![live, dead];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        assert!(intents.iter().any(|i| i.good == live_share), "a live firm's shares still get intents");
+        assert!(!intents.iter().any(|i| i.good == dead_share), "a dead firm's shares get no intents");
+        assert!(!intents.iter().any(|i| i.good == gone_share), "a retired firm's shares get no intents");
+        // Same inputs, same intents.
+        let again = default_intents(&market, &factuals, &pops, &firms);
+        assert_eq!(intents.len(), again.len());
+        assert!(intents.iter().zip(&again).all(|(x, y)| x.actor == y.actor && x.good == y.good));
     }
 }

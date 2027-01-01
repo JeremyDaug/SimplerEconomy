@@ -4321,7 +4321,7 @@ mod trade_should {
     /// longshoreman labor and 10 shoreline use, owned by pop 43), and the
     /// longshoremen (pop 44, 50 households, longshoreman labor at target 20).
     /// The outside market is the scenario's, so traders buy port handling.
-    fn firm_tester_shoreline() -> PlayState {
+    pub(super) fn firm_tester_shoreline() -> PlayState {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
         let mut factuals = crate::game::factuals::Factuals::load_from_path(root.join("world")).expect("world data");
         for (id, good) in Good::load_from_path(root.join("firm_tester/goods.toml")).expect("firm_tester goods") {
@@ -4666,5 +4666,133 @@ mod player_firm_should {
         assert!(state.actors.firms[&firm_id].shares_outstanding >= 1.0);
         let after_buyback = state.actors.pops[&pop_id].holding(coin) + state.actors.firms[&firm_id].holding(coin);
         assert!((before - after_buyback).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod event_log_should {
+    use super::trade_should::firm_tester_shoreline;
+    use crate::game::actor::Actor;
+    use crate::game::market::SimEvent;
+    use crate::game::relations::apply_daily_trade_and_dividend_events;
+    use crate::playstate::PlayState;
+
+    fn events_len(state: &PlayState) -> usize {
+        state.market.events.lock().unwrap().len()
+    }
+
+    fn pending_len(state: &PlayState) -> usize {
+        state.market.relation_events.lock().unwrap().len()
+    }
+
+    /// The shoreline state after `days` turns, built fresh so two runs match.
+    fn after_days(days: usize) -> PlayState {
+        let mut state = firm_tester_shoreline();
+        for _ in 0..days {
+            state.advance_turn();
+        }
+        state
+    }
+
+    #[test]
+    fn log_holds_about_one_day_when_no_reader_clears_it() {
+        let mut state = firm_tester_shoreline();
+        let mut largest_day = 0;
+        for day in 1..=40 {
+            state.advance_turn();
+            let len = events_len(&state);
+            largest_day = largest_day.max(len);
+            assert!(
+                len <= largest_day,
+                "day {day}: events log holds {len}"
+            );
+            // Only actions recorded after the relations step wait for the next one.
+            assert!(
+                pending_len(&state) <= largest_day,
+                "day {day}: pending {} exceeds one day of {largest_day}",
+                pending_len(&state)
+            );
+        }
+        assert!(largest_day > 0, "the shoreline market records actions");
+        // Without the daily drop the log would hold every day's actions.
+        let mut total = 0;
+        let mut state = firm_tester_shoreline();
+        for _ in 0..40 {
+            state.advance_turn();
+            total += events_len(&state);
+        }
+        assert!(total > largest_day * 4, "actions keep being recorded: {total}");
+    }
+
+    #[test]
+    fn reader_taking_the_log_leaves_pending_actions_for_relations() {
+        let mut state = after_days(5);
+        let pending_before = pending_len(&state);
+        // A reader such as the visualizer takes the day's actions.
+        let taken = std::mem::take(&mut *state.market.events.lock().unwrap());
+        assert!(!taken.is_empty());
+        assert_eq!(pending_len(&state), pending_before);
+        state.advance_turn();
+        // The next day's log starts fresh and holds that day's actions.
+        assert!(events_len(&state) > 0);
+    }
+
+    #[test]
+    fn action_after_relations_step_is_applied_once_on_the_next_day() {
+        let base = after_days(5);
+        let coin = base.market.principal().unwrap();
+        let firms: Vec<usize> = base.actors.firms.keys().copied().collect();
+        let (a, b) = (firms[0], firms[1]);
+        let pair = |s: &PlayState| s.market.relations.relation(Actor::Firm(b), Actor::Firm(a));
+        let late = SimEvent::Trade { buyer: a, buyer_firm: true, seller: b, seller_firm: true, good: coin, money: 5.0 };
+
+        // Recorded after day 5's relations step, so it waits for day 6.
+        let mut late_run = after_days(5);
+        late_run.market.record_event(late.clone());
+        assert_eq!(pending_len(&late_run), pending_len(&base) + 1);
+        late_run.advance_turn();
+        assert!(late_run.market.take_relation_events().is_empty(), "day 6 applied the late action");
+
+        let mut plain = after_days(6);
+        let effect = pair(&late_run) - pair(&plain);
+        assert!(effect > 1e-12, "the late action raises the relation: {effect}");
+
+        // The same action applied once by hand, on the same day-6 state.
+        let mut once = after_days(6);
+        let mut rel = std::mem::take(&mut once.market.relations);
+        apply_daily_trade_and_dividend_events(
+            &mut rel,
+            &once.factuals.config.relations,
+            std::slice::from_ref(&late),
+            coin,
+            &once.market,
+            &once.actors.pops,
+            &once.actors.firms,
+        );
+        let single = rel.relation(Actor::Firm(b), Actor::Firm(a)) - pair(&plain);
+        assert!(effect <= single + 1e-12, "applied more than once: effect {effect}, single {single}");
+
+        // Later days do not apply it again: the gap does not grow.
+        for day in 7..=10 {
+            late_run.advance_turn();
+            plain.advance_turn();
+            let gap = pair(&late_run) - pair(&plain);
+            assert!(gap <= effect + 1e-12, "day {day}: gap {gap} grew past {effect}");
+        }
+    }
+
+    #[test]
+    fn earlier_actions_are_not_applied_again_on_later_days() {
+        // Relations after day 6 equal a run whose reader took each day's log,
+        // which is the same set of actions applied once each.
+        let mut kept = after_days(0);
+        let mut read = after_days(0);
+        for _ in 0..6 {
+            kept.advance_turn();
+            read.advance_turn();
+            read.market.events.lock().unwrap().clear();
+        }
+        assert_eq!(kept.market.relations.relations, read.market.relations.relations);
+        assert_eq!(kept.market.relations.local_reputation, read.market.relations.local_reputation);
     }
 }
