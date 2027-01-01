@@ -21,6 +21,8 @@ use crate::sim_bridge::DETAIL_HISTORY_DAYS;
 
 /// Days of dividends and earnings the yield and P/E look back over.
 pub const YIELD_WINDOW_DAYS: usize = 30;
+/// Days the rolling volume averages over.
+pub const VOLUME_WINDOW_DAYS: usize = 10;
 
 /// # Stock Day Sample
 ///
@@ -51,6 +53,10 @@ pub struct StockHolder {
     pub fraction: f64,
     /// Whether this holder is the player's owner pop or the player's firm.
     pub mine: bool,
+    /// The holder, for opening its details. None for the treasury row.
+    pub actor: Option<Actor>,
+    /// Whether this row is the firm's own treasury, which is not outstanding.
+    pub treasury: bool,
 }
 
 /// # Stock Row
@@ -86,7 +92,17 @@ pub struct StockRow {
     pub volume: f64,
     /// Whether the player's owner pop or firm holds shares of this firm.
     pub held_by_me: bool,
+    /// Holders of outstanding shares, largest first.
     pub holders: Vec<StockHolder>,
+    /// The firm's own treasury shares, which are not outstanding.
+    pub treasury: f64,
+    /// Pops holding at least one share of this firm.
+    pub owning_pops: usize,
+    /// Average shares traded per day over the last [VOLUME_WINDOW_DAYS]
+    /// recorded days.
+    pub avg_volume: f64,
+    /// Whether the firm counts as listed, see [is_listed].
+    pub listed: bool,
 }
 
 /// # Portfolio Line
@@ -190,6 +206,20 @@ fn actor_name(state: &PlayState, actor: Actor) -> (String, &'static str) {
     }
 }
 
+/// # Is Listed
+///
+/// Whether a firm counts as listed on the Stock Market, before phase 2
+/// adds real listing rules.
+///
+/// A firm starts with 1 share held by its owner and the rest in its
+/// treasury, and it is private until it sells some. So a firm is listed
+/// when its shares have spread beyond one holder: at least two holders
+/// outside the treasury. A firm with one holder, or none, is unlisted,
+/// even if it holds treasury shares it could sell. Returns that.
+pub fn is_listed(holders: &[StockHolder]) -> bool {
+    holders.iter().filter(|h| !h.treasury && h.units > 0.0).count() >= 2
+}
+
 /// # Push Sample
 ///
 /// Appends [sample] to [series], replacing a sample of the same day, and
@@ -255,7 +285,10 @@ impl StockHistory {
             // Holders of this firm, the treasury left out.
             let raw = simpler_economy::game::share::holders(firm.id, &state.actors.pops, &state.actors.firms, &state.market);
             let held: f64 = raw.iter().map(|(_, w)| *w).sum();
-            let outstanding = if firm.shares_outstanding > 0.0 { firm.shares_outstanding } else { held };
+            // Outstanding shares are the shares held outside the treasury.
+            // The stored count can include treasury shares, see
+            // `sync_shares_outstanding` in mutual.rs, so use the holders.
+            let outstanding = held;
             let mine_units = |actor: Actor| -> f64 {
                 match actor {
                     Actor::Pop(id) => player_pop.filter(|p| p.id == id).map_or(0.0, |p| p.holding(good)),
@@ -265,6 +298,7 @@ impl StockHistory {
             };
             let mut holders: Vec<StockHolder> = raw
                 .iter()
+                .filter(|(_, units)| *units > 0.0)
                 .map(|&(actor, units)| {
                     let (name, kind) = actor_name(state, actor);
                     StockHolder {
@@ -273,10 +307,27 @@ impl StockHistory {
                         units,
                         fraction: if held > 0.0 { units / held } else { 0.0 },
                         mine: mine_units(actor) > 0.0,
+                        actor: Some(actor),
+                        treasury: false,
                     }
                 })
                 .collect();
             holders.sort_by(|a, b| b.units.total_cmp(&a.units).then(a.name.cmp(&b.name)));
+            let owning_pops = holders.iter().filter(|h| h.kind == "Pop" && h.units >= 1.0).count();
+            let listed = is_listed(&holders);
+            // Treasury shares sit with the firm itself and are not outstanding.
+            let treasury = firm.holding(good);
+            if treasury > 0.0 {
+                holders.push(StockHolder {
+                    name: format!("{} treasury", firm.name),
+                    kind: "Treasury".into(),
+                    units: treasury,
+                    fraction: 0.0,
+                    mine: false,
+                    actor: None,
+                    treasury: true,
+                });
+            }
             let start = series.len().saturating_sub(YIELD_WINDOW_DAYS);
             let window = &series[start..];
             let dividends: f64 = window.iter().map(|s| s.dividend).sum();
@@ -285,7 +336,14 @@ impl StockHistory {
             let annual = if window.is_empty() { 0.0 } else { earned * 365.0 / window.len() as f64 };
             let pe = if annual > 1e-12 && price > 0.0 { Some(price * outstanding / annual) } else { None };
             let held_by_me = player_pop.is_some_and(|p| p.holding(good) > 0.0) || player_firm.is_some_and(|f| f.id != firm.id && f.holding(good) > 0.0);
+            let vstart = series.len().saturating_sub(VOLUME_WINDOW_DAYS);
+            let vwindow = &series[vstart..];
+            let avg_volume = if vwindow.is_empty() { 0.0 } else { vwindow.iter().map(|s| s.volume).sum::<f64>() / vwindow.len() as f64 };
             rows.push(StockRow {
+                treasury,
+                owning_pops,
+                avg_volume,
+                listed,
                 firm: firm.id,
                 share_good: good,
                 name: firm.name.clone(),
@@ -315,7 +373,7 @@ impl StockHistory {
         let mut portfolio = Vec::new();
         for row in &rows {
             let fraction = |units: f64| {
-                let held: f64 = row.holders.iter().map(|h| h.units).sum();
+                let held: f64 = row.holders.iter().filter(|h| !h.treasury).map(|h| h.units).sum();
                 if held > 0.0 { units / held } else { 0.0 }
             };
             if let Some(pop) = player_pop {
@@ -539,5 +597,30 @@ mod tests {
         assert!(watched.stock.is_some());
         watched.attach_stock(&state, false);
         assert!(watched.stock.is_none());
+    }
+
+    #[test]
+    fn listed_needs_two_holders_and_treasury_is_shown_apart() {
+        let h = |kind: &str, units: f64, treasury: bool| StockHolder { kind: kind.into(), units, treasury, ..Default::default() };
+        assert!(!is_listed(&[]));
+        assert!(!is_listed(&[h("Pop", 1.0, false), h("Treasury", 9.0, true)]));
+        assert!(is_listed(&[h("Pop", 1.0, false), h("Firm", 2.0, false)]));
+
+        let mut state = crate::scenario::load_example(0).expect("load example");
+        for _ in 0..3 {
+            state.advance_turn();
+        }
+        let screen = StockHistory::record(&state, None, false).screen(&state);
+        let mut unlisted = 0;
+        for row in &screen.rows {
+            let outside: Vec<&StockHolder> = row.holders.iter().filter(|h| !h.treasury).collect();
+            assert_eq!(row.listed, outside.len() >= 2);
+            if !row.listed {
+                unlisted += 1;
+            }
+            assert_eq!(row.owning_pops, outside.iter().filter(|h| h.kind == "Pop" && h.units >= 1.0).count());
+            assert!(outside.iter().all(|h| h.actor.is_some()));
+        }
+        assert!(unlisted > 0, "some firms have a single holder");
     }
 }

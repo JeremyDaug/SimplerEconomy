@@ -37,8 +37,8 @@ pub const HOLDER_POOL: usize = 24;
 /// Portfolio lines kept in the bottom pool.
 pub const PORTFOLIO_POOL: usize = 12;
 /// Chart image size in pixels.
-pub const CHART_W: usize = 380;
-pub const CHART_H: usize = 110;
+pub const CHART_W: usize = 1100;
+pub const CHART_H: usize = 136;
 /// Plot margins inside a chart image: left, right, top, bottom.
 const M: (f32, f32, f32, f32) = (6.0, 6.0, 8.0, 8.0);
 /// Minimum market cap steps the filter button cycles through.
@@ -60,19 +60,92 @@ pub enum StockSortCol {
     Yield,
     Pe,
     Valuation,
+    /// Pops holding shares.
+    OwningPops,
+    /// Rolling average volume.
+    Volume,
 }
 
 /// Column titles, sort keys, widths, and alignment.
-const COLUMNS: [(&str, StockSortCol, f32, bool); 8] = [
-    ("Firm", StockSortCol::Name, 170.0, false),
-    ("Price", StockSortCol::Price, 64.0, true),
-    ("Change", StockSortCol::Change, 64.0, true),
-    ("Shares", StockSortCol::Outstanding, 58.0, true),
-    ("Mkt cap", StockSortCol::MarketCap, 76.0, true),
-    ("Yield", StockSortCol::Yield, 60.0, true),
-    ("P/E", StockSortCol::Pe, 56.0, true),
-    ("Value", StockSortCol::Valuation, 64.0, true),
+const COLUMNS: [(&str, StockSortCol, f32, bool); 10] = [
+    ("Firm", StockSortCol::Name, 124.0, false),
+    ("Price", StockSortCol::Price, 56.0, true),
+    ("Change", StockSortCol::Change, 54.0, true),
+    ("Shares", StockSortCol::Outstanding, 46.0, true),
+    ("Pops", StockSortCol::OwningPops, 38.0, true),
+    ("Vol", StockSortCol::Volume, 78.0, true),
+    ("Mkt cap", StockSortCol::MarketCap, 64.0, true),
+    ("Yield", StockSortCol::Yield, 50.0, true),
+    ("P/E", StockSortCol::Pe, 42.0, true),
+    ("Value", StockSortCol::Valuation, 54.0, true),
 ];
+
+/// Header hover explanations, in [COLUMNS] order.
+const COLUMN_TIPS: [&str; 10] = [
+    "Firm: the firm whose shares this row lists. Click a row to select it; click the mark at its left to pin or unpin it as a favorite.",
+    "Price: the share's last auction or clearing price.",
+    "Change: how far the price moved since the previous recorded day, as a percentage of that day's price.",
+    "Shares: shares outstanding, the shares held outside the firm's own treasury. Treasury shares are shown in the holders table.",
+    "Pops: owning pops, the number of pops that hold at least one share of this firm.",
+    "Vol day/10d: shares traded today, then the average shares traded per day over the last 10 recorded days.",
+    "Mkt cap: market capitalization, the price times the shares outstanding.",
+    "Yield: dividend yield, the dividends per outstanding share paid over the last 30 recorded days, divided by the price.",
+    "P/E: price to earnings. Market cap divided by the firm's earnings over the last 30 recorded days, scaled to a year. Blank when earnings are not positive. Earnings are sales plus dividends received, less inputs, rot, depreciation, owner wage, research, and tax.",
+    "Value: the firm's current share valuation, a blend of 50% of 30 days of dividends per share, 30% of the firm's wealth per share, and 20% of the market price.",
+];
+
+/// # Listing Line
+///
+/// One line of the listings: a section heading or a firm row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListingLine<'a> {
+    /// A section heading and how many firms it holds.
+    Section(&'static str, usize),
+    Row(&'a StockRow),
+}
+
+/// # Holder Key
+///
+/// The Actor Summary key of holder [actor].
+fn holder_key(actor: simpler_economy::game::actor::Actor) -> crate::sim_bridge::ActorKey {
+    use simpler_economy::game::actor::Actor;
+    match actor {
+        Actor::Pop(id) => crate::sim_bridge::ActorKey::Pop(id),
+        Actor::Firm(id) => crate::sim_bridge::ActorKey::Firm(id),
+        Actor::Nation(id) => crate::sim_bridge::ActorKey::Government(id),
+        Actor::Institution(id) => crate::sim_bridge::ActorKey::Institution(id),
+    }
+}
+
+/// # Listing Lines
+///
+/// [rows] split into a Listed section and an Unlisted section, each sorted
+/// as [visible_rows] sorts them. An empty section is left out.
+pub fn listing_lines<'a>(rows: &'a [StockRow], state: &StockMarketState, favorites: &BTreeSet<usize>) -> Vec<ListingLine<'a>> {
+    let visible = visible_rows(rows, state, favorites);
+    let listed: Vec<&StockRow> = visible.iter().copied().filter(|r| r.listed).collect();
+    let unlisted: Vec<&StockRow> = visible.iter().copied().filter(|r| !r.listed).collect();
+    let mut out = Vec::new();
+    if !listed.is_empty() {
+        out.push(ListingLine::Section("Listed", listed.len()));
+        out.extend(listed.into_iter().map(ListingLine::Row));
+    }
+    if !unlisted.is_empty() {
+        out.push(ListingLine::Section("Unlisted", unlisted.len()));
+        out.extend(unlisted.into_iter().map(ListingLine::Row));
+    }
+    out
+}
+
+/// # Line Row
+///
+/// The firm row of a listing line, if it is one.
+fn line_row<'a>(line: &ListingLine<'a>) -> Option<&'a StockRow> {
+    match line {
+        ListingLine::Row(r) => Some(*r),
+        ListingLine::Section(_, _) => None,
+    }
+}
 
 /// # Search Target
 ///
@@ -223,6 +296,8 @@ pub fn visible_rows<'a>(rows: &'a [StockRow], state: &StockMarketState, favorite
             StockSortCol::Yield => r.dividend_yield.unwrap_or(f64::NEG_INFINITY),
             StockSortCol::Pe => r.pe.unwrap_or(f64::INFINITY),
             StockSortCol::Valuation => r.valuation,
+            StockSortCol::OwningPops => r.owning_pops as f64,
+            StockSortCol::Volume => r.avg_volume,
         }
     };
     let name = |r: &StockRow| r.name.to_lowercase();
@@ -290,7 +365,8 @@ pub enum StockText {
     Empty,
     SideTitle,
     Depth,
-    Holder(usize),
+    HolderCell(usize, usize),
+    ShareCheck,
     HolderEmpty,
     PriceTitle,
     VolumeTitle,
@@ -302,9 +378,28 @@ pub enum StockText {
     Portfolio(usize),
 }
 
-/// A pooled listings row.
+/// A pooled holders table row.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StockHolderRow(pub usize);
+
+/// Marks the holders table header.
+#[derive(Component)]
+pub struct StockHolderHeader;
+
+/// A listings column header, by column index, with a hover explanation.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockTip(pub usize);
+
+/// Marks the Stock Market hover tooltip.
+#[derive(Component)]
+pub struct StockTooltip;
+
+/// Marks the text inside [StockTooltip].
+#[derive(Component)]
+pub struct StockTooltipText;
+
+/// Holders table columns: title, width, numeric.
+const HOLDER_COLUMNS: [(&str, f32, bool); 4] = [("Holder", 220.0, false), ("Type", 90.0, false), ("Shares", 70.0, true), ("% of shares", 90.0, true)];
 
 /// A pooled listings row.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,7 +495,7 @@ fn chart_block(
         row.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|col| {
             col.spawn((
                 ImageNode::new(image),
-                Node { width: px(CHART_W as f32), height: px(CHART_H as f32), border: UiRect::all(px(1)), ..default() },
+                Node { width: px(CHART_W as f32), height: px(CHART_H as f32), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
                 BorderColor::all(hex(INK)),
             ));
             col.spawn(Node { width: px(CHART_W as f32), height: px(14), position_type: PositionType::Relative, ..default() })
@@ -466,8 +561,9 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                         });
                     }
                 });
-            // Body: listings and side panel.
-            root.spawn(Node { flex_grow: 1.0, min_height: px(0), column_gap: px(12), ..default() }).with_children(|body| {
+            // Body: listings and holders on top, charts across the bottom.
+            root.spawn(Node { flex_grow: 1.0, min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(6), ..default() }).with_children(|body| {
+                body.spawn(Node { flex_grow: 1.0, min_height: px(0), column_gap: px(12), ..default() }).with_children(|body| {
                 body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), row_gap: px(4), ..default() })
                     .with_children(|left| {
                         // Search and filters.
@@ -501,9 +597,11 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                                         justify_content: if *numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
                                         align_items: AlignItems::Center,
                                         padding: UiRect::horizontal(px(4)),
+                                        overflow: Overflow::clip(),
                                         ..default()
                                     },
                                     BackgroundColor(hex(CREAM)),
+                                    StockTip(i),
                                 ))
                                 .with_child((label(*title, 12.0, INK), StockText::Header(i), TextLayout::new(Justify::Left, LineBreak::NoWrap)));
                             }
@@ -549,11 +647,11 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                             }
                         });
                     });
-                // Side panel.
+                // Holders panel, beside the listings.
                 body.spawn((
                     StockScroll,
                     Node {
-                        width: px(450),
+                        width: px(500),
                         flex_shrink: 0.0,
                         flex_direction: FlexDirection::Column,
                         overflow: Overflow::scroll_y(),
@@ -567,21 +665,48 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                 ))
                 .with_children(|side| {
                     side.spawn((label("Select a firm", 16.0, INK), StockText::SideTitle));
-                    chart_block(side, StockText::PriceTitle, charts.price.clone(), StockText::PriceY, StockText::PriceX);
-                    chart_block(side, StockText::VolumeTitle, charts.volume.clone(), StockText::VolumeY, StockText::VolumeX);
                     side.spawn((label("Order book depth", 14.0, INK), Node { margin: UiRect::top(px(6)), ..default() }));
                     side.spawn((label("", 12.0, MUTED), StockText::Depth));
                     side.spawn((label("Holders", 14.0, INK), Node { margin: UiRect::top(px(6)), ..default() }));
                     side.spawn((label("", 12.0, MUTED), StockText::HolderEmpty));
+                    side.spawn((
+                        StockHolderHeader,
+                        Node { display: Display::None, align_items: AlignItems::Center, padding: UiRect::vertical(px(2)), border: UiRect::bottom(px(1)), flex_shrink: 0.0, ..default() },
+                        BorderColor::all(hex(INK)),
+                    ))
+                    .with_children(|h| {
+                        for (title, w, numeric) in HOLDER_COLUMNS {
+                            h.spawn((Node { width: px(w), flex_shrink: 0.0, justify_content: if numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart }, padding: UiRect::horizontal(px(4)), ..default() }, bevy::picking::Pickable::IGNORE))
+                                .with_child(label(title, 12.0, INK));
+                        }
+                    });
                     for i in 0..HOLDER_POOL {
                         side.spawn((
-                            Node { display: Display::None, justify_content: JustifyContent::SpaceBetween, padding: UiRect::axes(px(4), px(1)), flex_shrink: 0.0, ..default() },
+                            Button,
+                            UiAction::StockHolderSlot(i),
+                            StockHolderRow(i),
+                            Node { display: Display::None, align_items: AlignItems::Center, padding: UiRect::vertical(px(1)), flex_shrink: 0.0, ..default() },
                             BackgroundColor(hex(if i % 2 == 0 { CREAM } else { ROW_ALT })),
                         ))
-                        .insert(StockHolderRow(i))
-                        .with_child((label("", 12.0, INK), StockText::Holder(i)));
+                        .with_children(|row| {
+                            for (c, (_, w, numeric)) in HOLDER_COLUMNS.iter().enumerate() {
+                                row.spawn((
+                                    Node { width: px(*w), flex_shrink: 0.0, justify_content: if *numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart }, padding: UiRect::horizontal(px(4)), overflow: Overflow::clip(), ..default() },
+                                    bevy::picking::Pickable::IGNORE,
+                                ))
+                                .with_child((label("", 12.0, INK), StockText::HolderCell(i, c), TextLayout::new(Justify::Left, LineBreak::NoWrap)));
+                            }
+                        });
                     }
+                    side.spawn((label("", 11.0, MUTED), StockText::ShareCheck, Node { margin: UiRect::top(px(2)), ..default() }));
                 });
+                });
+                // Charts, full width under the listings and holders.
+                body.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(2)), ..default() })
+                    .with_children(|charts_row| {
+                        chart_block(charts_row, StockText::PriceTitle, charts.price.clone(), StockText::PriceY, StockText::PriceX);
+                        chart_block(charts_row, StockText::VolumeTitle, charts.volume.clone(), StockText::VolumeY, StockText::VolumeX);
+                    });
             });
             // Portfolio.
             root.spawn((
@@ -711,11 +836,12 @@ pub struct StockUi<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     bridge: ResMut<'w, crate::sim_bridge::ThreadedSim>,
     roots: Query<'w, 's, Entity, With<StockRoot>>,
-    texts: Query<'w, 's, (&'static StockText, &'static mut Text, &'static mut Node, &'static mut TextColor)>,
-    rows: Query<'w, 's, (&'static StockRowMark, &'static mut Node, &'static mut BackgroundColor, &'static mut UiAction), Without<StockText>>,
-    holder_rows: Query<'w, 's, (&'static StockHolderRow, &'static mut Node), (Without<StockRowMark>, Without<StockText>, Without<Button>)>,
-    stars: Query<'w, 's, (&'static UiAction, &'static mut Node), (Without<StockRowMark>, Without<StockText>, With<Button>)>,
-    headers: Query<'w, 's, (&'static UiAction, &'static mut BackgroundColor), (Without<StockRowMark>, Without<StockText>)>,
+    texts: Query<'w, 's, (&'static StockText, &'static mut Text, &'static mut Node, &'static mut TextColor), (Without<StockHolderRow>, Without<StockHolderHeader>)>,
+    rows: Query<'w, 's, (&'static StockRowMark, &'static mut Node, &'static mut BackgroundColor, &'static mut UiAction), (Without<StockText>, Without<StockHolderRow>, Without<StockHolderHeader>)>,
+    holder_rows: Query<'w, 's, (&'static StockHolderRow, &'static mut Node, &'static mut UiAction), (Without<StockRowMark>, Without<StockText>, Without<StockHolderHeader>)>,
+    holder_header: Query<'w, 's, &'static mut Node, (With<StockHolderHeader>, Without<StockHolderRow>, Without<StockRowMark>, Without<StockText>)>,
+    stars: Query<'w, 's, (&'static UiAction, &'static mut Node), (Without<StockRowMark>, Without<StockText>, With<Button>, Without<StockHolderRow>, Without<StockHolderHeader>)>,
+    headers: Query<'w, 's, (&'static UiAction, &'static mut BackgroundColor), (Without<StockRowMark>, Without<StockText>, Without<StockHolderRow>)>,
     crumbs: Query<'w, 's, &'static mut Visibility, With<crate::CrumbBar>>,
     detail_bar: Query<'w, 's, &'static mut Visibility, (With<crate::DetailBar>, Without<crate::CrumbBar>)>,
 }
@@ -773,14 +899,15 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
     }
     mem.drawn = Some(key);
 
-    let rows = visible_rows(&s.rows, &ui.state, &ui.prefs.favorites);
+    let lines = listing_lines(&s.rows, &ui.state, &ui.prefs.favorites);
+    let shown_firms = lines.iter().filter(|l| line_row(l).is_some()).count();
     let selected = ui.state.selected.filter(|f| s.rows.iter().any(|r| r.firm == *f));
 
     // Row pool: show the visible rows, hide the rest.
     for (row, mut node, mut bg, mut action) in ui.rows.iter_mut() {
         let i = row.0;
-        match rows.get(i) {
-            Some(r) => {
+        match lines.get(i) {
+            Some(ListingLine::Row(r)) => {
                 node.display = Display::Flex;
                 let want = hex(if selected == Some(r.firm) { SELECTED } else if i % 2 == 0 { CREAM } else { ROW_ALT });
                 if bg.0 != want {
@@ -791,12 +918,22 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                     *action = want_action;
                 }
             }
+            Some(ListingLine::Section(_, _)) => {
+                node.display = Display::Flex;
+                let want = hex(PAPER_SHADE);
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+                if *action != UiAction::StockRow(i) {
+                    *action = UiAction::StockRow(i);
+                }
+            }
             None => node.display = Display::None,
         }
     }
     for (action, mut node) in ui.stars.iter_mut() {
         if let UiAction::StockStarSlot(i) = *action {
-            let want = if rows.get(i).is_some() { Display::Flex } else { Display::None };
+            let want = if lines.get(i).and_then(line_row).is_some() { Display::Flex } else { Display::None };
             if node.display != want {
                 node.display = want;
             }
@@ -804,8 +941,27 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
     }
 
     let selected_row_holders = selected.and_then(|f| s.rows.iter().find(|r| r.firm == f)).map_or(0, |r| r.holders.len());
-    for (h, mut node) in ui.holder_rows.iter_mut() {
+    let selected_holders: Vec<crate::stock_data::StockHolder> = selected
+        .and_then(|f| s.rows.iter().find(|r| r.firm == f))
+        .map(|r| r.holders.clone())
+        .unwrap_or_default();
+    for (h, mut node, mut action) in ui.holder_rows.iter_mut() {
+        let holder = selected_holders.get(h.0);
         let want = if h.0 < selected_row_holders { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+        // A holder opens its details; the treasury row opens nothing.
+        let want_action = match holder.and_then(|h| h.actor) {
+            Some(actor) => UiAction::StockHolder(holder_key(actor)),
+            None => UiAction::StockHolderSlot(h.0),
+        };
+        if *action != want_action {
+            *action = want_action;
+        }
+    }
+    for mut node in ui.holder_header.iter_mut() {
+        let want = if selected_row_holders > 0 { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
         }
@@ -839,7 +995,7 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                     fmt_change(s.index_change)
                 }
                 2 => format!("{:.0}", s.volume),
-                _ => format!("{} of {}", rows.len(), s.rows.len()),
+                _ => format!("{} of {}", shown_firms, s.rows.len()),
             },
             StockText::Search => {
                 tint = if filter.search.is_empty() && !focused { MUTED } else { INK };
@@ -857,12 +1013,13 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 let (title, col, _, _) = COLUMNS[i];
                 format!("{title}{}", sort_indicator(ui.state.sort_col == col, ui.state.sort_asc))
             }
-            StockText::Star(i) => match rows.get(i) {
+            StockText::Star(i) => match lines.get(i).and_then(line_row) {
                 Some(r) => if ui.prefs.favorites.contains(&r.share_good) { "*".into() } else { "-".into() },
                 None => String::new(),
             },
-            StockText::Cell(i, c) => match rows.get(i) {
-                Some(r) => match c {
+            StockText::Cell(i, c) => match lines.get(i) {
+                Some(ListingLine::Section(title, n)) => if c == 0 { format!("{title} ({n})") } else { String::new() },
+                Some(ListingLine::Row(r)) => match c {
                     0 => r.name.clone(),
                     1 => fmt_price(r.price),
                     2 => {
@@ -874,9 +1031,11 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                         fmt_change(r.change)
                     }
                     3 => format!("{:.0}", r.shares_outstanding),
-                    4 => fmt_price(r.market_cap),
-                    5 => fmt_percent(r.dividend_yield),
-                    6 => r.pe.map_or_else(|| "-".into(), |p| format!("{p:.1}")),
+                    4 => r.owning_pops.to_string(),
+                    5 => format!("{:.0} / {:.1}", r.volume, r.avg_volume),
+                    6 => fmt_price(r.market_cap),
+                    7 => fmt_percent(r.dividend_yield),
+                    8 => r.pe.map_or_else(|| "-".into(), |p| format!("{p:.1}")),
                     _ => fmt_price(r.valuation),
                 },
                 None => String::new(),
@@ -884,7 +1043,7 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
             StockText::Empty => {
                 if s.rows.is_empty() {
                     "No firms have shares in this world.".into()
-                } else if rows.is_empty() {
+                } else if shown_firms == 0 {
                     "No listings match the search and filters.".into()
                 } else {
                     String::new()
@@ -897,13 +1056,32 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
                 Some(_) => String::new(),
                 None => "Select a listing to see its price, volume, and holders.".into(),
             },
-            StockText::Holder(i) => {
-                let h = selected_row.and_then(|r| r.holders.get(i));
-                shown = Some(if h.is_some() { Display::Flex } else { Display::None });
+            StockText::HolderCell(i, c) => {
+                let h = selected_holders.get(i);
                 match h {
-                    Some(h) => format!("{}{} ({})   {:.0} shares   {:.1}%", if h.mine { "> " } else { "" }, h.name, h.kind, h.units, h.fraction * 100.0),
+                    Some(h) => match c {
+                        0 => format!("{}{}", if h.mine { "> " } else { "" }, h.name),
+                        1 => h.kind.clone(),
+                        2 => format!("{:.0}", h.units),
+                        _ => if h.treasury {
+                            let total = selected_row.map_or(0.0, |r| r.shares_outstanding) + h.units;
+                            if total > 0.0 { format!("{:.1}% of all", h.units / total * 100.0) } else { "-".into() }
+                        } else {
+                            format!("{:.1}%", h.fraction * 100.0)
+                        },
+                    },
                     None => String::new(),
                 }
+            }
+            StockText::ShareCheck => match selected_row {
+                Some(r) => {
+                    let held: f64 = r.holders.iter().filter(|h| !h.treasury).map(|h| h.units).sum();
+                    format!(
+                        "Outstanding {:.0} = held by holders {:.0}. Treasury {:.0} is not outstanding. Click a holder to open its details.",
+                        r.shares_outstanding, held, r.treasury
+                    )
+                }
+                None => String::new(),
             }
             StockText::PriceTitle => selected_row.map(|r| format!("{}: share price over {} days", r.name, series.len())).unwrap_or_else(|| "Share price".into()),
             StockText::VolumeTitle => selected_row.map(|r| format!("{}: shares traded", r.name)).unwrap_or_else(|| "Shares traded".into()),
@@ -1082,6 +1260,90 @@ pub fn leave_search(keys: Res<ButtonInput<KeyCode>>, mut focus: ResMut<SearchFoc
     }
 }
 
+
+/// # Stock Tooltip
+///
+/// Shows the hover explanation of the listings column header under the
+/// pointer while the Stock Market screen is open.
+pub fn stock_tooltip(
+    mut commands: Commands,
+    state: Res<StockMarketState>,
+    mode: Res<State<crate::AppMode>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    targets: Query<(&StockTip, &ComputedNode, &bevy::ui::UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>,
+    mut tips: Query<(Entity, &mut Node, &ComputedNode, &Children), (With<StockTooltip>, Without<StockTip>)>,
+    mut texts: Query<&mut Text, With<StockTooltipText>>,
+) {
+    let active = state.open && *mode.get() == crate::AppMode::Playing;
+    if !active {
+        for (e, _, _, _) in tips.iter() {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+    let window = windows.single().ok();
+    let cursor = window.and_then(|w| w.cursor_position());
+    let mut found = None;
+    if let (Some(w), Some(c)) = (window, cursor) {
+        for (tip, node, tf, clip) in targets.iter() {
+            // UI geometry is physical; convert the cursor with the node's scale.
+            let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { w.scale_factor() };
+            let point = c * scale;
+            if node.size.x > 0.0 && node.contains_point(*tf, point) && clip.is_none_or(|cl| cl.contains_point(point)) {
+                found = Some(tip.0);
+                break;
+            }
+        }
+    }
+    let Ok((_, mut node, computed, children)) = tips.single_mut() else {
+        commands
+            .spawn((
+                StockTooltip,
+                crate::ModeRoot(crate::AppMode::Playing),
+                GlobalZIndex(70),
+                bevy::picking::Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(340),
+                    padding: UiRect::all(px(8)),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(hex(CREAM)),
+                BorderColor::all(hex(INK)),
+            ))
+            .with_child((label("", 13.0, INK), StockTooltipText));
+        return;
+    };
+    let (Some(tip), Some(c), Some(w)) = (found, cursor, window) else {
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        return;
+    };
+    let text = COLUMN_TIPS.get(tip).copied().unwrap_or("");
+    for child in children.iter() {
+        if let Ok(mut t) = texts.get_mut(child) {
+            set_text(&mut t, text);
+        }
+    }
+    let size = computed.size * computed.inverse_scale_factor;
+    let width = if size.x > 0.0 { size.x } else { 340.0 };
+    let height = if size.y > 0.0 { size.y } else { 100.0 };
+    let mut x = c.x + 14.0;
+    let mut y = c.y + 18.0;
+    if x + width > w.width() - 8.0 {
+        x = c.x - width - 14.0;
+    }
+    if y + height > w.height() - 8.0 {
+        y = c.y - height - 14.0;
+    }
+    node.left = px(x.max(8.0));
+    node.top = px(y.max(8.0));
+    node.display = Display::Flex;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1129,5 +1391,31 @@ mod tests {
         assert_eq!(state.filter.owner_type.as_deref(), Some("Standard"));
         state.cycle_owner_type(&owners);
         assert_eq!(state.filter.owner_type, None);
+    }
+
+    #[test]
+    fn listing_lines_split_listed_and_unlisted_sections() {
+        let mut a = row(1, "Bakery", 3.0, 30.0);
+        a.listed = true;
+        let b = row(2, "Mill", 5.0, 50.0);
+        let mut c = row(3, "Brewery", 1.0, 10.0);
+        c.listed = true;
+        let rows = vec![a, b, c];
+        let state = StockMarketState::default();
+        let fav = BTreeSet::new();
+        let lines = listing_lines(&rows, &state, &fav);
+        let labels: Vec<String> = lines
+            .iter()
+            .map(|l| match l {
+                ListingLine::Section(t, n) => format!("{t} {n}"),
+                ListingLine::Row(r) => r.name.clone(),
+            })
+            .collect();
+        assert_eq!(labels, ["Listed 2", "Bakery", "Brewery", "Unlisted 1", "Mill"]);
+        let mut only_unlisted = StockMarketState::default();
+        only_unlisted.filter.search = "mill".into();
+        let lines = listing_lines(&rows, &only_unlisted, &fav);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], ListingLine::Section("Unlisted", 1));
     }
 }

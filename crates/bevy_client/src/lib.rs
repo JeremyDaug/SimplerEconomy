@@ -332,6 +332,10 @@ pub enum UiAction {
     StockCycleYield,
     /// Clear the Stock Market search and filters.
     StockClearFilters,
+    /// A pooled holders table row before it is bound to a holder.
+    StockHolderSlot(usize),
+    /// Open the details of a holder of the selected firm's shares.
+    StockHolder(sim_bridge::ActorKey),
 }
 
 /// Text fields the UI refreshes.
@@ -465,6 +469,7 @@ pub fn build_app() -> App {
     )
     .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, stock_market::refresh_stock_market).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
+    .add_systems(Update, stock_market::stock_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
@@ -1180,7 +1185,9 @@ fn on_button(
         | UiAction::StockCycleSector
         | UiAction::StockCycleCap
         | UiAction::StockCycleYield
-        | UiAction::StockClearFilters => {}
+        | UiAction::StockClearFilters
+        | UiAction::StockHolderSlot(_)
+        | UiAction::StockHolder(_) => {}
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
@@ -2857,6 +2864,12 @@ fn on_stock_button(
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
     }
+    // A global observer runs once per step of the bubble from a clicked
+    // label up through its button. Act only on the original target, so one
+    // click is one action.
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
     let mut entity = activate.entity;
     loop {
         if actions.get(entity).is_ok() {
@@ -2903,8 +2916,8 @@ fn on_stock_button(
         UiAction::StockFirm(firm) => stock.selected = Some(firm),
         UiAction::StockStarSlot(i) => {
             if let Some(s) = snapshot.stock.as_ref() {
-                let rows = stock_market::visible_rows(&s.rows, &stock, &prefs.favorites);
-                if let Some(r) = rows.get(i) {
+                let lines = stock_market::listing_lines(&s.rows, &stock, &prefs.favorites);
+                if let Some(stock_market::ListingLine::Row(r)) = lines.get(i) {
                     if !prefs.favorites.remove(&r.share_good) {
                         prefs.favorites.insert(r.share_good);
                     }
@@ -2925,6 +2938,20 @@ fn on_stock_button(
         UiAction::StockCycleCap => stock.cycle_cap(),
         UiAction::StockCycleYield => stock.cycle_yield(),
         UiAction::StockClearFilters => stock.clear_filters(),
+        UiAction::StockHolder(key) => {
+            // Open the holder's details in the Actor Summary, leaving the
+            // Stock Market screen.
+            stock.close();
+            focus.0 = stock_market::SearchTarget::None;
+            actors_screen.selected = Some(key);
+            actors_screen.open = true;
+            tech_tree.open = false;
+            foreign.close();
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
         UiAction::ForeignSearchFocus => focus.0 = stock_market::SearchTarget::Foreign,
         UiAction::ForeignToggleImported => foreign.filter.imported = !foreign.filter.imported,
         UiAction::ForeignToggleExported => foreign.filter.exported = !foreign.filter.exported,
