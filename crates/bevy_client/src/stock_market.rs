@@ -33,7 +33,7 @@ const ROW_ALT: u32 = 0xEFE8D8;
 const ACTIVE: u32 = 0xF1DFA8;
 const SELECTED: u32 = 0xE3D3A8;
 
-/// Rows kept in the listings pool.
+/// Rows the listings pool starts with; it grows when more lines are shown.
 pub const ROW_POOL: usize = 64;
 /// Holder lines kept in the side panel pool.
 pub const HOLDER_POOL: usize = 24;
@@ -546,6 +546,42 @@ fn chart_block(
 /// Strip labels, in order.
 const STRIP: [&str; 4] = ["Index (equal weight)", "Index change", "Volume today", "Listings"];
 
+/// # Spawn Listing Row
+///
+/// Spawns pooled listings row [i] under [list].
+fn spawn_listing_row(list: &mut ChildSpawnerCommands, i: usize) {
+        let bg = if i % 2 == 0 { CREAM } else { ROW_ALT };
+        list.spawn((
+            Button,
+            StockRowMark(i),
+            UiAction::StockRow(i),
+            Node { display: Display::None, align_items: AlignItems::Center, padding: UiRect::vertical(px(2)), flex_shrink: 0.0, ..default() },
+            BackgroundColor(hex(bg)),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Button,
+                UiAction::StockStarSlot(i),
+                Node { width: px(26), height: px(18), justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_shrink: 0.0, ..default() },
+            ))
+            .with_child((label("", 13.0, OCHRE), StockText::Star(i)));
+            for (c, (_, _, w, numeric)) in COLUMNS.iter().enumerate() {
+                row.spawn((
+                    Node {
+                        width: px(*w),
+                        flex_shrink: 0.0,
+                        justify_content: if *numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+                        padding: UiRect::horizontal(px(4)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    bevy::picking::Pickable::IGNORE,
+                ))
+                .with_child((label("", 12.0, INK), StockText::Cell(i, c), TextLayout::new(Justify::Left, LineBreak::NoWrap)));
+            }
+        });
+}
+
 /// # Spawn Screen
 ///
 /// Spawns the Stock Market screen skeleton.
@@ -656,36 +692,7 @@ fn spawn_screen(commands: &mut Commands, charts: &StockCharts) {
                         ))
                         .with_children(|list| {
                             for i in 0..ROW_POOL {
-                                let bg = if i % 2 == 0 { CREAM } else { ROW_ALT };
-                                list.spawn((
-                                    Button,
-                                    StockRowMark(i),
-                                    UiAction::StockRow(i),
-                                    Node { display: Display::None, align_items: AlignItems::Center, padding: UiRect::vertical(px(2)), flex_shrink: 0.0, ..default() },
-                                    BackgroundColor(hex(bg)),
-                                ))
-                                .with_children(|row| {
-                                    row.spawn((
-                                        Button,
-                                        UiAction::StockStarSlot(i),
-                                        Node { width: px(26), height: px(18), justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_shrink: 0.0, ..default() },
-                                    ))
-                                    .with_child((label("", 13.0, OCHRE), StockText::Star(i)));
-                                    for (c, (_, _, w, numeric)) in COLUMNS.iter().enumerate() {
-                                        row.spawn((
-                                            Node {
-                                                width: px(*w),
-                                                flex_shrink: 0.0,
-                                                justify_content: if *numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
-                                                padding: UiRect::horizontal(px(4)),
-                                                overflow: Overflow::clip(),
-                                                ..default()
-                                            },
-                                            bevy::picking::Pickable::IGNORE,
-                                        ))
-                                        .with_child((label("", 12.0, INK), StockText::Cell(i, c), TextLayout::new(Justify::Left, LineBreak::NoWrap)));
-                                    }
-                                });
+                                spawn_listing_row(list, i);
                             }
                         });
                     });
@@ -880,7 +887,7 @@ pub struct StockUi<'w, 's> {
     bridge: ResMut<'w, crate::sim_bridge::ThreadedSim>,
     roots: Query<'w, 's, Entity, With<StockRoot>>,
     texts: Query<'w, 's, (&'static StockText, &'static mut Text, &'static mut Node, &'static mut TextColor), (Without<StockHolderRow>, Without<StockHolderHeader>)>,
-    rows: Query<'w, 's, (&'static StockRowMark, &'static mut Node, &'static mut BackgroundColor, &'static mut UiAction), (Without<StockText>, Without<StockHolderRow>, Without<StockHolderHeader>)>,
+    rows: Query<'w, 's, (&'static StockRowMark, &'static mut Node, &'static mut BackgroundColor, &'static mut UiAction, &'static ChildOf), (Without<StockText>, Without<StockHolderRow>, Without<StockHolderHeader>)>,
     holder_rows: Query<'w, 's, (&'static StockHolderRow, &'static mut Node, &'static mut UiAction), (Without<StockRowMark>, Without<StockText>, Without<StockHolderHeader>)>,
     holder_header: Query<'w, 's, &'static mut Node, (With<StockHolderHeader>, Without<StockHolderRow>, Without<StockRowMark>, Without<StockText>)>,
     stars: Query<'w, 's, (&'static UiAction, &'static mut Node), (Without<StockRowMark>, Without<StockText>, With<Button>, Without<StockHolderRow>, Without<StockHolderHeader>)>,
@@ -995,7 +1002,22 @@ pub fn refresh_stock_market(mut commands: Commands, mut ui: StockUi, mut mem: Re
     let selected = ui.state.selected.filter(|f| s.rows.iter().any(|r| r.firm == *f));
 
     // Row pool: show the visible rows, hide the rest.
-    for (row, mut node, mut bg, mut action) in ui.rows.iter_mut() {
+    // Add pooled rows when the sections and firms outgrow the pool, so the
+    // Unlisted heading and every firm stay reachable.
+    let pool = ui.rows.iter().count();
+    if lines.len() > pool {
+        if let Some((_, _, _, _, parent)) = ui.rows.iter().next() {
+            let parent = parent.parent();
+            commands.entity(parent).with_children(|list| {
+                for i in pool..lines.len() {
+                    spawn_listing_row(list, i);
+                }
+            });
+            // Fill the new rows on the next frame.
+            mem.drawn = None;
+        }
+    }
+    for (row, mut node, mut bg, mut action, _) in ui.rows.iter_mut() {
         let i = row.0;
         match lines.get(i) {
             Some(ListingLine::Row(r)) => {
