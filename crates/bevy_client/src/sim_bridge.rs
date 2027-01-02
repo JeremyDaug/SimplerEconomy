@@ -1140,6 +1140,10 @@ pub struct SimSnapshot {
     pub stock_history: std::sync::Arc<crate::stock_data::StockHistory>,
     /// The Stock Market screen's data, built only while it is open.
     pub stock: Option<crate::stock_data::StockScreenSnapshot>,
+    /// Daily finance totals, carried from snapshot to snapshot.
+    pub finance_history: std::sync::Arc<crate::finance_data::FinanceHistory>,
+    /// The Finance screen's data, built only while it is open.
+    pub finance: Option<crate::finance_data::FinanceScreenSnapshot>,
     /// Active player firm id, if a player firm has been seeded.
     pub player_firm_id: Option<usize>,
     /// Progress of a New Game market warmup before the player firm is seeded.
@@ -1552,6 +1556,15 @@ impl SimSnapshot {
             foreign: None,
             stock_history: std::sync::Arc::new(stock_history),
             stock: None,
+            finance_history: std::sync::Arc::new({
+                let mut history = previous.map(|p| (*p.finance_history).clone()).unwrap_or_default();
+                if previous.is_some_and(|p| state.turn < p.day) {
+                    history = crate::finance_data::FinanceHistory::default();
+                }
+                history.record(state);
+                history
+            }),
+            finance: None,
             player_firm_id: state.player_firm,
             warmup: None,
             firm_history: std::sync::Arc::new(firm_history),
@@ -1591,6 +1604,19 @@ impl SimSnapshot {
     /// Market screen watches it, or clears it otherwise.
     pub fn attach_stock(&mut self, state: &PlayState, watching: bool) {
         self.stock = watching.then(|| self.stock_history.screen(state));
+    }
+
+    /// # Attach Finance
+    ///
+    /// Fills [SimSnapshot::finance] while the Finance screen watches it, or
+    /// clears the screen data otherwise. Daily totals are recorded when the
+    /// snapshot is captured.
+    pub fn attach_finance(&mut self, state: &PlayState, watching: bool) {
+        if watching {
+            self.finance = Some(self.finance_history.screen(state));
+        } else {
+            self.finance = None;
+        }
     }
 
     /// # Attach Detail
@@ -1960,6 +1986,9 @@ pub enum SimCommand {
     /// Watch the stock market (true) or stop (false). While watched,
     /// each published snapshot carries the Stock Market screen's data.
     WatchStock(bool),
+    /// Watch the finance screen (true) or stop (false). While watched,
+    /// each published snapshot carries the Finance screen's data.
+    WatchFinance(bool),
     /// Watch one selected tech (None stops). The next snapshot carries its
     /// research and holders, even while paused.
     WatchTech(Option<usize>),
@@ -2099,7 +2128,7 @@ impl SimBridge {
                 }
                 stub @ SimCommand::Debug(_) => self.deferred.push(stub),
                 // Inspection and view watching are tracked by the worker thread.
-                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchStock(_) | SimCommand::WatchTech(_) | SimCommand::WatchFirm(_) => {}
+                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchStock(_) | SimCommand::WatchFinance(_) | SimCommand::WatchTech(_) | SimCommand::WatchFirm(_) => {}
             }
         }
         replaced
@@ -2348,6 +2377,7 @@ impl ThreadedSim {
             | SimCommand::InspectGood(_)
             | SimCommand::WatchForeign(_)
             | SimCommand::WatchStock(_)
+            | SimCommand::WatchFinance(_)
             | SimCommand::WatchTech(_)
             | SimCommand::WatchFirm(_) => {}
         }
@@ -2456,12 +2486,14 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
     let mut inspected: Option<usize> = None;
     let mut watching_foreign = false;
     let mut watching_stock = false;
+    let mut watching_finance = false;
     let mut watched_tech: Option<usize> = None;
     let mut watched_firm: Option<usize> = None;
     let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
     snapshot.attach_detail(&bridge.state, inspected);
     snapshot.attach_foreign(&bridge.state, watching_foreign);
     snapshot.attach_stock(&bridge.state, watching_stock);
+    snapshot.attach_finance(&bridge.state, watching_finance);
     snapshot.attach_tech_details(&bridge.state, watched_tech);
     snapshot.attach_firm(&bridge.state, watched_firm);
     bridge.stamp(&mut snapshot, applied);
@@ -2512,6 +2544,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_stock(&bridge.state, watching_stock);
+                snapshot.attach_finance(&bridge.state, watching_finance);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
             }
             if let SimCommand::WatchTech(tech) = command {
@@ -2533,6 +2566,12 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 watching_stock = watch;
                 // Refresh the stock data right away, even while paused.
                 snapshot.attach_stock(&bridge.state, watching_stock);
+                snapshot.attach_finance(&bridge.state, watching_finance);
+            }
+            if let SimCommand::WatchFinance(watch) = command {
+                watching_finance = watch;
+                // Refresh the finance data right away, even while paused.
+                snapshot.attach_finance(&bridge.state, watching_finance);
             }
             bridge.send(command);
             let was_replaced = bridge.apply();
@@ -2544,6 +2583,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_stock(&bridge.state, watching_stock);
+                snapshot.attach_finance(&bridge.state, watching_finance);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
                 snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
@@ -2557,6 +2597,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_stock(&bridge.state, watching_stock);
+                snapshot.attach_finance(&bridge.state, watching_finance);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
                 snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
@@ -2574,6 +2615,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             snapshot.attach_detail(&bridge.state, inspected);
             snapshot.attach_foreign(&bridge.state, watching_foreign);
             snapshot.attach_stock(&bridge.state, watching_stock);
+            snapshot.attach_finance(&bridge.state, watching_finance);
             snapshot.attach_tech_details(&bridge.state, watched_tech);
             snapshot.attach_firm(&bridge.state, watched_firm);
             bridge.stamp(&mut snapshot, applied);
@@ -2602,6 +2644,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             snapshot.attach_detail(&bridge.state, inspected);
             snapshot.attach_foreign(&bridge.state, watching_foreign);
             snapshot.attach_stock(&bridge.state, watching_stock);
+            snapshot.attach_finance(&bridge.state, watching_finance);
             snapshot.attach_tech_details(&bridge.state, watched_tech);
             snapshot.attach_firm(&bridge.state, watched_firm);
             bridge.stamp(&mut snapshot, applied);
@@ -2622,6 +2665,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_stock(&bridge.state, watching_stock);
+                snapshot.attach_finance(&bridge.state, watching_finance);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
                 snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
@@ -2642,6 +2686,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             snapshot.attach_detail(&bridge.state, inspected);
             snapshot.attach_foreign(&bridge.state, watching_foreign);
             snapshot.attach_stock(&bridge.state, watching_stock);
+            snapshot.attach_finance(&bridge.state, watching_finance);
             snapshot.attach_tech_details(&bridge.state, watched_tech);
             snapshot.attach_firm(&bridge.state, watched_firm);
             bridge.stamp(&mut snapshot, applied);

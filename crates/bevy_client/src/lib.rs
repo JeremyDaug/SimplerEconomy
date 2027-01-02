@@ -12,6 +12,8 @@ pub mod foreign_exchange;
 pub mod stock_data;
 pub mod stock_market;
 pub mod stock_overview_data;
+pub mod finance_data;
+pub mod finance;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -339,6 +341,10 @@ pub enum UiAction {
     StockCycleYield,
     /// Clear the Stock Market search and filters.
     StockClearFilters,
+    /// Open or close the Finance screen.
+    ToggleFinance,
+    /// Leave the Finance screen.
+    CloseFinance,
     /// A pooled holders table row before it is bound to a holder.
     StockHolderSlot(usize),
     /// Open the details of a holder of the selected firm's shares.
@@ -438,7 +444,7 @@ pub fn build_app() -> App {
     .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, stock_market::setup_stock_market, player_firm::setup_player_firm, spawn_initial_lens).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, finance::setup_finance, stock_market::setup_stock_market, player_firm::setup_player_firm, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
@@ -446,6 +452,7 @@ pub fn build_app() -> App {
     .add_observer(on_extra_ui_button)
     .add_observer(on_foreign_button)
     .add_observer(on_stock_button)
+    .add_observer(on_finance_button)
     .add_observer(player_firm::on_firm_button)
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
@@ -474,7 +481,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
@@ -676,6 +683,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
             spawn_button(p, "Foreign Exchange", UiAction::ToggleForeign, true, 180.0);
             spawn_button(p, "Stock Market", UiAction::ToggleStock, true, 140.0);
+            spawn_button(p, "Finance", UiAction::ToggleFinance, true, 100.0);
             spawn_button(p, "My Firm", UiAction::TogglePlayerFirm, true, 110.0);
         });
 
@@ -1181,6 +1189,8 @@ fn on_button(
         | UiAction::ForeignClearFilters
         | UiAction::ToggleStock
         | UiAction::CloseStock
+        | UiAction::ToggleFinance
+        | UiAction::CloseFinance
         | UiAction::StockSort(_)
         | UiAction::StockRow(_)
         | UiAction::StockFirm(_)
@@ -1230,6 +1240,15 @@ fn on_button(
     }
 }
 
+
+/// Stock Market and Finance screen state, grouped so [handle_keys] stays
+/// within Bevy's system parameter limit.
+#[derive(bevy::ecs::system::SystemParam)]
+struct ScreenStates<'w> {
+    stock: ResMut<'w, stock_market::StockMarketState>,
+    finance: ResMut<'w, finance::FinanceState>,
+}
+
 fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
@@ -1242,7 +1261,7 @@ fn handle_keys(
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
-    mut stock: ResMut<stock_market::StockMarketState>,
+    mut screens: ScreenStates,
     mut search_focus: ResMut<stock_market::SearchFocus>,
     mut player_firm: ResMut<player_firm::PlayerFirmState>,
     popout_windows: Query<&Window, With<player_firm::FirmPopoutWindow>>,
@@ -1298,14 +1317,19 @@ fn handle_keys(
         foreign.close();
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) && playing && stock.open {
+    if keys.just_pressed(KeyCode::Escape) && playing && screens.finance.open {
+        // Then the Finance screen returns to the view under it.
+        screens.finance.close();
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && screens.stock.open {
         // Escape first leaves the Stock Market search box, then the screen.
         if search_focus.0 == stock_market::SearchTarget::Stock {
             search_focus.0 = stock_market::SearchTarget::None;
             return;
         }
         // Then the Stock Market screen returns to the view under it.
-        stock.close();
+        screens.stock.close();
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open && firm_focused {
@@ -2991,5 +3015,77 @@ fn on_stock_button(
                 focus.0 = stock_market::SearchTarget::None;
             }
         }
+    }
+}
+
+fn on_finance_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mode: Res<State<AppMode>>,
+    mut finance: ResMut<finance::FinanceState>,
+    mut stock: ResMut<stock_market::StockMarketState>,
+    mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
+    mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut bridge: ResMut<ThreadedSim>,
+) {
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    // A global observer runs once per step of the bubble from a clicked
+    // label up through its button. Act only on the original target, so one
+    // click is one action.
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
+    let mut entity = activate.entity;
+    loop {
+        if actions.get(entity).is_ok() {
+            break;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::ToggleFinance => {
+            if finance.open {
+                finance.close();
+            } else if *mode.get() == AppMode::Playing {
+                finance.open_screen();
+                stock.close();
+                foreign.close();
+                if !player_firm.detached {
+                    player_firm.close();
+                }
+                tech_tree.open = false;
+                actors_screen.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::CloseFinance => finance.close(),
+        UiAction::ToggleStock
+        | UiAction::ToggleForeign
+        | UiAction::CloseForeign
+        | UiAction::CloseStock
+        | UiAction::TogglePlayerFirm
+        | UiAction::CrumbHex
+        | UiAction::CrumbLens
+        | UiAction::MainMenu
+        | UiAction::ToggleTechTree
+        | UiAction::ToggleActors => {
+            if finance.open {
+                finance.close();
+            }
+        }
+        _ => {}
     }
 }

@@ -407,7 +407,7 @@ impl ModuleKind {
         match self {
             ModuleKind::DomesticMerchant => "Domestic merchant",
             ModuleKind::BorderMerchant => "Border merchant",
-            ModuleKind::Bank => "Bank",
+            ModuleKind::Bank => "Savings Bank",
         }
     }
     fn matches(self, m: &EconomicModule) -> bool {

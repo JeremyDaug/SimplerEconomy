@@ -63,6 +63,7 @@ mod management_phase;
 mod market_phase;
 mod production;
 mod share_registry;
+mod finance_labor;
 #[cfg(test)]
 mod management_tests;
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
+pub use finance_labor::allocate_finance_labor;
 pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};
 pub use production::ProductionLine;
 pub use share_registry::{
@@ -132,7 +134,7 @@ impl EconomicModuleKind {
             Self::Production => "Production",
             Self::DomesticMerchant => "Domestic Merchant",
             Self::BorderMerchant => "Border Merchant",
-            Self::Bank => "Bank",
+            Self::Bank => "Savings Bank",
             Self::ShareRegistry => "Share Registry",
         }
     }

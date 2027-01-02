@@ -41,6 +41,52 @@ fn firm_bank(firm: &Firm) -> Option<&Bank> {
     })
 }
 
+
+/// # Actor Index
+///
+/// Slice positions of pops and live firms by actor id, built once per bank
+/// day so bank transfers and lookups do not scan every actor.
+///
+/// A pop id maps to its first position. A firm id maps to its first live
+/// position, the same firm a scan for that id that is not dead finds.
+struct ActorIndex {
+    pops: crate::game::util::HashMap<usize, usize>,
+    firms: crate::game::util::HashMap<usize, usize>,
+}
+
+impl ActorIndex {
+    /// # Build
+    ///
+    /// Indexes `pops` and the live firms in `firms` by id. Returns the index.
+    fn build(pops: &[Pop], firms: &[Firm]) -> Self {
+        let mut pop_at = crate::game::util::HashMap::default();
+        for (at, pop) in pops.iter().enumerate() {
+            pop_at.entry(pop.id).or_insert(at);
+        }
+        let mut firm_at = crate::game::util::HashMap::default();
+        for (at, firm) in firms.iter().enumerate() {
+            if !firm.is_dead() {
+                firm_at.entry(firm.id).or_insert(at);
+            }
+        }
+        Self { pops: pop_at, firms: firm_at }
+    }
+
+    /// # Pop Position
+    ///
+    /// Position of pop `id` in the pop slice, or None.
+    fn pop(&self, id: usize) -> Option<usize> {
+        self.pops.get(&id).copied()
+    }
+
+    /// # Live Firm Position
+    ///
+    /// Position of live firm `id` in the firm slice, or None.
+    fn firm(&self, id: usize) -> Option<usize> {
+        self.firms.get(&id).copied()
+    }
+}
+
 /// Transfers `amount` of `coin` from `firms[bank_idx]` to `recipient`.
 /// Returns the actual coin transferred.
 fn transfer_from_bank(
@@ -50,13 +96,14 @@ fn transfer_from_bank(
     amount: f64,
     pops: &mut [Pop],
     firms: &mut [Firm],
+    index: &ActorIndex,
 ) -> f64 {
     if amount <= BANK_MIN_AMOUNT || !amount.is_finite() {
         return 0.0;
     }
     match recipient {
         Actor::Pop(pid) => {
-            let Some(pop) = pops.iter_mut().find(|p| p.id == pid) else {
+            let Some(pop) = index.pop(pid).map(|at| &mut pops[at]) else {
                 return 0.0;
             };
             let paid = firms[bank_idx].release_good(coin, amount);
@@ -66,7 +113,7 @@ fn transfer_from_bank(
             paid
         }
         Actor::Firm(fid) => {
-            let Some(other_idx) = firms.iter().position(|f| f.id == fid && !f.is_dead()) else {
+            let Some(other_idx) = index.firm(fid) else {
                 return 0.0;
             };
             if other_idx == bank_idx {
@@ -91,13 +138,14 @@ fn transfer_to_bank(
     amount: f64,
     pops: &mut [Pop],
     firms: &mut [Firm],
+    index: &ActorIndex,
 ) -> f64 {
     if amount <= BANK_MIN_AMOUNT || !amount.is_finite() {
         return 0.0;
     }
     match payer {
         Actor::Pop(pid) => {
-            let Some(pop) = pops.iter_mut().find(|p| p.id == pid) else {
+            let Some(pop) = index.pop(pid).map(|at| &mut pops[at]) else {
                 return 0.0;
             };
             let take = amount.min(pop.holding(coin)).max(0.0);
@@ -109,7 +157,7 @@ fn transfer_to_bank(
             take
         }
         Actor::Firm(fid) => {
-            let Some(other_idx) = firms.iter().position(|f| f.id == fid && !f.is_dead()) else {
+            let Some(other_idx) = index.firm(fid) else {
                 return 0.0;
             };
             if other_idx == bank_idx {
@@ -197,6 +245,7 @@ fn deposit_spare(
     market: &mut Market,
     pops: &mut [Pop],
     firms: &mut [Firm],
+    index: &ActorIndex,
 ) {
     let mut order: Vec<usize> = (0..slots.len()).collect();
     order.sort_by(|&a, &b| {
@@ -217,7 +266,7 @@ fn deposit_spare(
             continue;
         }
         let offer = want.min(slot.room);
-        let actual = transfer_to_bank(slot.idx, actor, coin, offer, pops, firms);
+        let actual = transfer_to_bank(slot.idx, actor, coin, offer, pops, firms, &index);
         if actual > 0.0 {
             if let Some(bank) = firm_bank_mut(&mut firms[slot.idx]) {
                 *bank.deposits.entry(actor).or_insert(0.0) += actual;
@@ -264,6 +313,7 @@ fn early_paydown(
     bank_indices: &[usize],
     pops: &mut [Pop],
     firms: &mut [Firm],
+    index: &ActorIndex,
 ) {
     // Each borrower's loans as (rate, bank firm id, bank index, loan index).
     let mut owed: BTreeMap<Actor, Vec<(f64, usize, usize, usize)>> = BTreeMap::new();
@@ -280,14 +330,14 @@ fn early_paydown(
     let mut touched: Vec<usize> = Vec::new();
     for (actor, mut loans) in owed {
         let (spare, aggression) = match actor {
-            Actor::Pop(pid) => match pops.iter().find(|p| p.id == pid) {
+            Actor::Pop(pid) => match index.pop(pid).map(|at| &pops[at]) {
                 Some(p) => (
                     (p.holding(coin) - p.day_savings(market) * BANK_POP_DEPOSIT_BUFFER_DAYS).max(0.0),
                     p.personality.aggression,
                 ),
                 None => continue,
             },
-            Actor::Firm(fid) => match firms.iter().find(|f| f.id == fid && !f.is_dead() && !f.is_bank()) {
+            Actor::Firm(fid) => match index.firm(fid).map(|at| &firms[at]).filter(|f| !f.is_bank()) {
                 Some(f) => {
                     let keep = f.reserve_target * BANK_FIRM_DEPOSIT_BUFFER_MULT
                         + f.line_fund
@@ -311,7 +361,7 @@ fn early_paydown(
             let Some(principal) = firm_bank(&firms[bank_idx]).and_then(|b| b.loans.get(loan_idx)).map(|l| l.principal) else {
                 continue;
             };
-            let paid = transfer_to_bank(bank_idx, actor, coin, budget.min(principal), pops, firms);
+            let paid = transfer_to_bank(bank_idx, actor, coin, budget.min(principal), pops, firms, &index);
             if paid <= 0.0 {
                 continue;
             }
@@ -383,6 +433,8 @@ fn bank_day(
     if bank_indices.is_empty() {
         return;
     }
+    // Positions of pops and live firms, so transfers look actors up by id.
+    let index = ActorIndex::build(pops, firms);
     bank_indices.sort_by_key(|&idx| firms[idx].id);
 
     // Reset daily net at the start of each bank's day, then settle overhead:
@@ -402,7 +454,13 @@ fn bank_day(
         let credit = firm_bank(&firms[idx]).map_or(0.0, |b| b.clerical_credit);
         let on_hand = clerical.map_or(0.0, |g| firms[idx].release_good(g, f64::MAX));
         let available = credit + on_hand;
-        let clerical_used = if clerical.is_some() { available.min(clerical_need) } else { 0.0 };
+        let clerical_used = if clerical.is_some() {
+            // One claimant today, so the shared allocator gives the bank the
+            // smaller of the available clerical work and its need, as before.
+            super::finance_labor::allocate_finance_labor(available, &[clerical_need]).0[0]
+        } else {
+            0.0
+        };
         let met = if clerical.is_some() && clerical_need > 0.0 { (clerical_used / clerical_need).min(1.0) } else { 1.0 };
         if let Some(bank) = firm_bank_mut(&mut firms[idx]) {
             bank.day_net -= paid;
@@ -431,18 +489,18 @@ fn bank_day(
                 continue;
             }
             let short = match actor {
-                Actor::Pop(pid) => pops
-                    .iter()
-                    .find(|p| p.id == pid)
+                Actor::Pop(pid) => index
+                    .pop(pid)
+                    .map(|at| &pops[at])
                     .map(|p| {
                         let need = p.day_savings(market) * BANK_POP_WITHDRAW_DAYS;
                         let shortfall = (need - p.holding(coin)).max(0.0);
                         shortfall.max(rate_withdrawal(bank_rate, pop_min_deposit_rate(p), bal))
                     })
                     .unwrap_or(0.0),
-                Actor::Firm(fid) if fid != bank_id => firms
-                    .iter()
-                    .find(|f| f.id == fid && !f.is_dead())
+                Actor::Firm(fid) if fid != bank_id => index
+                    .firm(fid)
+                    .map(|at| &firms[at])
                     .map(|f| {
                         let need = f.reserve_target + f.line_fund + f.plan.fund + f.day_cost().unwrap_or(0.0);
                         let shortfall = (need - f.holding(coin)).max(0.0);
@@ -486,7 +544,7 @@ fn bank_day(
         let ratio = (avail / total_req).min(1.0);
         for (actor, req) in queue {
             let pay = (req * ratio).min(firms[bank_idx].holding(coin));
-            let actual = transfer_from_bank(bank_idx, actor, coin, pay, pops, firms);
+            let actual = transfer_from_bank(bank_idx, actor, coin, pay, pops, firms, &index);
             if actual > 0.0 {
                 if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
                     if let Some(bal) = bank.deposits.get_mut(&actor) {
@@ -510,7 +568,7 @@ fn bank_day(
     // -----------------------------------------------------------------------
     // 1b. Early paydown (spare coin of borrowers, before it is deposited)
     // -----------------------------------------------------------------------
-    early_paydown(market, factuals, coin, &bank_indices, pops, firms);
+    early_paydown(market, factuals, coin, &bank_indices, pops, firms, &index);
 
     // -----------------------------------------------------------------------
     // 2. Deposits (spare coin from pops and non-bank firms)
@@ -549,7 +607,7 @@ fn bank_day(
         pop_deposits.sort_by_key(|(id, _, _)| *id);
         let rep_weight = factuals.config.relations.bank_depositor_rep_weight;
         for (pid, dep, min_rate) in pop_deposits {
-            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms, &index);
         }
 
         // Non-bank firm deposits (sorted by firm id).
@@ -569,7 +627,7 @@ fn bank_day(
             .collect();
         firm_deposits.sort_by_key(|(id, _, _)| *id);
         for (fid, dep, min_rate) in firm_deposits {
-            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms, &index);
         }
     }
 
@@ -589,7 +647,7 @@ fn bank_day(
             loan.age = loan.age.saturating_add(1);
             let interest_due = loan.principal * loan.rate;
             let total_due = (loan.principal + interest_due).min(loan.daily_payment.max(interest_due));
-            let paid = transfer_to_bank(bank_idx, loan.borrower, coin, total_due, pops, firms);
+            let paid = transfer_to_bank(bank_idx, loan.borrower, coin, total_due, pops, firms, &index);
             let int_paid = paid.min(interest_due);
             let prin_paid = (paid - int_paid).max(0.0).min(loan.principal);
             loan.principal = (loan.principal - prin_paid).max(0.0);
@@ -701,7 +759,7 @@ fn bank_day(
             let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(1.0).min(lendable);
             let grant = want.min(single_cap);
-            let actual = transfer_from_bank(bank_idx, Actor::Firm(fid), coin, grant, pops, firms);
+            let actual = transfer_from_bank(bank_idx, Actor::Firm(fid), coin, grant, pops, firms, &index);
             if actual > BANK_MIN_AMOUNT {
                 if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
                     bank.loans.push(Loan::new(Actor::Firm(fid), actual, rate, LOAN_DEFAULT_TERM_DAYS));
@@ -750,7 +808,7 @@ fn bank_day(
             let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(0.5).min(lendable);
             let grant = want.min(single_cap);
-            let actual = transfer_from_bank(bank_idx, Actor::Pop(pid), coin, grant, pops, firms);
+            let actual = transfer_from_bank(bank_idx, Actor::Pop(pid), coin, grant, pops, firms, &index);
             if actual > BANK_MIN_AMOUNT {
                 if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
                     bank.loans.push(Loan::new(Actor::Pop(pid), actual, rate, LOAN_DEFAULT_TERM_DAYS));
@@ -792,7 +850,7 @@ fn bank_day(
                 if interest <= BANK_MIN_AMOUNT {
                     continue;
                 }
-                let actual = transfer_from_bank(bank_idx, actor, coin, interest, pops, firms);
+                let actual = transfer_from_bank(bank_idx, actor, coin, interest, pops, firms, &index);
                 paid_total += actual;
                 // If actor was not found in the market slice, capitalize into its book balance.
                 let rem = (interest - actual).max(0.0);

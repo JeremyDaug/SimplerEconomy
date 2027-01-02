@@ -927,7 +927,7 @@ pub fn capture_firm_screen(
                 modules.push(ModuleRowSnapshot {
                     module_index: idx,
                     kind: EconomicModuleKind::Bank,
-                    title: "Bank".into(),
+                    title: "Savings Bank".into(),
                     summary,
                     detail: ModuleDetailSnapshot::Bank(BankModuleSnapshot {
                         enabled: bk.enabled,
