@@ -715,14 +715,14 @@ pub fn found_group_firm(
 
     match module_kind {
         GroupModuleKind::DomesticMerchant => {
-            group.econ_modules.push(EconomicModule::new_domestic_merchant());
+            let _ = crate::game::econ_module::try_add_module(&mut group, EconomicModule::new_domestic_merchant());
         }
         GroupModuleKind::BorderMerchant => {
             let idle = market.external.as_ref().map_or(0, |e| e.merchant_idle_days);
-            group.econ_modules.push(EconomicModule::new_border_merchant(idle));
+            let _ = crate::game::econ_module::try_add_module(&mut group, EconomicModule::new_border_merchant(idle));
         }
         GroupModuleKind::Bank => {
-            group.econ_modules.push(EconomicModule::new_bank());
+            let _ = crate::game::econ_module::try_add_module(&mut group, EconomicModule::new_bank());
         }
     }
 

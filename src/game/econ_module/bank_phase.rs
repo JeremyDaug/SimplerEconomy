@@ -927,19 +927,9 @@ fn bank_day(
                 bank.day_net -= paid_total;
             }
         } else {
-            // Cash-tight: capitalize interest into depositor book balances (never mints coin).
-            if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-                let mut cap_total = 0.0;
-                for (actor, bal) in depositors {
-                    let interest = bal * rate;
-                    if interest > BANK_MIN_AMOUNT {
-                        *bank.deposits.entry(actor).or_insert(0.0) += interest;
-                        cap_total += interest;
-                    }
-                }
-                bank.stats.interest_paid += cap_total;
-                bank.day_net -= cap_total;
-            }
+            // Cash-tight: do not capitalize interest into the deposit book.
+            // Capitalizing grew claims the bank could not pay and compounded them.
+            let _ = depositors;
         }
     }
 

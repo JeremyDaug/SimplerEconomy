@@ -706,6 +706,12 @@ impl Market {
                             }
                         }
                         let paid_wage_bill = crate::game::market::deals::scale_registry_bill(wage_bill, payout_scale, false, &mut withheld);
+                        let paid_wage_bill = {
+                            let coin = self.principal().unwrap_or(0);
+                            let cash = firms[firm_at].holding(coin);
+                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
+                            paid_wage_bill.min((cash - shield).max(0.0))
+                        };
                         let wage = pay_tender(
                             &mut firms[firm_at],
                             &mut pops[pop_at],
@@ -719,11 +725,18 @@ impl Market {
                         if wage > 0.0 {
                             self.record_event(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
                         }
+                        let dividend_bill = crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld);
+                        let dividend_bill = {
+                            let coin = self.principal().unwrap_or(0);
+                            let cash = firms[firm_at].holding(coin);
+                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
+                            dividend_bill.min((cash - shield).max(0.0))
+                        };
                         let dividend = pay_tender(
                             &mut firms[firm_at],
                             &mut pops[pop_at],
                             &tender,
-                            crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld),
+                            dividend_bill,
                             &mut paid,
                         );
                         firms[firm_at].budget.dividend += dividend;
@@ -967,6 +980,16 @@ impl Market {
         for firm in firms.iter_mut() {
             firm.clear_sold();
             offers.extend(firm.post_sale_offers(factuals));
+        }
+        if let Some(coin) = self.principal() {
+            for firm in firms.iter_mut() {
+                let Some(bank) = firm.bank() else { continue };
+                let cash = firm.holding(coin);
+                let shield = bank.reserve_need(cash);
+                if let Some(row) = firm.property.get_mut(&coin) {
+                    row.reserve = row.reserve.max(shield).min(row.quantity.max(0.0));
+                }
+            }
         }
         // An auctioned good never reaches the open market, and neither does an
         // untradeable good, such as a skill: its holders keep it, and it has no

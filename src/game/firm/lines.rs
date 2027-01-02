@@ -86,7 +86,8 @@ impl Firm {
     /// [`crate::game::econ_module::EconomicModule::Production`] module. Returns
     /// nothing.
     pub fn add_production_line(&mut self, line: ProductionLine) {
-        self.econ_modules.push(crate::game::econ_module::EconomicModule::new_production(line));
+        let module = crate::game::econ_module::EconomicModule::new_production(line);
+        let _ = crate::game::econ_module::try_add_module(self, module);
     }
 
     /// # Remove Production Line

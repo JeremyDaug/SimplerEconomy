@@ -1295,8 +1295,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                 }
             };
             if let Some(firm) = state.actors.firms.get_mut(firm_id) {
-                firm.econ_modules.push(new_mod);
-                true
+                simpler_economy::game::econ_module::try_add_module(firm, new_mod)
             } else {
                 false
             }
@@ -1321,9 +1320,13 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             if *module_index >= firm.econ_modules.len() {
                 return false;
             }
-            // Refuse to remove a bank with unsettled deposits/loans.
-            if firm.econ_modules[*module_index].has_unsettled_obligations() {
-                return false;
+            if let EconomicModule::Bank(bank) = &mut firm.econ_modules[*module_index] {
+                if bank.has_unsettled_obligations() || bank.closing {
+                    bank.closing = true;
+                    bank.drop_requested = true;
+                    bank.enabled = false;
+                    return true;
+                }
             }
             firm.econ_modules.remove(*module_index);
             true

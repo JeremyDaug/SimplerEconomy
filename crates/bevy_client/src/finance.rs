@@ -584,26 +584,32 @@ fn draw_chart(series: &[BankDaySample], lines: &[Series]) -> (Canvas, (f64, f64)
         return (c, (0.0, 1.0));
     }
     let mut hi = 0.0f64;
+    let mut lo = 0.0f64;
     for s in series {
         for line in lines {
             let v = (line.2)(s);
             if v.is_finite() {
                 hi = hi.max(v);
+                lo = lo.min(v);
             }
         }
     }
-    let bounds = nice_bounds(0.0, hi, true);
-    let bounds = (0.0, bounds.1.max(0.0));
+    let bounds = nice_bounds(lo, hi, true);
+    let bounds = (bounds.0.min(0.0), bounds.1.max(0.0));
     let (left, right, top, bottom) = (l + 4.0, w - r - 4.0, t + 4.0, h - b);
     let first = series[0].day;
     let last = series[series.len() - 1].day;
+    if bounds.0 < 0.0 && bounds.1 > bounds.0 {
+        let zy = value_y(0.0, bounds.0, bounds.1, top, bottom);
+        c.line(left, zy, right, zy, 1.2, INK, 1.0);
+    }
     for &(_, color, read, dashed) in lines {
         let pts: Vec<(f32, f32)> = series
             .iter()
             .map(|s| {
                 let x = if last > first { left + (right - left) * (s.day - first) as f32 / (last - first) as f32 } else { (left + right) / 2.0 };
                 let v = read(s);
-                let y = if bounds.1 <= 0.0 { bottom } else { value_y(if v.is_finite() { v.max(0.0) } else { 0.0 }, bounds.0, bounds.1, top, bottom) };
+                let y = if bounds.1 <= bounds.0 { bottom } else { value_y(if v.is_finite() { v } else { 0.0 }, bounds.0, bounds.1, top, bottom) };
                 (x, y)
             })
             .collect();
@@ -641,12 +647,15 @@ struct RenderedChart {
 fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: &mut Assets<Image>) -> Vec<RenderedChart> {
     let Some(bank) = selected_bank(f, state) else { return Vec::new() };
     let series = f.bank_history.series(bank.firm);
-    let charts: [(&str, Vec<Series>, bool); 6] = [
-        ("Deposits", vec![("Deposits", SLATE, |s| s.deposits, false)], false),
-        ("Loans", vec![("Loans", SLATE, |s| s.loans, false)], false),
+    let charts: [(&str, Vec<Series>, bool); 4] = [
         (
-            "Cash and required reserves",
-            vec![("Cash", SLATE, |s| s.cash, false), ("Required reserves", TERRACOTTA, |s| s.required_reserves, true)],
+            "Cash, deposits, loans, and cash available for lending",
+            vec![
+                ("Cash", SLATE, |s| s.cash, false),
+                ("Deposits", SAGE, |s| s.deposits, false),
+                ("Loans", OCHRE, |s| s.loans, false),
+                ("Available for lending", TERRACOTTA, |s| s.cash - s.required_reserves, true),
+            ],
             false,
         ),
         ("Arrears", vec![("Loan principal in arrears", TERRACOTTA, |s| s.arrears, false)], false),
@@ -776,14 +785,17 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
 /// Draws market-wide charts from the bounded bank history.
 fn render_market_charts(f: &FinanceScreenSnapshot, images: &mut Assets<Image>) -> Vec<RenderedChart> {
     let series = f.bank_history.market_series();
-    let charts: [(&str, Vec<Series>, bool); 7] = [
-        ("Total deposits", vec![("Deposits", SLATE, |s| s.deposits, false)], false),
+    let charts: [(&str, Vec<Series>, bool); 5] = [
         (
-            "Total bank cash and required reserves",
-            vec![("Cash", SLATE, |s| s.cash, false), ("Required reserves", TERRACOTTA, |s| s.required_reserves, true)],
+            "Cash, deposits, loans, and cash available for lending",
+            vec![
+                ("Cash", SLATE, |s| s.cash, false),
+                ("Deposits", SAGE, |s| s.deposits, false),
+                ("Loans", OCHRE, |s| s.loans, false),
+                ("Available for lending", TERRACOTTA, |s| s.cash - s.required_reserves, true),
+            ],
             false,
         ),
-        ("Total outstanding loans", vec![("Loans", SLATE, |s| s.loans, false)], false),
         ("Total arrears", vec![("Loan principal in arrears", TERRACOTTA, |s| s.arrears, false)], false),
         ("Outstanding loan count", vec![("Loans", SLATE, |s| s.loan_count as f64, false)], false),
         (

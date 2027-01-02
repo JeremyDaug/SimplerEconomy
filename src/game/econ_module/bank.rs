@@ -347,6 +347,8 @@ pub struct Bank {
     pub rates_auto: bool,
     /// True while this bank is winding down its accounts.
     pub closing: bool,
+    /// True when the module itself was dropped and should be removed once its books are zero.
+    pub drop_requested: bool,
     /// Days spent closing.
     pub closing_days: u32,
     /// Turn on which closure last advanced, so later liquidations the same day do not advance it again.
@@ -391,6 +393,7 @@ impl Bank {
             fulfillment: 1.0,
             rates_auto: false,
             closing: false,
+            drop_requested: false,
             closing_days: 0,
             closure_step_turn: u64::MAX,
             loans_sold: 0.0,
@@ -533,7 +536,19 @@ impl Bank {
 
     /// Deposits this bank can still accept today (zero when full).
     pub fn deposit_room(&self, cash: f64, bonds_held: f64) -> f64 {
-        (self.deposit_capacity(cash, bonds_held) - self.total_deposits()).max(0.0)
+        let deposits = self.total_deposits();
+        if self.closing || !self.enabled {
+            return 0.0;
+        }
+        // Do not take deposits the bank cannot use: no earning assets and the
+        // seed pool is already filled, or the host no longer holds the deposits.
+        if self.total_loans() <= BANK_MIN_AMOUNT && bonds_held <= BANK_MIN_AMOUNT && deposits >= BANK_SEED_DEPOSIT_MIN {
+            return 0.0;
+        }
+        if deposits > BANK_MIN_AMOUNT && cash + 1e-9 < deposits {
+            return 0.0;
+        }
+        (self.deposit_capacity(cash, bonds_held) - deposits).max(0.0)
     }
 
     /// Daily interest rate this bank requires to buy sovereign bonds.
@@ -601,12 +616,14 @@ impl Bank {
         let full = deposits > BANK_MIN_AMOUNT && deposits >= capacity * BANK_DEPOSIT_FULL_SHARE;
         let bleeding = self.day_net < -BANK_MIN_AMOUNT;
 
-        if pending > BANK_MIN_AMOUNT || (deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10)) {
-            // Tight liquidity: attract deposits and ration credit.
-            // Queued withdrawals raise the loan rate a full step, mere thin
-            // reserves only half a step, so brief squeezes do not ratchet it.
+        if pending > BANK_MIN_AMOUNT {
+            // Rate increases are only for liquidity shortfalls from withdrawals.
             self.deposit_rate += BANK_RATE_STEP;
-            self.loan_rate += if pending > BANK_MIN_AMOUNT { BANK_RATE_STEP } else { BANK_RATE_STEP * 0.5 };
+            self.loan_rate += BANK_RATE_STEP;
+        } else if deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10) {
+            // Thin reserves without queued withdrawals ration credit, but do not
+            // raise the deposit rate.
+            self.loan_rate += BANK_RATE_STEP * 0.5;
         } else if full {
             // Too many deposits for the book to carry: signal depositors to
             // leave (down to zero, where every actor's minimum rate trips).
@@ -649,6 +666,18 @@ impl Bank {
             self.loan_rate = BANK_INITIAL_LOAN_RATE;
         }
         self.deposit_rate = self.deposit_rate.max(BANK_MIN_DEPOSIT_RATE);
+        let income = self.total_loans().max(0.0) * self.loan_rate.max(0.0) + bonds_held.max(0.0) * self.bond_rate();
+        let supported = if deposits > BANK_MIN_AMOUNT && income > 0.0 {
+            (income * BANK_INTEREST_COVER / deposits).min(BANK_INITIAL_DEPOSIT_RATE)
+        } else if income > 0.0 {
+            BANK_INITIAL_DEPOSIT_RATE
+        } else {
+            0.0
+        };
+        if self.deposit_rate > supported {
+            self.deposit_rate = supported.max(0.0);
+        }
+        self.deposit_rate = self.deposit_rate.min(BANK_INITIAL_DEPOSIT_RATE.max(supported));
         self.loan_rate = self
             .loan_rate
             .max(self.deposit_rate + BANK_MIN_SPREAD)

@@ -1106,6 +1106,8 @@ pub struct SimSnapshot {
     pub history: std::collections::BTreeMap<usize, GoodHistory>,
     /// Whether the sim clock is paused when this snapshot was taken.
     pub paused: bool,
+    /// Copied from finance.auto_pause_enabled.
+    pub auto_pause_enabled: bool,
     /// Speed multiplier when this snapshot was taken.
     pub speed: f32,
     /// Loaded example index when this snapshot was taken.
@@ -1541,6 +1543,7 @@ impl SimSnapshot {
             sectors,
             history,
             paused: false,
+            auto_pause_enabled: false,
             speed: 1.0,
             example: 0,
             commands_applied: 0,
@@ -2207,8 +2210,10 @@ impl SimBridge {
                 } else {
                     "simulation panicked".to_string()
                 };
-                self.paused = true;
-                self.accumulator = 0.0;
+                if self.state.factuals.config.finance.auto_pause_enabled {
+                    self.paused = true;
+                    self.accumulator = 0.0;
+                }
                 self.last_error = Some(format!("Day {} error: {msg}", self.state.turn));
                 false
             }
@@ -2227,6 +2232,7 @@ impl SimBridge {
 
     pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
         snapshot.paused = self.paused;
+        snapshot.auto_pause_enabled = self.state.factuals.config.finance.auto_pause_enabled;
         snapshot.speed = self.speed;
         snapshot.example = self.example;
         snapshot.commands_applied = commands_applied;
@@ -2436,7 +2442,10 @@ impl ThreadedSim {
             self.last_error = s.last_error.clone();
             self.latest = Some(s.clone());
         } else if !self.is_running() && self.last_error.is_none() {
-            self.paused = true;
+            let allow = self.latest.as_ref().map(|s| s.auto_pause_enabled).unwrap_or(false);
+            if allow {
+                self.paused = true;
+            }
             self.last_error = Some("Simulation worker stopped unexpectedly".into());
         }
 

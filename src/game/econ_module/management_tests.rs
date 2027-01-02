@@ -111,7 +111,7 @@ fn firm_with(id: usize, cash: f64, lines: &[(usize, f64)]) -> Firm {
     let mut firm = Firm::new(id, "works".into());
     firm.property.insert(COIN, FirmPRow::new().with_quantity(cash));
     for &(process, runs) in lines {
-        firm.add_production_line(line(process, runs));
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_production(line(process, runs)));
     }
     firm
 }

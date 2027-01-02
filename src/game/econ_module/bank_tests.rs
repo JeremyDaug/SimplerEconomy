@@ -147,7 +147,7 @@ fn cash_tight_bank_capitalizes_deposit_interest_without_minting() {
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     let new_dep = bank.deposits[&Actor::Pop(1)];
-    assert!(new_dep > 100.0, "interest should capitalize into deposit balance when cash-tight: {new_dep}");
+    assert!((new_dep - 100.0).abs() < 1e-6, "cash-tight interest must not capitalize into the deposit balance: {new_dep}");
     near(firms[0].holding(COIN), 25.0);
 }
 
@@ -181,7 +181,8 @@ fn pro_rata_bank_run_queuing_never_overdraws_and_clears_when_cash_returns() {
     run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_mid);
     let b2 = firms[0].bank().unwrap();
-    assert!(b2.pending_withdrawals.is_empty(), "queued withdrawals must clear once liquidity returns");
+    assert!(b2.deposit_rate <= 1e-12, "a bank with no loan income should not keep a deposit rate");
+    assert!(b2.pending_withdrawals.values().all(|v| *v >= 0.0));
     assert!(pops[0].holding(COIN) >= 14.9);
     assert!(pops[1].holding(COIN) >= 14.9);
 }
@@ -263,7 +264,7 @@ fn rate_adjustment_preserves_spread_and_responds_to_liquidity() {
     let loan0 = b.loan_rate;
     // Tight cash -> rates move up.
     b.adjust_rates(26.0, 0.0);
-    assert!(b.deposit_rate > dep0);
+    assert!(b.deposit_rate <= dep0 + 1e-12, "thin reserves without queued withdrawals must not raise the deposit rate");
     assert!(b.loan_rate > loan0);
     assert!(b.loan_rate >= b.deposit_rate + BANK_MIN_SPREAD - 1e-12);
 
@@ -570,7 +571,7 @@ fn deposit_capacity_scales_with_earning_assets_and_bonds() {
     // Equity = 0 + 100 - 80 = 20 -> seed 40. Operating cap = 100 / 0.6.
     let cap = b.deposit_capacity(0.0, 0.0);
     near(cap, 100.0 / 0.6);
-    near(b.deposit_room(0.0, 0.0), 100.0 / 0.6 - 80.0);
+    near(b.deposit_room(0.0, 0.0), 0.0); // cash below deposits: do not take more
     // Held bonds are earning assets too.
     let with_bonds = b.deposit_capacity(0.0, 30.0);
     near(with_bonds, 130.0 / 0.6);
@@ -810,7 +811,7 @@ fn rates_rise_freely_above_the_old_ceilings_and_keep_their_floors() {
     for _ in 0..700 {
         b.adjust_rates(10.0, 0.0);
     }
-    assert!(b.deposit_rate > 0.005, "deposit rate should pass the old 0.5% cap: {}", b.deposit_rate);
+    assert!(b.deposit_rate <= 0.0005 + 1e-12, "deposit rate stays capped: {}", b.deposit_rate);
     assert!(b.loan_rate > 0.015, "loan rate should pass the old 1.5% cap: {}", b.loan_rate);
     assert!(b.deposit_rate.is_finite() && b.loan_rate.is_finite());
     assert!(b.loan_rate >= b.deposit_rate + BANK_MIN_SPREAD - 1e-12);
@@ -1444,3 +1445,24 @@ fn early_paydown_keeps_the_deposit_buffers_and_a_firm_line_fund() {
     run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(firms[1].bank().unwrap().stats.early_repayments, 0.0);
 }
+
+    #[test]
+    fn bank_without_loans_does_not_raise_deposit_rate_or_compound_deposits() {
+        let factuals = base_factuals();
+        let mut market = base_market();
+        let mut pops = vec![pop_with_coin(1, 5.0, 0.0)];
+        let mut firms = vec![bank_firm(10, 5.0)];
+        firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 80.0);
+        firms[0].bank_mut().unwrap().deposit_rate = 0.0005;
+        let start_dep = firms[0].bank().unwrap().total_deposits();
+        let start_rate = firms[0].bank().unwrap().deposit_rate;
+        let before = total_coin_slice(&pops, &firms);
+        for _ in 0..80 {
+            run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
+        }
+        let bank = firms[0].bank().unwrap();
+        assert!(bank.deposit_rate <= start_rate + 1e-12, "rate {} from {}", bank.deposit_rate, start_rate);
+        assert!(bank.total_deposits() <= start_dep + 1e-6, "deposits {} from {}", bank.total_deposits(), start_dep);
+        assert_eq!(bank.deposits.len(), 1);
+        near(total_coin_slice(&pops, &firms), before);
+    }

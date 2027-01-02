@@ -470,7 +470,7 @@ pub fn default_intents(
                             let agg = firm.personality.aggression.clamp(-1.0, 1.0);
                             let mult = 1.0 + 0.15 * agg.max(0.0) + 0.05 * (agg + 1.0);
                             let desired_bid = (val.max(price) * mult).max(tick);
-                            let keep = firm.reserve_target + firm.line_fund + firm.plan.fund;
+                            let keep = firm.reserve_target + firm.line_fund + firm.plan.fund + firm.bank().map(|b| b.reserve_need(coin)).unwrap_or(0.0);
                             let spare = (coin - keep).max(0.0);
                             let bid_price = desired_bid.min(spare);
                             if principal.is_some() && bid_price + 1e-9 >= tick && bid_price <= coin + 1e-9 {

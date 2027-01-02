@@ -790,6 +790,11 @@ pub fn merge_firm_into_buyer(buyer: &mut Firm, target: &mut Firm) {
             if let Some(loss) = target.line_loss_days.remove(&proc_id) {
                 buyer.line_loss_days.insert(proc_id, loss);
             }
+        } else if let Some(existing) = buyer.production_lines_mut().find(|l| l.process == proc_id) {
+            match (existing.target, line.target) {
+                (Some(a), Some(b)) => existing.target = Some(a + b),
+                (None, _) | (_, None) => existing.target = None,
+            }
         }
     }
 

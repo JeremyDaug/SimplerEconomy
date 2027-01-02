@@ -1616,7 +1616,7 @@ mod plan_should {
         // A line with no target takes the demand target.
         let (mut firm, factuals) = workshop(2.0, 1.0, None);
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
-        firm.add_production_line(line(None));
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_production(line(None)));
         firm.planning(&factuals, None);
         near(firm.production_line_at(1).target.unwrap(), 2.2);
     }
@@ -2447,13 +2447,13 @@ mod plan_should {
         near(firm.production_line_at(0).target.unwrap(), 4.0);
         assert!(firm.is_dead());
 
-        firm.add_production_line(ProductionLine {
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_production(ProductionLine {
             process: 1,
             target: Some(7.0),
             inputs: vec![],
             attempted: 0.0,
             completed: 0.0,
-        });
+        }));
         firm.dead = false;
         firm.planning(&factuals, None);
         near(firm.production_line_at(0).target.unwrap(), 5.0);

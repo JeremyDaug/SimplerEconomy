@@ -1461,15 +1461,34 @@ impl Firm {
         if self.econ_modules.is_empty() {
             return;
         }
+        for module in &mut self.econ_modules {
+            if let crate::game::econ_module::EconomicModule::Bank(bank) = module {
+                if bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
+                    bank.closing = true;
+                    bank.drop_requested = true;
+                    bank.enabled = false;
+                }
+            }
+        }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
         if all_closing {
             // Keep closing bank modules with unsettled deposits/loans attached so
             // liquidate_dead_firms can pay depositors pro rata before shareholders.
-            self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());
+            self.econ_modules.retain(|module| match module {
+                crate::game::econ_module::EconomicModule::Bank(bank) => {
+                    module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations()
+                }
+                _ => module.is_active() || module.has_unsettled_obligations(),
+            });
             self.dead = true;
             return;
         }
-        self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());
+        self.econ_modules.retain(|module| match module {
+            crate::game::econ_module::EconomicModule::Bank(bank) => {
+                module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations()
+            }
+            _ => module.is_active() || module.has_unsettled_obligations(),
+        });
     }
 
     /// # Is Dead

@@ -280,15 +280,18 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             }
             let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
             if roll < chance {
+                if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
+                    if bank.has_unsettled_obligations() || bank.closing {
+                        bank.closing = true;
+                        bank.drop_requested = true;
+                        bank.enabled = false;
+                        changed += 1;
+                        continue;
+                    }
+                }
                 if settle_and_drop(actors, market, firm_id) {
                     changed += 1;
                     continue;
-                }
-                if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
-                    if bank.has_unsettled_obligations() {
-                        bank.closing = true;
-                        bank.enabled = false;
-                    }
                 }
             }
         }
@@ -326,7 +329,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             }
         }
         if let Some(f) = actors.firms.get_mut(&firm_id) {
-            f.econ_modules.push(EconomicModule::Bank(bank));
+            let _ = crate::game::econ_module::try_add_module(f, EconomicModule::Bank(bank));
         }
         changed += 1;
     }
