@@ -1625,6 +1625,9 @@ mod closed_bank_tests {
     /// Once that credit is zero, an expired hosted record leaves the list.
     #[test]
     fn closed_checking_banks_with_fiduciary_credit_remain_visible_after_grace() {
+        use simpler_economy::game::econ_module::{CheckingBank, EconomicModule, ProductionLine};
+        use simpler_economy::game::firm::Firm;
+        use crate::finance_data::FinanceHistory;
         for mode in 0..3 {
             let mut state = crate::scenario::load_example(0).expect("load example");
             let coin = state.market.principal().expect("coin");
