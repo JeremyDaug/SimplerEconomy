@@ -115,6 +115,8 @@ fn dropping_live_checking_bank_settles_books_and_conserves_coin() {
     pops.insert(1, Pop::new(1));
     let mut firms = HashMap::default();
     let mut host = checking_firm(10, 100.0);
+    // The host keeps another business, so only its checking bank module is dropped.
+    host.add_production_line(crate::game::econ_module::ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
     host.checking_bank_mut().unwrap().credit_deposit(Actor::Pop(1), 40.0);
     host.checking_bank_mut().unwrap().drop_requested = true;
     firms.insert(10, host);

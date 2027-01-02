@@ -45,6 +45,10 @@ pub struct RecentScroll(pub usize, pub usize);
 #[derive(Component)]
 pub struct FirmRecentTables;
 
+/// Marks the firm screen's recent tables as those of its checking bank.
+#[derive(Component)]
+pub struct FirmCheckingRecentTables;
+
 /// # Label
 ///
 /// Returns a text bundle of [text], [size], and [color] that ignores picking.
@@ -229,7 +233,7 @@ pub fn sync_firm_tables(
     snapshot: Res<crate::sim_bridge::SimSnapshot>,
     firm: Res<crate::player_firm::PlayerFirmState>,
     sort: Res<RecentTableState>,
-    containers: Query<(Entity, Has<RecentBuilt>), With<FirmRecentTables>>,
+    containers: Query<(Entity, Has<RecentBuilt>, Has<FirmCheckingRecentTables>), With<FirmRecentTables>>,
     mut last: Local<Option<(usize, RecentBankAccounts, [(usize, bool); 2])>>,
 ) {
     if containers.is_empty() {
@@ -238,15 +242,17 @@ pub fn sync_firm_tables(
     }
     let target = firm.target_firm(&snapshot);
     let Some(s) = snapshot.firm_screen.as_ref().filter(|s| Some(s.firm_id) == target) else { return };
+    let checking = containers.iter().any(|(_, _, checking)| checking);
+    let accounts = if checking { &s.recent_checking_accounts } else { &s.recent_bank_accounts };
     let changed = last.as_ref().is_none_or(|(id, data, order)| {
-        *id != s.firm_id || *data != s.recent_bank_accounts || *order != sort.sort
+        *id != s.firm_id || data != accounts || *order != sort.sort
     });
-    for (entity, built) in containers.iter() {
+    for (entity, built, checking) in containers.iter() {
         if built && !changed {
             continue;
         }
         commands.entity(entity).despawn_related::<Children>();
-        let data = s.recent_bank_accounts.clone();
+        let data = if checking { s.recent_checking_accounts.clone() } else { s.recent_bank_accounts.clone() };
         let name = s.name.clone();
         let sorting = sort.clone();
         commands.entity(entity).insert(RecentBuilt).with_children(move |p| {
@@ -254,7 +260,7 @@ pub fn sync_firm_tables(
         });
     }
     if changed {
-        *last = Some((s.firm_id, s.recent_bank_accounts.clone(), sort.sort));
+        *last = Some((s.firm_id, accounts.clone(), sort.sort));
     }
 }
 

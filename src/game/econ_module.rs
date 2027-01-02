@@ -78,6 +78,8 @@ mod bank_tests;
 #[cfg(test)]
 mod checking_tests;
 #[cfg(test)]
+mod checking_closure_cash_tests;
+#[cfg(test)]
 mod border_merchant_tests;
 #[cfg(test)]
 mod production_tests;

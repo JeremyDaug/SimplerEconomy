@@ -200,7 +200,7 @@ fn finalize_checking_closure(coin: usize, turn: u64, id: usize, market: &Market,
     let Some(firm) = firms.get_mut(&id) else { return };
     let survives = host_survives_checking(firm);
     let cash = firm.holding(coin);
-    let shield = firm.checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
+    let shield = firm.checking_bank().map(|cb| cb.former_reserve_need(cash)).unwrap_or(0.0);
     let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested);
     if drop {
         firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
@@ -531,7 +531,7 @@ fn transfer_to_group_checking_bank(
     }
     let mut from = firms.remove(&id).unwrap();
     let mut to = firms.remove(&target).unwrap();
-    let shield = from.checking_bank().map(|cb| cb.reserve_need(from.holding(coin))).unwrap_or(0.0);
+    let shield = from.checking_bank().map(|cb| cb.former_reserve_need(from.holding(coin))).unwrap_or(0.0);
     merge_checking_books(&mut from, &mut to);
     if host_continues {
         // What the continuing host kept is now its general cash.

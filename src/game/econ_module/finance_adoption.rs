@@ -360,7 +360,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
                             cb.enabled = false;
                         } else {
                             let cash_shield = market.principal().map(|coin| {
-                                (coin, f.checking_bank().map(|cb| cb.reserve_need(f.holding(coin))).unwrap_or(0.0))
+                                (coin, f.checking_bank().map(|cb| cb.former_reserve_need(f.holding(coin))).unwrap_or(0.0))
                             });
                             f.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
                             if let Some((coin, shield)) = cash_shield {

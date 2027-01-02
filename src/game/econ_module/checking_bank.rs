@@ -378,6 +378,18 @@ impl CheckingBank {
         obligations.max(floor).min(cash)
     }
 
+    /// # Former Reserve Need
+    ///
+    /// Coin that may still be earmarked for this checking bank when it is
+    /// removed: its reserve, including the capital floor it held while open.
+    /// A checking bank whose closure already finalized holds none.
+    pub fn former_reserve_need(&self, cash: f64) -> f64 {
+        if self.is_closed() || !cash.is_finite() || cash <= 0.0 {
+            return 0.0;
+        }
+        self.reserve_need(cash).max(BANK_VIABLE_CAPITAL.min(cash))
+    }
+
     /// # Lendable Cash
     ///
     /// Free coin above checking deposits and interbank obligations that may be

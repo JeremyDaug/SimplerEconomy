@@ -714,6 +714,8 @@ pub struct FirmScreenSnapshot {
     pub player_controlled: bool,
     /// Recent loans and deposits of this firm's bank.
     pub recent_bank_accounts: crate::finance_bank_data::RecentBankAccounts,
+    /// Recent loans and deposits of this firm's checking bank.
+    pub recent_checking_accounts: crate::finance_bank_data::RecentBankAccounts,
 }
 
 fn good_name(state: &PlayState, good: usize) -> String {
@@ -1324,6 +1326,7 @@ pub fn capture_firm_screen(
         banking_manual: state.market.player_banking.manual,
         player_controlled: firm.is_controlled() || state.player_firm == Some(firm.id),
         recent_bank_accounts: Default::default(),
+        recent_checking_accounts: Default::default(),
     })
 }
 
@@ -1427,7 +1430,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
                 }
                 (EconomicModule::CheckingBank(cb), Some(coin)) => {
-                    let shield = cb.reserve_need(firm.holding(coin));
+                    let shield = cb.former_reserve_need(firm.holding(coin));
                     simpler_economy::game::econ_module::finish_removed_checking_bank(firm, coin, shield);
                 }
                 _ => {}
