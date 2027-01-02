@@ -360,6 +360,17 @@ impl CheckingBank {
         self.total_deposits() + self.total_net_due() + self.total_interbank_due()
     }
 
+    /// # Is Reserve Short
+    ///
+    /// Whether [cash] falls short of required reserves by more than
+    /// [tolerance_ratio] of those reserves. The tolerance is at least
+    /// BANK_MIN_AMOUNT.
+    pub fn is_reserve_short(&self, cash: f64, tolerance_ratio: f64) -> bool {
+        let required = self.required_reserves();
+        let tolerance = (required * tolerance_ratio.clamp(0.0, 1.0)).max(BANK_MIN_AMOUNT);
+        cash + tolerance < required
+    }
+
     /// # Reserve Need
     ///
     /// Host coin shielded from owner wages, dividends, and non-bank spending.

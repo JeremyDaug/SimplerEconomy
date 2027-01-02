@@ -106,7 +106,7 @@ pub use checking_bank::{
     CHECKING_LOAN_CLERICAL, CHECKING_TRANSFER_CLERICAL,
 };
 pub use checking_phase::{
-    is_troubled_checking_bank, refresh_checking_caches, run_checking_phase,
+    is_troubled_checking_bank_with_tolerance, refresh_checking_caches, run_checking_phase,
     settle_checking_net_positions,
 };
 pub use module_rules::{can_add_module, try_add_module};

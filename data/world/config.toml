@@ -301,3 +301,6 @@ enabled = true
 # checking_target_per_tech = 0.05
 # checking_target_cap = 0.50
 # checking_target_hysteresis = 0.025
+# Share of checking required reserves that may be missing before automatic
+# depositors leave the bank. A smaller shortfall does not start a run.
+# checking_trouble_shortfall_ratio = 0.01

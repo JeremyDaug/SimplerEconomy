@@ -286,3 +286,90 @@ fn checking_banks_apply_their_own_fee_and_deposit_rate() {
     b.apply_account_terms(held);
     assert!((b.balance_of(Actor::Pop(1)) - held).abs() < 1e-9);
 }
+
+/// # Reserve Shortfall Test World
+///
+/// Builds one checking bank with two depositors at their checking target and
+/// [shortfall] less coin than their deposits. The missing coin is held by a
+/// third pop. Returns the market, factuals, pops and firms.
+fn reserve_shortfall_world(shortfall: f64) -> (Market, Factuals, Vec<Pop>, Vec<Firm>) {
+    let (m, factuals) = target_world();
+    let mut pops = vec![Pop::new(1), Pop::new(2), Pop::new(3)];
+    let mut bank = checking_firm(10, 2000.0 - shortfall);
+    {
+        let cb = bank.checking_bank_mut().unwrap();
+        cb.account_fee = 0.0;
+        cb.credit_deposit(Actor::Pop(1), 1000.0);
+        cb.credit_deposit(Actor::Pop(2), 1000.0);
+    }
+    pops[0].receive_payment(COIN, 9000.0);
+    pops[1].receive_payment(COIN, 9000.0);
+    pops[2].receive_payment(COIN, shortfall);
+    let mut firms = vec![bank];
+    super::checking_phase::refresh_checking_caches(&mut pops, &mut firms);
+    (m, factuals, pops, firms)
+}
+
+#[test]
+fn small_checking_reserve_shortfall_does_not_empty_deposits() {
+    let (m, factuals, mut pops, mut firms) = reserve_shortfall_world(1.25);
+    let before = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let cb = firms[0].checking_bank().unwrap();
+    for id in [1, 2] {
+        assert!(cb.balance_of(Actor::Pop(id)) >= 1000.0 - 1e-6, "depositor {id}: {:?}", cb.get_deposits());
+    }
+    assert!(cb.total_deposits() >= 2000.0 - 1e-6);
+    assert_eq!(cb.lendable_cash(firms[0].holding(COIN)), 0.0);
+    assert!((total_coin(&pops, &firms, &HashMap::default(), &HashMap::default()) - before).abs() < 1e-6);
+}
+
+#[test]
+fn large_checking_reserve_shortfall_still_withdraws_deposits() {
+    let (m, factuals, mut pops, mut firms) = reserve_shortfall_world(100.0);
+    let before = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    let cb = firms[0].checking_bank().unwrap();
+    let tolerance = factuals.get_finance_config().checking_trouble_shortfall_ratio;
+    assert!(!cb.is_reserve_short(2000.0 - 2000.0 * tolerance, tolerance));
+    assert!(cb.is_reserve_short(1900.0, tolerance));
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    assert!(firms[0].checking_bank().unwrap().total_deposits() <= 100.0 + 1e-6);
+    assert!((total_coin(&pops, &firms, &HashMap::default(), &HashMap::default()) - before).abs() < 1e-6);
+
+    // A zero tolerance restores the strict reserve check.
+    let (m, mut strict, mut pops, mut firms) = reserve_shortfall_world(1.25);
+    strict.config.finance.checking_trouble_shortfall_ratio = 0.0;
+    super::checking_phase::run_checking_phase(&m, &strict, &mut pops, &mut firms);
+    assert!(firms[0].checking_bank().unwrap().total_deposits() <= 1.25 + 1e-6);
+}
+
+#[test]
+fn small_checking_shortfall_does_not_hide_closure_or_overdue_settlement() {
+    for case in 0..3 {
+        let (m, factuals, mut pops, mut firms) = reserve_shortfall_world(1.25);
+        {
+            let cb = firms[0].checking_bank_mut().unwrap();
+            match case {
+                0 => cb.closing = true,
+                1 => cb.enabled = false,
+                _ => cb.interbank_loans.push(crate::game::econ_module::InterbankObligation {
+                    creditor_bank: 99,
+                    principal: 10.0,
+                    daily_rate: 0.0,
+                    days_left: 0,
+                    overdue: true,
+                }),
+            }
+        }
+        let tolerance = factuals.get_finance_config().checking_trouble_shortfall_ratio;
+        assert!(super::checking_phase::is_troubled_checking_bank_with_tolerance(
+            firms[0].checking_bank().unwrap(), firms[0].holding(COIN), 0.5, tolerance,
+        ));
+        if case < 2 {
+            let before = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+            super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+            assert!(firms[0].checking_bank().unwrap().total_deposits() <= 1.25 + 1e-6);
+            assert!((total_coin(&pops, &firms, &HashMap::default(), &HashMap::default()) - before).abs() < 1e-6);
+        }
+    }
+}

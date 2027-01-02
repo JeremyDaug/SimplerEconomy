@@ -58,6 +58,8 @@ pub const FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO: f64 = 0.50;
 pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
 /// Arrears share at or above which automatic player banking treats a savings bank as troubled.
 pub const FINANCE_TROUBLED_ARREARS_RATIO: f64 = 0.5;
+/// Share of a checking bank's required reserves that may be missing before automatic depositors treat it as troubled.
+pub const FINANCE_CHECKING_TROUBLE_SHORTFALL_RATIO: f64 = 0.01;
 
 /// Tunables for banking and the finance modules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +127,8 @@ pub struct FinanceConfig {
     pub checking_target_cap: f64,
     /// Allowed deviation from the checking target, as a share of liquid wealth, before rebalancing.
     pub checking_target_hysteresis: f64,
+    /// Share of a checking bank's required reserves that may be missing before automatic depositors treat it as troubled.
+    pub checking_trouble_shortfall_ratio: f64,
 }
 
 impl Default for FinanceConfig {
@@ -161,6 +165,7 @@ impl Default for FinanceConfig {
             checking_target_per_tech: 0.05,
             checking_target_cap: 0.50,
             checking_target_hysteresis: 0.025,
+            checking_trouble_shortfall_ratio: FINANCE_CHECKING_TROUBLE_SHORTFALL_RATIO,
         }
     }
 }
@@ -237,6 +242,7 @@ impl FinanceConfig {
             ("finance.checking_target_per_tech", self.checking_target_per_tech),
             ("finance.checking_target_cap", self.checking_target_cap),
             ("finance.checking_target_hysteresis", self.checking_target_hysteresis),
+            ("finance.checking_trouble_shortfall_ratio", self.checking_trouble_shortfall_ratio),
         ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 problems.push(format!("{name} must be in 0..=1"));

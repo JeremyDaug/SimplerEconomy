@@ -1066,6 +1066,7 @@ pub fn capture_firm_screen(
                             cb,
                             cash,
                             state.factuals.config.finance.troubled_arrears_ratio,
+                            state.factuals.get_finance_config().checking_trouble_shortfall_ratio,
                         ),
                     }),
                 });

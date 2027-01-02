@@ -230,16 +230,21 @@ pub fn settle_checking_net_positions(coin: usize, firms: &mut [Firm]) {
     }
 }
 
-/// # Troubled Checking Bank
+/// # Troubled Checking Bank With Tolerance
 ///
-/// Whether a checking bank is troubled: closed, disabled, holds less coin than
-/// its checking deposits, has overdue interbank obligations, or has loan
-/// arrears at or above `arrears_ratio`.
-pub fn is_troubled_checking_bank(bank: &CheckingBank, cash: f64, arrears_ratio: f64) -> bool {
+/// Whether a checking bank is troubled: closed, disabled, short of required
+/// reserves by more than [tolerance_ratio] of those reserves, has overdue
+/// interbank obligations, or has loan arrears at or above [arrears_ratio].
+pub fn is_troubled_checking_bank_with_tolerance(
+    bank: &CheckingBank,
+    cash: f64,
+    arrears_ratio: f64,
+    tolerance_ratio: f64,
+) -> bool {
     if !bank.enabled || bank.closing {
         return true;
     }
-    if cash + BANK_MIN_AMOUNT < bank.required_reserves() {
+    if bank.is_reserve_short(cash, tolerance_ratio) {
         return true;
     }
     if bank.interbank_loans.iter().any(|o| o.overdue) {
@@ -369,6 +374,7 @@ pub fn run_checking_phase(
     let clerical = super::bank::clerical_good(factuals);
     let clerical_price = clerical.map(|g| market.price(g).max(0.0)).unwrap_or(0.0);
     let arrears_limit = factuals.config.finance.troubled_arrears_ratio;
+    let shortfall_tolerance = factuals.get_finance_config().checking_trouble_shortfall_ratio;
 
     // 1. Reset daily counters and allocate clerical labor (shared with savings bank if both exist).
     for firm in firms.iter_mut() {
@@ -423,7 +429,7 @@ pub fn run_checking_phase(
         let cash = firms[b_idx].holding(coin);
         let troubled = firms[b_idx]
             .checking_bank()
-            .is_some_and(|cb| is_troubled_checking_bank(cb, cash, arrears_limit));
+            .is_some_and(|cb| is_troubled_checking_bank_with_tolerance(cb, cash, arrears_limit, shortfall_tolerance));
         if !troubled {
             continue;
         }
@@ -449,7 +455,7 @@ pub fn run_checking_phase(
             let cash = firms[i].holding(coin);
             firms[i]
                 .checking_bank()
-                .is_some_and(|cb| !is_troubled_checking_bank(cb, cash, arrears_limit))
+                .is_some_and(|cb| !is_troubled_checking_bank_with_tolerance(cb, cash, arrears_limit, shortfall_tolerance))
         })
         .collect();
     rebalance_checking(coin, market, factuals, &cb_indices, &healthy_banks, &fled, pops, firms);

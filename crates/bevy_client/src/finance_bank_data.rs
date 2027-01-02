@@ -180,12 +180,12 @@ pub fn sample_checking_bank(state: &PlayState, firm: &Firm, cb: &CheckingBank) -
 /// # Checking Trouble Reasons
 ///
 /// Every reason automatic player banking treats checking bank [cb] as troubled.
-pub fn checking_trouble_reasons(cb: &CheckingBank, cash: f64, arrears_ratio: f64) -> Vec<String> {
+pub fn checking_trouble_reasons(cb: &CheckingBank, cash: f64, arrears_ratio: f64, shortfall_tolerance: f64) -> Vec<String> {
     let mut reasons = Vec::new();
     if !cb.enabled || cb.closing {
         reasons.push("closed to new business".to_string());
     }
-    if cash + BANK_MIN_AMOUNT < cb.required_reserves() {
+    if cb.is_reserve_short(cash, shortfall_tolerance) {
         reasons.push("reserves below checking deposits".to_string());
     }
     if cb.interbank_loans.iter().any(|o| o.overdue) {
@@ -405,7 +405,7 @@ impl BankHistory {
             if let Some(cb) = firm.checking_bank().filter(|cb| !cb.is_closed()) {
                 let mut sample = sample_checking_bank(state, firm, cb);
                 let cash = sample.cash;
-                if checking_trouble_reasons(cb, cash, ratio).is_empty() {
+                if checking_trouble_reasons(cb, cash, ratio, state.factuals.get_finance_config().checking_trouble_shortfall_ratio).is_empty() {
                     sample.healthy_banks = 1;
                 } else {
                     sample.troubled_banks = 1;
