@@ -345,6 +345,22 @@ pub enum UiAction {
     ToggleFinance,
     /// Leave the Finance screen.
     CloseFinance,
+    /// Switch automatic and manual player banking.
+    FinanceToggleMode,
+    /// Choose the next savings bank for player banking.
+    FinanceNextBank,
+    /// Deposit half the player pop's coin at the chosen savings bank.
+    FinanceDepositPop,
+    /// Deposit half the player firm's coin at the chosen savings bank.
+    FinanceDepositFirm,
+    /// Withdraw half the player pop's deposit at the chosen savings bank.
+    FinanceWithdrawPop,
+    /// Withdraw half the player firm's deposit at the chosen savings bank.
+    FinanceWithdrawFirm,
+    /// Borrow a quarter of the chosen savings bank's lendable cash for the player pop.
+    FinanceBorrowPop,
+    /// Repay half the player pop's loan at the chosen savings bank.
+    FinanceRepayPop,
     /// A pooled holders table row before it is bound to a holder.
     StockHolderSlot(usize),
     /// Open the details of a holder of the selected firm's shares.
@@ -1191,6 +1207,14 @@ fn on_button(
         | UiAction::CloseStock
         | UiAction::ToggleFinance
         | UiAction::CloseFinance
+        | UiAction::FinanceToggleMode
+        | UiAction::FinanceNextBank
+        | UiAction::FinanceDepositPop
+        | UiAction::FinanceDepositFirm
+        | UiAction::FinanceWithdrawPop
+        | UiAction::FinanceWithdrawFirm
+        | UiAction::FinanceBorrowPop
+        | UiAction::FinanceRepayPop
         | UiAction::StockSort(_)
         | UiAction::StockRow(_)
         | UiAction::StockFirm(_)
@@ -3031,6 +3055,7 @@ fn on_finance_button(
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut bridge: ResMut<ThreadedSim>,
+    snapshot: Res<SimSnapshot>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -3052,7 +3077,55 @@ fn on_finance_button(
         }
     }
     let Ok(action) = actions.get(entity) else { return };
+    let chosen_bank = || {
+        let banks = snapshot.finance.as_ref().map(|f| f.banks.as_slice()).unwrap_or(&[]);
+        let preferred = snapshot.finance.as_ref().and_then(|f| f.preferred_bank);
+        preferred.filter(|id| banks.iter().any(|b| b.firm == *id)).or_else(|| banks.first().map(|b| b.firm))
+    };
     match *action {
+        UiAction::FinanceToggleMode => {
+            let manual = !snapshot.finance.as_ref().is_some_and(|f| f.manual);
+            bridge.send(SimCommand::Player(player_firm_data::PlayerAction::SetPlayerBankingMode { manual }));
+        }
+        UiAction::FinanceNextBank => {
+            if let Some(f) = snapshot.finance.as_ref() {
+                if !f.banks.is_empty() {
+                    let current = f.preferred_bank.and_then(|id| f.banks.iter().position(|b| b.firm == id));
+                    let next = current.map(|i| (i + 1) % f.banks.len()).unwrap_or(0);
+                    bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id: f.banks[next].firm }));
+                }
+            }
+        }
+        UiAction::FinanceDepositPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceDepositFirm => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: true, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceWithdrawPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceWithdrawFirm => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: true, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceBorrowPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerBorrow { firm_actor: false, bank_id, share: 0.25 }));
+            }
+        }
+        UiAction::FinanceRepayPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerRepay { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
         UiAction::ToggleFinance => {
             if finance.open {
                 finance.close();

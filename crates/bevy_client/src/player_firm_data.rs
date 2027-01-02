@@ -103,6 +103,18 @@ pub enum PlayerAction {
     DropShareRegistry { firm_id: usize },
     /// Assign owner pop labor at `slot` to `process` with time `share` (0..=1).
     SetOwnerLabor { slot: usize, process: usize, share: f64 },
+    /// Switch the player between automatic and manual savings banking.
+    SetPlayerBankingMode { manual: bool },
+    /// Choose the savings bank automatic deposits prefer.
+    ChooseSavingsBank { bank_id: usize },
+    /// Deposit share of the player actor's coin at a savings bank.
+    PlayerDeposit { firm_actor: bool, bank_id: usize, share: f64 },
+    /// Withdraw share of the player actor's deposit at a savings bank.
+    PlayerWithdraw { firm_actor: bool, bank_id: usize, share: f64 },
+    /// Borrow share of a savings bank's lendable cash.
+    PlayerBorrow { firm_actor: bool, bank_id: usize, share: f64 },
+    /// Repay share of the player actor's loan principal at a savings bank.
+    PlayerRepay { firm_actor: bool, bank_id: usize, share: f64 },
 }
 
 /// # Firm Cash Flow Day
@@ -1401,6 +1413,51 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             pop.job.lines[idx].process = *process;
             pop.job.lines[idx].target = Some(clamped);
             true
+        }
+        PlayerAction::SetPlayerBankingMode { manual } => {
+            state.market.player_banking.manual = *manual;
+            true
+        }
+        PlayerAction::ChooseSavingsBank { bank_id } => {
+            let ok = state.actors.firms.get(bank_id).is_some_and(|f| !f.is_dead() && f.bank().is_some());
+            if ok {
+                state.market.player_banking.preferred_bank = Some(*bank_id);
+            }
+            ok
+        }
+        PlayerAction::PlayerDeposit { firm_actor, bank_id, share }
+        | PlayerAction::PlayerWithdraw { firm_actor, bank_id, share }
+        | PlayerAction::PlayerBorrow { firm_actor, bank_id, share }
+        | PlayerAction::PlayerRepay { firm_actor, bank_id, share } => {
+            let Some(coin) = state.market.principal() else { return false };
+            let who = if *firm_actor {
+                simpler_economy::game::player_banking::PlayerBankActor::Firm
+            } else {
+                simpler_economy::game::player_banking::PlayerBankActor::Pop
+            };
+            let mut pops: Vec<_> = state.actors.pops.values().cloned().collect();
+            let mut firms: Vec<_> = state.actors.firms.values().cloned().collect();
+            let moved = match action {
+                PlayerAction::PlayerDeposit { .. } => simpler_economy::game::player_banking::player_deposit(
+                    who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm,
+                ),
+                PlayerAction::PlayerWithdraw { .. } => simpler_economy::game::player_banking::player_withdraw(
+                    who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm,
+                ),
+                PlayerAction::PlayerBorrow { .. } => simpler_economy::game::player_banking::player_borrow(
+                    who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm,
+                ),
+                _ => simpler_economy::game::player_banking::player_repay(
+                    who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm,
+                ),
+            };
+            for pop in pops {
+                state.actors.pops.insert(pop.id, pop);
+            }
+            for firm in firms {
+                state.actors.firms.insert(firm.id, firm);
+            }
+            moved > 0.0
         }
     }
 }

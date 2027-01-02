@@ -184,6 +184,8 @@ pub struct Market {
     pub mutual_stats: crate::game::coordination::MutualDayStats,
     /// Sparse asymmetric relations and public local/foreign reputations.
     pub relations: crate::game::relations::RelationsStore,
+    /// Player savings-bank mode and chosen bank, copied from the play state.
+    pub player_banking: crate::game::player_banking::PlayerBanking,
     /// Precomputed daily special-offer spread tilt per live firm id.
     pub special_offer_tilt: std::collections::BTreeMap<usize, f64>,
     /// Highest pop id ever observed on this market, preventing dead pop id reuse.
@@ -475,6 +477,7 @@ impl Market {
             association_cofound_last_day: std::collections::BTreeMap::new(),
             mutual_stats: crate::game::coordination::MutualDayStats::default(),
             relations: crate::game::relations::RelationsStore::default(),
+            player_banking: crate::game::player_banking::PlayerBanking::default(),
             special_offer_tilt: std::collections::BTreeMap::new(),
             highest_pop_id: 0,
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),

@@ -1,6 +1,6 @@
 //! # Finance
 //!
-//! Read-only Finance screen: overview totals, savings banks, and the
+//! Finance screen: overview totals, savings banks, and the
 //! player's accounts. Opened from the Finance button in the navigation row.
 //! Back and Escape return to the view under it.
 //!
@@ -74,6 +74,7 @@ pub enum FinanceText {
     Accounts(usize),
     Services,
     History,
+    Controls,
     Cell(usize, usize),
     Empty,
 }
@@ -151,7 +152,7 @@ fn spawn_screen(commands: &mut Commands) {
                 .with_children(|h| {
                     button(h, "< Back", UiAction::CloseFinance, 80.0);
                     h.spawn(label("Finance", 22.0, INK));
-                    h.spawn(label("Read-only", 13.0, MUTED));
+                    h.spawn(label("Savings banking", 13.0, MUTED));
                 });
             root.spawn(label("Overview", 16.0, INK));
             for i in 0..12 {
@@ -178,6 +179,19 @@ fn spawn_screen(commands: &mut Commands) {
                 });
             }
             root.spawn((label("", 12.0, MUTED), FinanceText::Empty));
+            root.spawn(label("Banking controls", 16.0, INK));
+            root.spawn((label("", 13.0, INK), FinanceText::Controls));
+            root.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), flex_shrink: 0.0, ..default() })
+                .with_children(|row| {
+                    button(row, "Automatic / Manual", UiAction::FinanceToggleMode, 160.0);
+                    button(row, "Next bank", UiAction::FinanceNextBank, 100.0);
+                    button(row, "Deposit pop 1/2", UiAction::FinanceDepositPop, 130.0);
+                    button(row, "Deposit firm 1/2", UiAction::FinanceDepositFirm, 140.0);
+                    button(row, "Withdraw pop 1/2", UiAction::FinanceWithdrawPop, 140.0);
+                    button(row, "Withdraw firm 1/2", UiAction::FinanceWithdrawFirm, 150.0);
+                    button(row, "Borrow pop 1/4", UiAction::FinanceBorrowPop, 130.0);
+                    button(row, "Repay pop 1/2", UiAction::FinanceRepayPop, 120.0);
+                });
             root.spawn(label("My accounts", 16.0, INK));
             for i in 0..6 {
                 root.spawn((label("", 13.0, INK), FinanceText::Accounts(i)));
@@ -328,6 +342,13 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
             FinanceText::Accounts(i) => accounts.get(i).cloned().unwrap_or_default(),
             FinanceText::Services => "Brokers, mutual funds, underwriters and market makers: none yet.".into(),
             FinanceText::History => history.clone(),
+            FinanceText::Controls => {
+                let mode = if f.manual { "Manual" } else { "Automatic" };
+                let bank = f.preferred_bank.map(|id| {
+                    f.banks.iter().find(|b| b.firm == id).map(|b| format!("{} ({})", b.name, id)).unwrap_or_else(|| format!("bank {id}"))
+                }).unwrap_or_else(|| "none chosen; automatic choice by rate".into());
+                format!("Mode: {mode}. Chosen savings bank: {bank}. Deposit and withdraw use half of coin or the deposit. Borrow uses a quarter of lendable cash. Repay uses half of principal.")
+            }
             FinanceText::Empty => {
                 if f.banks.is_empty() {
                     "No savings banks.".into()

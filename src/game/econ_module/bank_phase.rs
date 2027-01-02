@@ -235,6 +235,25 @@ fn refresh_pop_bank_deposits(pops: &mut [Pop], firms: &[Firm]) {
 /// Places up to `want` of `actor`'s spare coin in the highest-rate banks that
 /// meet `min_rate` and still have deposit room, respecting each bank's
 /// remaining room so one day's rush cannot overflow its cap.
+
+/// # Player Avoids Bank
+///
+/// Whether automatic banking for the player should avoid the bank at
+/// [bank_idx]: the actor is the player, manual mode is off, and the bank
+/// is troubled.
+fn player_avoids_bank(market: &Market, factuals: &Factuals, firms: &[Firm], actor: Actor, bank_idx: usize, coin: usize) -> bool {
+    let policy = &market.player_banking;
+    if policy.manual || !policy.is_player_actor(actor) {
+        return false;
+    }
+    let Some(bank) = firm_bank(&firms[bank_idx]) else { return false };
+    crate::game::player_banking::is_troubled_savings_bank(
+        bank,
+        firms[bank_idx].holding(coin),
+        factuals.config.finance.troubled_arrears_ratio,
+    )
+}
+
 fn deposit_spare(
     actor: Actor,
     mut want: f64,
@@ -243,12 +262,22 @@ fn deposit_spare(
     coin: usize,
     rep_weight: f64,
     market: &mut Market,
+    factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
     index: &ActorIndex,
 ) {
     let mut order: Vec<usize> = (0..slots.len()).collect();
+    let preferred = market.player_banking.preferred_bank;
+    let player_actor = market.player_banking.is_player_actor(actor);
     order.sort_by(|&a, &b| {
+        if player_actor {
+            let pref_a = preferred == Some(firms[slots[a].idx].id);
+            let pref_b = preferred == Some(firms[slots[b].idx].id);
+            if pref_a != pref_b {
+                return pref_b.cmp(&pref_a);
+            }
+        }
         let aff_a = market.relations.affinity(actor, Actor::Firm(firms[slots[a].idx].id));
         let aff_b = market.relations.affinity(actor, Actor::Firm(firms[slots[b].idx].id));
         let eff_a = slots[a].rate * (1.0 + aff_a * rep_weight).clamp(0.5, 1.5);
@@ -263,6 +292,9 @@ fn deposit_spare(
             break;
         }
         if slot.rate < min_rate || slot.room <= BANK_MIN_AMOUNT {
+            continue;
+        }
+        if player_avoids_bank(market, factuals, firms, actor, slot.idx, coin) {
             continue;
         }
         let offer = want.min(slot.room);
@@ -329,6 +361,9 @@ fn early_paydown(
     }
     let mut touched: Vec<usize> = Vec::new();
     for (actor, mut loans) in owed {
+        if market.player_banking.skips_automatic(actor) {
+            continue;
+        }
         let (spare, aggression) = match actor {
             Actor::Pop(pid) => match index.pop(pid).map(|at| &pops[at]) {
                 Some(p) => (
@@ -488,6 +523,9 @@ fn bank_day(
             if bal <= BANK_MIN_AMOUNT {
                 continue;
             }
+            if market.player_banking.skips_automatic(actor) {
+                continue;
+            }
             let short = match actor {
                 Actor::Pop(pid) => index
                     .pop(pid)
@@ -509,6 +547,11 @@ fn bank_day(
                     .unwrap_or(0.0),
                 _ => 0.0,
             };
+            let mut short = short;
+            // Automatic banking moves the player's deposits out of a troubled bank.
+            if player_avoids_bank(market, factuals, firms, actor, bank_idx, coin) {
+                short = bal;
+            }
             if short > BANK_MIN_AMOUNT {
                 new_requests.push((actor, short.min(bal)));
             }
@@ -607,7 +650,10 @@ fn bank_day(
         pop_deposits.sort_by_key(|(id, _, _)| *id);
         let rep_weight = factuals.config.relations.bank_depositor_rep_weight;
         for (pid, dep, min_rate) in pop_deposits {
-            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms, &index);
+            if market.player_banking.skips_automatic(Actor::Pop(pid)) {
+                continue;
+            }
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, factuals, pops, firms, &index);
         }
 
         // Non-bank firm deposits (sorted by firm id).
@@ -627,7 +673,10 @@ fn bank_day(
             .collect();
         firm_deposits.sort_by_key(|(id, _, _)| *id);
         for (fid, dep, min_rate) in firm_deposits {
-            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms, &index);
+            if market.player_banking.skips_automatic(Actor::Firm(fid)) {
+                continue;
+            }
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, factuals, pops, firms, &index);
         }
     }
 
@@ -740,7 +789,13 @@ fn bank_day(
     firm_requests.sort_by_key(|(id, _)| *id);
 
     for (fid, mut want) in firm_requests {
+        if market.player_banking.skips_automatic(Actor::Firm(fid)) {
+            continue;
+        }
         for &bank_idx in &lending_banks {
+            if player_avoids_bank(market, factuals, firms, Actor::Firm(fid), bank_idx, coin) {
+                continue;
+            }
             if want < 1.0 {
                 break;
             }
@@ -789,7 +844,13 @@ fn bank_day(
     pop_requests.sort_by_key(|(id, _)| *id);
 
     for (pid, mut want) in pop_requests {
+        if market.player_banking.skips_automatic(Actor::Pop(pid)) {
+            continue;
+        }
         for &bank_idx in &lending_banks {
+            if player_avoids_bank(market, factuals, firms, Actor::Pop(pid), bank_idx, coin) {
+                continue;
+            }
             if want < 0.5 {
                 break;
             }

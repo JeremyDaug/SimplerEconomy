@@ -44,6 +44,8 @@ pub const FINANCE_PERFORMING_LOAN_SALE_RATIO: f64 = 0.90;
 pub const FINANCE_DEFAULTED_LOAN_SALE_RATIO: f64 = 0.50;
 /// Minimum personality aggression at which a bank may move money between its own bank books.
 pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
+/// Arrears share at or above which automatic player banking treats a savings bank as troubled.
+pub const FINANCE_TROUBLED_ARREARS_RATIO: f64 = 0.5;
 
 /// Tunables for banking and the finance modules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,6 +91,8 @@ pub struct FinanceConfig {
     pub defaulted_loan_sale_ratio: f64,
     /// Minimum personality aggression, in 0..=1, at which a bank may move money between its own bank books.
     pub book_transfer_aggression: f64,
+    /// Arrears share at or above which automatic player banking treats a savings bank as troubled.
+    pub troubled_arrears_ratio: f64,
 }
 
 impl Default for FinanceConfig {
@@ -114,6 +118,7 @@ impl Default for FinanceConfig {
             performing_loan_sale_ratio: FINANCE_PERFORMING_LOAN_SALE_RATIO,
             defaulted_loan_sale_ratio: FINANCE_DEFAULTED_LOAN_SALE_RATIO,
             book_transfer_aggression: FINANCE_BOOK_TRANSFER_AGGRESSION,
+            troubled_arrears_ratio: FINANCE_TROUBLED_ARREARS_RATIO,
         }
     }
 }
@@ -144,6 +149,7 @@ impl FinanceConfig {
             ("finance.performing_loan_sale_ratio", self.performing_loan_sale_ratio),
             ("finance.defaulted_loan_sale_ratio", self.defaulted_loan_sale_ratio),
             ("finance.book_transfer_aggression", self.book_transfer_aggression),
+            ("finance.troubled_arrears_ratio", self.troubled_arrears_ratio),
         ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 problems.push(format!("{name} must be in 0..=1"));

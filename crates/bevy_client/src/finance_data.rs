@@ -67,6 +67,10 @@ pub struct FinanceScreenSnapshot {
     pub banks: Vec<FinanceBankRow>,
     pub accounts: FinanceAccounts,
     pub history: Arc<Vec<FinanceDay>>,
+    /// Whether the player uses manual savings banking.
+    pub manual: bool,
+    /// Savings bank the player chose, if any.
+    pub preferred_bank: Option<usize>,
 }
 
 /// Bounded daily finance history.
@@ -199,6 +203,8 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         banks,
         accounts,
         history: Arc::new(Vec::new()),
+        manual: state.market.player_banking.manual,
+        preferred_bank: state.market.player_banking.preferred_bank,
     }
 }
 

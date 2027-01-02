@@ -136,6 +136,14 @@ impl PlayState {
         self.apply_player_demographic_changes();
         self.drift_religions();
         let market_borrowed = self.market_day();
+        // AI firms consider adding or dropping a savings bank after the day's banking.
+        {
+            let mut firms: Vec<crate::game::firm::Firm> = self.actors.firms.values().cloned().collect();
+            crate::game::econ_module::run_finance_adoption(&self.market, &self.factuals, &mut firms, self.turn);
+            for firm in firms {
+                self.actors.firms.insert(firm.id, firm);
+            }
+        }
         if let Some(coin) = self.market.principal() {
             let today_events = self.market.take_relation_events();
             let mut rel = std::mem::take(&mut self.market.relations);
@@ -1276,6 +1284,8 @@ impl PlayState {
         }
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
+        self.market.player_banking.pop = self.player_pop;
+        self.market.player_banking.firm = self.player_firm;
         self.market.day_seed = self.turn ^ (self.market.id as u64);
         *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);

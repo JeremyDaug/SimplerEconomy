@@ -17,6 +17,7 @@ pub mod deal;
 pub mod demographic_source;
 pub mod desire;
 pub mod econ_module;
+pub mod player_banking;
 pub mod effects;
 pub mod factuals;
 pub mod firm;

@@ -64,6 +64,7 @@ mod market_phase;
 mod production;
 mod share_registry;
 mod finance_labor;
+mod finance_adoption;
 #[cfg(test)]
 mod management_tests;
 #[cfg(test)]
@@ -85,6 +86,7 @@ pub use investment::{
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
 pub use finance_labor::allocate_finance_labor;
+pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
 pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};
 pub use production::ProductionLine;
 pub use share_registry::{
