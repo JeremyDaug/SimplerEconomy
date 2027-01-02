@@ -46,6 +46,9 @@ pub struct BankDaySample {
     pub loans: f64,
     pub cash: f64,
     pub required_reserves: f64,
+    pub fiduciary_outstanding: f64,
+    pub reserve_floor: f64,
+    pub target_reserve_ratio: f64,
     pub arrears: f64,
     pub deposit_rate: f64,
     pub loan_rate: f64,
@@ -165,8 +168,11 @@ pub fn sample_checking_bank(state: &PlayState, firm: &Firm, cb: &CheckingBank) -
         loans,
         cash,
         required_reserves: cb.required_reserves(),
+        fiduciary_outstanding: cb.get_fiduciary_outstanding(),
+        reserve_floor: cb.get_reserve_floor(),
+        target_reserve_ratio: cb.get_target_reserve_ratio(),
         arrears,
-        deposit_rate: 0.0,
+        deposit_rate: cb.deposit_rate,
         loan_rate: cb.loan_rate,
         player_deposits,
         player_loans,
@@ -186,7 +192,14 @@ pub fn checking_trouble_reasons(cb: &CheckingBank, cash: f64, arrears_ratio: f64
         reasons.push("closed to new business".to_string());
     }
     if cb.is_reserve_short(cash, shortfall_tolerance) {
-        reasons.push("reserves below checking deposits".to_string());
+        reasons.push(if cb.fiduciary_enabled {
+            "reserves below fiduciary floor".to_string()
+        } else {
+            "reserves below checking deposits".to_string()
+        });
+    }
+    if cb.watched {
+        reasons.push(format!("watched ({}d below floor)", cb.days_below_floor));
     }
     if cb.interbank_loans.iter().any(|o| o.overdue) {
         reasons.push("overdue interbank settlement".to_string());
@@ -239,6 +252,9 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
         loans,
         cash,
         required_reserves: bank.required_reserves(),
+        fiduciary_outstanding: 0.0,
+        reserve_floor: bank.reserve_ratio.clamp(0.0, 1.0),
+        target_reserve_ratio: bank.reserve_ratio.clamp(0.0, 1.0),
         arrears,
         deposit_rate: bank.deposit_rate,
         loan_rate: bank.loan_rate,
@@ -551,6 +567,7 @@ impl BankHistory {
                 agg.loans += s.loans;
                 agg.cash += s.cash;
                 agg.required_reserves += s.required_reserves;
+                agg.fiduciary_outstanding += s.fiduciary_outstanding;
                 agg.arrears += s.arrears;
                 agg.loan_count = agg.loan_count.saturating_add(s.loan_count);
                 agg.healthy_banks = agg.healthy_banks.saturating_add(s.healthy_banks);

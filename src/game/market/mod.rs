@@ -190,6 +190,14 @@ pub struct Market {
     pub special_offer_tilt: std::collections::BTreeMap<usize, f64>,
     /// Highest pop id ever observed on this market, preventing dead pop id reuse.
     pub highest_pop_id: usize,
+    /// Fiduciary coin creation/retirement flows produced during the latest market day.
+    pub last_fiduciary_flows: crate::game::ledger::FiduciaryFlows,
+    /// Countercyclical capital buffer (0..=0.05) added to fiduciary checking-bank capital requirements.
+    pub countercyclical_buffer: f64,
+    /// Rolling 90-day closing money supply snapshots for the countercyclical buffer.
+    money_supply_history: std::collections::VecDeque<f64>,
+    /// Rolling 90-day daily trade value snapshots for the countercyclical buffer.
+    trade_value_history: std::collections::VecDeque<f64>,
     /// Actions this day, for the visualizer. Cleared by the reader, or at
     /// the start of the next turn when no reader took them, see
     /// [`Self::start_event_day`].
@@ -409,6 +417,61 @@ impl Market {
     /// # Get Tech State
     ///
     /// Returns the technologies this market knows.
+    /// # Take Fiduciary Flows
+    ///
+    /// Returns and clears the fiduciary coin flows recorded by the latest market day.
+    pub fn take_fiduciary_flows(&mut self) -> crate::game::ledger::FiduciaryFlows {
+        std::mem::take(&mut self.last_fiduciary_flows)
+    }
+
+    /// # Get Countercyclical Buffer
+    ///
+    /// Returns the current countercyclical capital buffer added to fiduciary checking-bank minimums.
+    pub fn get_countercyclical_buffer(&self) -> f64 {
+        self.countercyclical_buffer.clamp(0.0, 0.05)
+    }
+
+    /// # Update Countercyclical Buffer
+    ///
+    /// Records today's [money_supply] and [trade_value] into 90-day windows and
+    /// nudges `countercyclical_buffer` toward up to `cfg.countercyclical_buffer_max`
+    /// when money supply grows faster than trade, changing by at most
+    /// `cfg.countercyclical_buffer_step` per day.
+    pub fn update_countercyclical_buffer(
+        &mut self,
+        money_supply: f64,
+        trade_value: f64,
+        cfg: &crate::game::config::FinanceConfig,
+    ) {
+        if !(money_supply.is_finite() && trade_value.is_finite()) {
+            return;
+        }
+        self.money_supply_history.push_back(money_supply.max(0.0));
+        self.trade_value_history.push_back(trade_value.max(0.0));
+        while self.money_supply_history.len() > 90 {
+            self.money_supply_history.pop_front();
+        }
+        while self.trade_value_history.len() > 90 {
+            self.trade_value_history.pop_front();
+        }
+        let max_buf = cfg.countercyclical_buffer_max.clamp(0.0, 0.25);
+        let step = cfg.countercyclical_buffer_step.clamp(0.0, 0.05);
+        let target = if self.money_supply_history.len() >= 10 {
+            let m0 = self.money_supply_history.front().copied().unwrap_or(0.0);
+            let m1 = self.money_supply_history.back().copied().unwrap_or(0.0);
+            let t0 = self.trade_value_history.front().copied().unwrap_or(0.0);
+            let t1 = self.trade_value_history.back().copied().unwrap_or(0.0);
+            let m_growth = if m0 > 1e-6 { (m1 - m0) / m0 } else { 0.0 };
+            let t_growth = if t0 > 1e-6 { (t1 - t0) / t0 } else { 0.0 };
+            let excess = (m_growth - t_growth).max(0.0);
+            (excess * 0.25).clamp(0.0, max_buf)
+        } else {
+            0.0
+        };
+        let delta = (target - self.countercyclical_buffer).clamp(-step, step);
+        self.countercyclical_buffer = (self.countercyclical_buffer + delta).clamp(0.0, max_buf);
+    }
+
     pub fn get_tech_state(&self) -> &crate::game::techtree::TechState {
         &self.tech
     }
@@ -487,6 +550,10 @@ impl Market {
             player_banking: crate::game::player_banking::PlayerBanking::default(),
             special_offer_tilt: std::collections::BTreeMap::new(),
             highest_pop_id: 0,
+            last_fiduciary_flows: crate::game::ledger::FiduciaryFlows::default(),
+            countercyclical_buffer: 0.0,
+            money_supply_history: std::collections::VecDeque::new(),
+            trade_value_history: std::collections::VecDeque::new(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             relation_events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: crate::game::util::HashMap::default(),
@@ -1104,7 +1171,7 @@ impl Market {
         // Banking phase: withdrawals, deposits, loan repayments & defaults,
         // new loans, deposit interest, and rate adjustment — before border
         // trade and open-market shopping so borrowers have cash on hand.
-        crate::game::econ_module::run_bank_phase(self, factuals, pops, firms, nation.as_deref());
+        self.last_fiduciary_flows = crate::game::econ_module::run_bank_phase(self, factuals, pops, firms, nation.as_deref());
         // Trade across the border: merchants and foreign traders buy port
         // handling and goods off the posted offers and post their imports.
         if self.external.is_some() {

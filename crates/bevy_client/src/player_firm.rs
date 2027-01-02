@@ -373,6 +373,9 @@ pub enum FirmUiAction {
     ToggleBankEnabled(usize),
     ToggleCheckingAuto(usize),
     ToggleCheckingEnabled(usize),
+    ToggleCheckingFiduciary(usize),
+    ToggleCheckingReserveAuto(usize),
+    AdjustCheckingReserveTarget(usize, f64),
     AdjustBankDepositRate(usize, f64),
     AdjustBankLoanRate(usize, f64),
     /// Focus the numeric rate box. The bool is true for the loan rate.
@@ -1012,6 +1015,43 @@ pub fn on_firm_button(
                     firm_id,
                     module_index,
                     auto: !cb.rates_auto,
+                }));
+            }
+        }
+        FirmUiAction::ToggleCheckingFiduciary(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                if !cb.fiduciary_enabled && !cb.fiduciary_unlocked {
+                    return;
+                }
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBankFiduciary {
+                    firm_id,
+                    module_index,
+                    enabled: !cb.fiduciary_enabled,
+                }));
+            }
+        }
+        FirmUiAction::ToggleCheckingReserveAuto(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBankReserveAuto {
+                    firm_id,
+                    module_index,
+                    auto: !cb.auto_reserve_target,
+                }));
+            }
+        }
+        FirmUiAction::AdjustCheckingReserveTarget(module_index, delta) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                let next = (cb.target_reserve_ratio + delta).clamp(cb.reserve_floor, 1.0);
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBankReserveTarget {
+                    firm_id,
+                    module_index,
+                    target: next,
                 }));
             }
         }
@@ -2208,10 +2248,56 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                     13.0,
                     MUTED,
                 ));
+                c.spawn(label(
+                    format!(
+                        "Fiduciary: {}  |  Created credit: {:.1}  |  Reserves: actual {:.1}% / target {:.1}% / floor {:.1}%{}",
+                        if cb.fiduciary_enabled { "On" } else { "Off" },
+                        cb.fiduciary_outstanding,
+                        cb.actual_reserve_ratio * 100.0,
+                        cb.target_reserve_ratio * 100.0,
+                        cb.reserve_floor * 100.0,
+                        if cb.watched { format!("  [WATCHED: {}d below floor]", cb.days_below_floor) } else { String::new() },
+                    ),
+                    13.0,
+                    if cb.watched { TERRACOTTA } else { MUTED },
+                ));
                 if !cb.reasons.is_empty() {
                     c.spawn(label(format!("Warnings: {}", cb.reasons.join(", ")), 12.0, TERRACOTTA));
                 }
-                c.spawn(Node { column_gap: px(8), margin: UiRect::top(px(6)), ..default() }).with_children(|row| {
+                c.spawn(Node { column_gap: px(8), row_gap: px(4), flex_wrap: FlexWrap::Wrap, margin: UiRect::top(px(6)), ..default() }).with_children(|row| {
+                    let fid_label = if !cb.fiduciary_unlocked && !cb.fiduciary_enabled {
+                        "Fiduciary: Locked"
+                    } else if cb.fiduciary_enabled {
+                        "Fiduciary: On"
+                    } else {
+                        "Fiduciary: Off"
+                    };
+                    bank_btn(
+                        row,
+                        dev,
+                        fid_label,
+                        FirmUiAction::ToggleCheckingFiduciary(module_index),
+                        126.0,
+                        if cb.fiduciary_enabled { ACTIVE_BG } else { PAPER_SHADE },
+                    );
+                    bank_btn(
+                        row,
+                        dev,
+                        if cb.auto_reserve_target { "Reserve: Auto" } else { "Reserve: Manual" },
+                        FirmUiAction::ToggleCheckingReserveAuto(module_index),
+                        130.0,
+                        PAPER_SHADE,
+                    );
+                    for (lbl, delta) in [("-5pp", -0.05), ("-1pp", -0.01), ("+1pp", 0.01), ("+5pp", 0.05)] {
+                        bank_btn(
+                            row,
+                            dev,
+                            lbl,
+                            FirmUiAction::AdjustCheckingReserveTarget(module_index, delta),
+                            46.0,
+                            PAPER_SHADE,
+                        );
+                    }
                     bank_btn(
                         row,
                         dev,

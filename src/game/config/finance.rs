@@ -60,6 +60,50 @@ pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
 pub const FINANCE_TROUBLED_ARREARS_RATIO: f64 = 0.5;
 /// Share of a checking bank's required reserves that may be missing before automatic depositors treat it as troubled.
 pub const FINANCE_CHECKING_TROUBLE_SHORTFALL_RATIO: f64 = 0.01;
+/// Base chance an AI checking bank enables fiduciary credit on an evaluation day.
+pub const FINANCE_FIDUCIARY_ADOPTION_BASE_CHANCE: f64 = 0.06;
+/// Highest chance an AI checking bank enables fiduciary credit on an evaluation day.
+pub const FINANCE_FIDUCIARY_ADOPTION_MAX_CHANCE: f64 = 0.25;
+/// Days between AI checking-bank reserve-target reviews.
+pub const FINANCE_RESERVE_TARGET_REVIEW_DAYS: u32 = 10;
+/// Maximum change in a checking bank's target reserve ratio per review.
+pub const FINANCE_RESERVE_TARGET_MAX_STEP: f64 = 0.05;
+/// Risk margin above the reserve floor for the most aggressive checking bank.
+pub const FINANCE_RESERVE_MARGIN_AGGRESSIVE: f64 = 0.05;
+/// Risk margin above the reserve floor for a neutral checking bank.
+pub const FINANCE_RESERVE_MARGIN_NEUTRAL: f64 = 0.18;
+/// Risk margin above the reserve floor for the most cautious checking bank.
+pub const FINANCE_RESERVE_MARGIN_CAUTIOUS: f64 = 0.35;
+/// Daily fiduciary lending growth limit as a share of positive bank equity.
+pub const FINANCE_FIDUCIARY_DAILY_EQUITY_GROWTH_RATIO: f64 = 0.25;
+/// Daily fiduciary lending growth limit as a share of reserve liabilities.
+pub const FINANCE_FIDUCIARY_DAILY_LIABILITY_GROWTH_RATIO: f64 = 0.10;
+/// Maximum fiduciary exposure to a single borrower as a share of positive bank equity.
+pub const FINANCE_FIDUCIARY_SINGLE_BORROWER_EQUITY_RATIO: f64 = 0.25;
+/// Maximum countercyclical capital buffer added when money grows faster than trade.
+pub const FINANCE_COUNTERCYCLICAL_BUFFER_MAX: f64 = 0.05;
+/// Maximum daily change in the countercyclical capital buffer.
+pub const FINANCE_COUNTERCYCLICAL_BUFFER_STEP: f64 = 0.001;
+/// Extra capital ratio above the minimum required before a fiduciary bank pays owner distributions.
+pub const FINANCE_FIDUCIARY_CAPITAL_PAYOUT_BUFFER: f64 = 0.03;
+/// Daily operating spread added above deposit rate for checking-bank loan pricing.
+pub const FINANCE_FIDUCIARY_OPERATING_SPREAD: f64 = 0.0006;
+/// Minimum spread of loan rate above deposit rate for checking banks.
+pub const FINANCE_FIDUCIARY_MIN_LOAN_SPREAD: f64 = 0.0004;
+/// Maximum daily outflow premium added to loan rate when deposits flow out.
+pub const FINANCE_FIDUCIARY_OUTFLOW_PREMIUM_MAX: f64 = 0.0008;
+/// Base daily risk premium added to checking-bank loan rate.
+pub const FINANCE_FIDUCIARY_BASE_RISK_PREMIUM: f64 = 0.0004;
+/// Multiplier applied to 90-day average daily default ratio in loan pricing.
+pub const FINANCE_FIDUCIARY_DEFAULT_RISK_MULT: f64 = 2.0;
+/// Cap on the default-driven risk premium in daily loan pricing.
+pub const FINANCE_FIDUCIARY_DEFAULT_RISK_CAP: f64 = 0.002;
+/// Maximum extra daily risk premium when capital is near its minimum.
+pub const FINANCE_FIDUCIARY_CAPITAL_RISK_PREMIUM_MAX: f64 = 0.0008;
+/// Consecutive days below the reserve floor before a fiduciary bank enters watched status.
+pub const FINANCE_FIDUCIARY_FLOOR_WATCH_DAYS: u32 = 10;
+/// Share of excess free coin above target reserves a fiduciary bank may voluntarily destroy each day to retire uncovered fiduciary credit.
+pub const FINANCE_FIDUCIARY_VOLUNTARY_RETIRE_SHARE: f64 = 0.25;
 
 /// Tunables for banking and the finance modules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -129,6 +173,50 @@ pub struct FinanceConfig {
     pub checking_target_hysteresis: f64,
     /// Share of a checking bank's required reserves that may be missing before automatic depositors treat it as troubled.
     pub checking_trouble_shortfall_ratio: f64,
+    /// Base chance an AI checking bank enables fiduciary credit on an evaluation day.
+    pub fiduciary_adoption_base_chance: f64,
+    /// Highest chance an AI checking bank enables fiduciary credit on an evaluation day.
+    pub fiduciary_adoption_max_chance: f64,
+    /// Days between AI checking-bank reserve-target reviews.
+    pub reserve_target_review_days: u32,
+    /// Maximum change in a checking bank's target reserve ratio per review.
+    pub reserve_target_max_step: f64,
+    /// Risk margin above the reserve floor for the most aggressive checking bank.
+    pub reserve_margin_aggressive: f64,
+    /// Risk margin above the reserve floor for a neutral checking bank.
+    pub reserve_margin_neutral: f64,
+    /// Risk margin above the reserve floor for the most cautious checking bank.
+    pub reserve_margin_cautious: f64,
+    /// Daily fiduciary lending growth limit as a share of positive bank equity.
+    pub fiduciary_daily_equity_growth_ratio: f64,
+    /// Daily fiduciary lending growth limit as a share of reserve liabilities.
+    pub fiduciary_daily_liability_growth_ratio: f64,
+    /// Maximum fiduciary exposure to a single borrower as a share of positive bank equity.
+    pub fiduciary_single_borrower_equity_ratio: f64,
+    /// Maximum countercyclical capital buffer added when money grows faster than trade.
+    pub countercyclical_buffer_max: f64,
+    /// Maximum daily change in the countercyclical capital buffer.
+    pub countercyclical_buffer_step: f64,
+    /// Extra capital ratio above the minimum required before a fiduciary bank pays owner distributions.
+    pub fiduciary_capital_payout_buffer: f64,
+    /// Daily operating spread added above deposit rate for checking-bank loan pricing.
+    pub fiduciary_operating_spread: f64,
+    /// Minimum spread of loan rate above deposit rate for checking banks.
+    pub fiduciary_min_loan_spread: f64,
+    /// Maximum daily outflow premium added to loan rate when deposits flow out.
+    pub fiduciary_outflow_premium_max: f64,
+    /// Base daily risk premium added to checking-bank loan rate.
+    pub fiduciary_base_risk_premium: f64,
+    /// Multiplier applied to 90-day average daily default ratio in loan pricing.
+    pub fiduciary_default_risk_mult: f64,
+    /// Cap on the default-driven risk premium in daily loan pricing.
+    pub fiduciary_default_risk_cap: f64,
+    /// Maximum extra daily risk premium when capital is near its minimum.
+    pub fiduciary_capital_risk_premium_max: f64,
+    /// Consecutive days below the reserve floor before a fiduciary bank enters watched status.
+    pub fiduciary_floor_watch_days: u32,
+    /// Share of excess free coin above target reserves a fiduciary bank may voluntarily destroy each day to retire uncovered fiduciary credit.
+    pub fiduciary_voluntary_retire_share: f64,
 }
 
 impl Default for FinanceConfig {
@@ -166,6 +254,28 @@ impl Default for FinanceConfig {
             checking_target_cap: 0.50,
             checking_target_hysteresis: 0.025,
             checking_trouble_shortfall_ratio: FINANCE_CHECKING_TROUBLE_SHORTFALL_RATIO,
+            fiduciary_adoption_base_chance: FINANCE_FIDUCIARY_ADOPTION_BASE_CHANCE,
+            fiduciary_adoption_max_chance: FINANCE_FIDUCIARY_ADOPTION_MAX_CHANCE,
+            reserve_target_review_days: FINANCE_RESERVE_TARGET_REVIEW_DAYS,
+            reserve_target_max_step: FINANCE_RESERVE_TARGET_MAX_STEP,
+            reserve_margin_aggressive: FINANCE_RESERVE_MARGIN_AGGRESSIVE,
+            reserve_margin_neutral: FINANCE_RESERVE_MARGIN_NEUTRAL,
+            reserve_margin_cautious: FINANCE_RESERVE_MARGIN_CAUTIOUS,
+            fiduciary_daily_equity_growth_ratio: FINANCE_FIDUCIARY_DAILY_EQUITY_GROWTH_RATIO,
+            fiduciary_daily_liability_growth_ratio: FINANCE_FIDUCIARY_DAILY_LIABILITY_GROWTH_RATIO,
+            fiduciary_single_borrower_equity_ratio: FINANCE_FIDUCIARY_SINGLE_BORROWER_EQUITY_RATIO,
+            countercyclical_buffer_max: FINANCE_COUNTERCYCLICAL_BUFFER_MAX,
+            countercyclical_buffer_step: FINANCE_COUNTERCYCLICAL_BUFFER_STEP,
+            fiduciary_capital_payout_buffer: FINANCE_FIDUCIARY_CAPITAL_PAYOUT_BUFFER,
+            fiduciary_operating_spread: FINANCE_FIDUCIARY_OPERATING_SPREAD,
+            fiduciary_min_loan_spread: FINANCE_FIDUCIARY_MIN_LOAN_SPREAD,
+            fiduciary_outflow_premium_max: FINANCE_FIDUCIARY_OUTFLOW_PREMIUM_MAX,
+            fiduciary_base_risk_premium: FINANCE_FIDUCIARY_BASE_RISK_PREMIUM,
+            fiduciary_default_risk_mult: FINANCE_FIDUCIARY_DEFAULT_RISK_MULT,
+            fiduciary_default_risk_cap: FINANCE_FIDUCIARY_DEFAULT_RISK_CAP,
+            fiduciary_capital_risk_premium_max: FINANCE_FIDUCIARY_CAPITAL_RISK_PREMIUM_MAX,
+            fiduciary_floor_watch_days: FINANCE_FIDUCIARY_FLOOR_WATCH_DAYS,
+            fiduciary_voluntary_retire_share: FINANCE_FIDUCIARY_VOLUNTARY_RETIRE_SHARE,
         }
     }
 }
@@ -227,6 +337,12 @@ impl FinanceConfig {
         if self.evaluation_days == 0 {
             problems.push("finance.evaluation_days must be at least 1".into());
         }
+        if self.reserve_target_review_days == 0 {
+            problems.push("finance.reserve_target_review_days must be at least 1".into());
+        }
+        if self.fiduciary_floor_watch_days == 0 {
+            problems.push("finance.fiduciary_floor_watch_days must be at least 1".into());
+        }
         for (name, val) in [
             ("finance.adoption_base_chance", self.adoption_base_chance),
             ("finance.adoption_max_chance", self.adoption_max_chance),
@@ -243,6 +359,19 @@ impl FinanceConfig {
             ("finance.checking_target_cap", self.checking_target_cap),
             ("finance.checking_target_hysteresis", self.checking_target_hysteresis),
             ("finance.checking_trouble_shortfall_ratio", self.checking_trouble_shortfall_ratio),
+            ("finance.fiduciary_adoption_base_chance", self.fiduciary_adoption_base_chance),
+            ("finance.fiduciary_adoption_max_chance", self.fiduciary_adoption_max_chance),
+            ("finance.reserve_target_max_step", self.reserve_target_max_step),
+            ("finance.reserve_margin_aggressive", self.reserve_margin_aggressive),
+            ("finance.reserve_margin_neutral", self.reserve_margin_neutral),
+            ("finance.reserve_margin_cautious", self.reserve_margin_cautious),
+            ("finance.fiduciary_daily_equity_growth_ratio", self.fiduciary_daily_equity_growth_ratio),
+            ("finance.fiduciary_daily_liability_growth_ratio", self.fiduciary_daily_liability_growth_ratio),
+            ("finance.fiduciary_single_borrower_equity_ratio", self.fiduciary_single_borrower_equity_ratio),
+            ("finance.countercyclical_buffer_max", self.countercyclical_buffer_max),
+            ("finance.countercyclical_buffer_step", self.countercyclical_buffer_step),
+            ("finance.fiduciary_capital_payout_buffer", self.fiduciary_capital_payout_buffer),
+            ("finance.fiduciary_voluntary_retire_share", self.fiduciary_voluntary_retire_share),
         ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 problems.push(format!("{name} must be in 0..=1"));

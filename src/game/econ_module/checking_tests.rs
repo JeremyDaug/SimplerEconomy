@@ -64,16 +64,31 @@ fn firm_allows_one_checking_and_one_savings_never_two_checking() {
 }
 
 #[test]
-fn fiduciary_toggle_stays_off_and_lending_uses_only_free_coin() {
+fn fiduciary_toggle_switches_on_and_off_and_non_fiduciary_uses_only_free_coin() {
     let mut cb = CheckingBank::new();
-    assert!(!cb.fiduciary_enabled);
-    assert!(!cb.set_fiduciary_enabled(true));
     assert!(!cb.fiduciary_enabled);
     assert_eq!(cb.fiduciary_outstanding, 0.0);
     cb.credit_deposit(Actor::Pop(1), 80.0);
+    // With fiduciary off, deposits are 100% backed and only free coin is lendable.
     assert!((cb.required_reserves() - 80.0).abs() < 1e-9);
     assert!((cb.lendable_cash(100.0) - 20.0).abs() < 1e-9);
     assert_eq!(cb.lendable_cash(80.0), 0.0);
+
+    // Turning fiduciary on enables fractional reserve floor and keeps target >= floor.
+    assert!(cb.set_fiduciary_enabled(true));
+    assert!(cb.fiduciary_enabled);
+    assert!(cb.get_target_reserve_ratio() >= cb.get_reserve_floor());
+    assert!((cb.required_reserves() - 80.0 * cb.get_reserve_floor()).abs() < 1e-9);
+
+    // Existing fiduciary_outstanding is preserved when toggling off.
+    cb.fiduciary_outstanding = 25.0;
+    assert!(cb.set_fiduciary_enabled(false));
+    assert!(!cb.fiduciary_enabled);
+    assert!((cb.get_fiduciary_outstanding() - 25.0).abs() < 1e-9);
+
+    // Closing bank rejects toggle changes.
+    cb.closing = true;
+    assert!(!cb.set_fiduciary_enabled(true));
 }
 
 #[test]
@@ -372,4 +387,223 @@ fn small_checking_shortfall_does_not_hide_closure_or_overdue_settlement() {
             assert!((total_coin(&pops, &firms, &HashMap::default(), &HashMap::default()) - before).abs() < 1e-6);
         }
     }
+}
+
+#[test]
+fn fiduciary_creation_and_repayment_balance_coin_ledger_and_separate_base_coin() {
+    let m = market();
+    let factuals = Factuals::new();
+    let mut pops: Vec<Pop> = Vec::new();
+
+    let mut bank_firm = checking_firm(10, 200.0);
+    {
+        let cb = bank_firm.checking_bank_mut().unwrap();
+        assert!(cb.set_fiduciary_enabled(true));
+        cb.reserve_floor = 0.40;
+        cb.target_reserve_ratio = 0.50;
+        cb.auto_reserve_target = false;
+    }
+    // Borrower firm that needs working capital.
+    let mut borrower = Firm::new(20, "Borrower".into());
+    borrower.reserve_target = 100.0;
+    borrower.receive_good(COIN, 5.0);
+    let mut firms = vec![bank_firm, borrower];
+
+    let opening = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    let flows1 = super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let closing1 = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+
+    assert!(flows1.created > 0.0, "fiduciary checking bank should create ordinary coin for loan");
+    let created = flows1.created;
+    assert!((closing1 - opening - created).abs() < 1e-9);
+    let cb = firms[0].checking_bank().unwrap();
+    assert!((cb.get_fiduciary_outstanding() - created).abs() < 1e-9);
+    assert!((cb.total_loans() - created).abs() < 1e-9);
+
+    // Ledger conservation check separates base coin from fiduciary credit.
+    let mut day1 = crate::game::ledger::CoinFlows { opening, closing: closing1, ..Default::default() };
+    flows1.apply_to(&mut day1);
+    assert!(day1.balances(), "day 1 ledger must balance, imbalance={}", day1.imbalance());
+    assert_eq!(day1.base_sources(), 0.0);
+    assert_eq!(day1.base_sinks(), 0.0);
+    assert!((day1.net_fiduciary_flow() - created).abs() < 1e-9);
+
+    // Give borrower plenty of cash to repay on day 2; principal repayment must destroy coin and lower fiduciary_outstanding.
+    firms[1].receive_good(COIN, 150.0);
+    let opening2 = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    let flows2 = super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let closing2 = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+
+    assert!(flows2.retired_by_repayment > 0.0, "principal repayment must destroy coin");
+    let mut day2 = crate::game::ledger::CoinFlows { opening: opening2, closing: closing2, ..Default::default() };
+    flows2.apply_to(&mut day2);
+    assert!(day2.balances(), "day 2 ledger must balance, imbalance={}", day2.imbalance());
+    let cb_after = firms[0].checking_bank().unwrap();
+    assert!(cb_after.get_fiduciary_outstanding() < created);
+}
+
+#[test]
+fn fiduciary_outstanding_is_never_written_off_on_default_or_closure() {
+    let m = market();
+    let factuals = Factuals::new();
+    let mut pops_slice: Vec<Pop> = Vec::new();
+
+    // 1. Default: loan is written off after LOAN_DEFAULT_DAYS, but fiduciary_outstanding stays intact.
+    let mut bank_firm = checking_firm(10, 45.0);
+    {
+        let cb = bank_firm.checking_bank_mut().unwrap();
+        assert!(cb.set_fiduciary_enabled(true));
+        cb.auto_reserve_target = false;
+        cb.fiduciary_outstanding = 40.0;
+        let mut loan = crate::game::econ_module::Loan::new(Actor::Firm(20), 40.0, 0.001, 30);
+        loan.arrears = crate::game::econ_module::LOAN_DEFAULT_DAYS - 1;
+        cb.loans.push(loan);
+    }
+    let borrower = Firm::new(20, "Borrower".into()); // 0 coin -> cannot pay -> defaults
+    let mut firms_slice = vec![bank_firm, borrower];
+
+    // Hold cash tight so voluntary retirement doesn't fire on the same tick.
+    firms_slice[0].checking_bank_mut().unwrap().target_reserve_ratio = 1.0;
+    let flows = super::checking_phase::run_checking_phase(&m, &factuals, &mut pops_slice, &mut firms_slice);
+    assert_eq!(flows.retired_by_repayment, 0.0);
+    let cb = firms_slice[0].checking_bank().unwrap();
+    assert!(cb.loans.is_empty(), "defaulted loan should be written off");
+    assert!(
+        (cb.get_fiduciary_outstanding() - 40.0).abs() < 1e-9,
+        "fiduciary_outstanding must never be written off on borrower default"
+    );
+
+    // 2. Closure with insufficient bank coin: leftover fiduciary_outstanding is NOT written off.
+    let mut pops = HashMap::default();
+    let mut firms = HashMap::default();
+    let mut institutions = HashMap::default();
+    let mut nations = HashMap::default();
+    let mut closing_bank = checking_firm(30, 10.0); // only 10 coin, 50 fiduciary_outstanding
+    {
+        let cb = closing_bank.checking_bank_mut().unwrap();
+        assert!(cb.set_fiduciary_enabled(true));
+        cb.fiduciary_outstanding = 50.0;
+        cb.closing = true;
+        cb.enabled = false;
+        cb.drop_requested = true;
+    }
+    closing_bank.dead = true;
+    firms.insert(30, closing_bank);
+
+    let before = firms.values().map(|f| f.holding(COIN)).sum::<f64>();
+    let cflows = run_bank_closure(&m, 5, &factuals, &mut pops, &mut firms, &mut institutions, &mut nations);
+    let after = firms.values().map(|f| f.holding(COIN)).sum::<f64>();
+    // Bank retired its 10 coin against fiduciary_outstanding, leaving 40 untouched (not written off).
+    assert!((cflows.retired_by_bank - 10.0).abs() < 1e-9);
+    assert!((before - after - 10.0).abs() < 1e-9);
+    let cb_closed = firms.get(&30).unwrap().checking_bank().unwrap();
+    assert!(
+        (cb_closed.get_fiduciary_outstanding() - 40.0).abs() < 1e-9,
+        "leftover fiduciary_outstanding must remain for PR 6 resolution, not be written off"
+    );
+}
+
+#[test]
+fn reserve_floor_tech_stages_government_hook_and_target_seeking() {
+    let mut factuals = Factuals::new();
+    let mut tree = crate::game::techtree::TechTree::default();
+    let mut techs = std::collections::BTreeMap::new();
+    let mut t100 = crate::game::tech::Technology::new(100, "root", 0.0, &[]);
+    t100.start = true;
+    t100.features = vec!["gov:fiduciary_media".into(), "law:min_reserve_ratio".into()];
+    let mut t149 = crate::game::tech::Technology::new(149, "deposit banking", 2000.0, &["bureaucracy"]);
+    t149.features = vec!["bank:reserve25".into()];
+    let mut t150 = crate::game::tech::Technology::new(150, "modern credit", 3000.0, &["bureaucracy"]);
+    t150.features = vec!["bank:reserve15".into()];
+    let mut t153 = crate::game::tech::Technology::new(153, "free credit", 3600.0, &["bureaucracy"]);
+    t153.features = vec!["bank:reserve0".into()];
+    techs.insert(100, t100);
+    techs.insert(149, t149);
+    techs.insert(150, t150);
+    techs.insert(153, t153);
+    tree.insert_techs(techs).unwrap();
+    factuals.tech_tree = tree;
+
+    let m = market();
+    let mut firm = checking_firm(10, 100.0);
+    let cfg = factuals.get_finance_config();
+
+    // Stage 148 (root testing unlock): 40% floor, 12% capital.
+    assert!(crate::game::econ_module::is_fiduciary_unlocked(&factuals, &m, &firm));
+    assert_eq!(crate::game::econ_module::tech_reserve_floor_and_capital(&factuals, &m, &firm), (0.40, 0.12));
+
+    // Stage 149: 25% floor, 10% capital.
+    firm.tech.unlocked.insert(149);
+    assert_eq!(crate::game::econ_module::tech_reserve_floor_and_capital(&factuals, &m, &firm), (0.25, 0.10));
+
+    // Stage 150: 15% floor, 8% capital.
+    firm.tech.unlocked.insert(150);
+    assert_eq!(crate::game::econ_module::tech_reserve_floor_and_capital(&factuals, &m, &firm), (0.15, 0.08));
+
+    // Stage 153: 0% floor, 8% capital; must never divide by zero in lending capacity.
+    firm.tech.unlocked.insert(153);
+    assert_eq!(crate::game::econ_module::tech_reserve_floor_and_capital(&factuals, &m, &firm), (0.0, 0.08));
+
+    // Government law hook can raise the effective floor, never lower it below tech floor.
+    let mut nation = crate::game::nation::Nation::new(1, "Testland");
+    assert_eq!(nation.get_min_reserve_ratio(), None);
+    nation.set_min_reserve_ratio(Some(0.30));
+    assert_eq!(crate::game::econ_module::effective_reserve_floor(0.15, nation.get_min_reserve_ratio()), 0.30);
+    assert_eq!(crate::game::econ_module::effective_reserve_floor(0.40, nation.get_min_reserve_ratio()), 0.40);
+
+    // 0% target reserve ratio does not divide by zero; capital & growth limits still bound capacity.
+    let cb = firm.checking_bank_mut().unwrap();
+    assert!(cb.set_fiduciary_enabled(true));
+    cb.reserve_floor = 0.0;
+    cb.target_reserve_ratio = 0.0;
+    let cap0 = cb.fiduciary_lending_capacity(100.0, cfg);
+    assert!(cap0.is_finite() && cap0 > 0.0);
+
+    // Personality-driven target seeking: cautious > neutral > aggressive, bounded by max step, instant snap up on floor rise.
+    cb.reserve_floor = 0.25;
+    let t_agg = cb.desired_reserve_target(1.0, 100.0, cfg);
+    let t_neu = cb.desired_reserve_target(0.0, 100.0, cfg);
+    let t_cau = cb.desired_reserve_target(-1.0, 100.0, cfg);
+    assert!(t_cau > t_neu && t_neu > t_agg && t_agg >= 0.25);
+
+    cb.target_reserve_ratio = 0.25;
+    cb.review_reserve_target(-1.0, 100.0, cfg);
+    assert!((cb.target_reserve_ratio - 0.30).abs() < 1e-9, "step must be capped at 5pp per review");
+
+    // Floor rises above target -> immediate upward snap.
+    cb.reserve_floor = 0.45;
+    cb.review_reserve_target(1.0, 100.0, cfg);
+    assert!(cb.target_reserve_ratio >= 0.45);
+}
+
+#[test]
+fn run_on_fiduciary_checking_bank_triggers_when_shortfall_exceeds_tolerance() {
+    let m = market();
+    let factuals = Factuals::new();
+    let mut bank = checking_firm(10, 50.0);
+    {
+        let cb = bank.checking_bank_mut().unwrap();
+        assert!(cb.set_fiduciary_enabled(true));
+        cb.reserve_floor = 0.40;
+        cb.target_reserve_ratio = 0.50;
+        cb.auto_reserve_target = false;
+        cb.credit_deposit(Actor::Pop(1), 100.0);
+        cb.fiduciary_outstanding = 50.0;
+        // Reserve liabilities = 150, required = 60. Held = 50 -> 16.7% shortfall > 1% tolerance -> run!
+    }
+    let mut pop = Pop::new(1);
+    pop.set_checking_account(Some(10), 100.0);
+    let mut pops = vec![pop];
+    let mut firms = vec![bank];
+
+    let before = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let after = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+
+    assert!((before - after).abs() < 1e-9, "bank run withdrawals must conserve coin");
+    // Bank's 50 coin was drained by the on-demand withdrawal, while 50 deposit claim remains unpaid.
+    assert!(firms[0].holding(COIN) < 1e-6, "bank coin should be exhausted by run");
+    assert!((pops[0].holding(COIN) - 50.0).abs() < 1e-6, "depositor receives all available coin");
+    let rem_bal = firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1));
+    assert!(rem_bal > 49.9 && rem_bal <= 50.0, "remaining unpaid deposit claim should be ~50 less daily fee, got {rem_bal}");
 }

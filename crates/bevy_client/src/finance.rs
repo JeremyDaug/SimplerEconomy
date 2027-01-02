@@ -32,21 +32,23 @@ const CHART_H: usize = 136;
 const M: (f32, f32, f32, f32) = (6.0, 6.0, 8.0, 8.0);
 
 /// Bank list columns: title, relative width, numeric, hover explanation.
-pub const BANK_COLUMNS: [(&str, f32, bool, &str); 14] = [
-    ("Bank", 180.0, false, "The savings bank. A bank run as a module of another firm is named after that firm. Click a row to select the bank for charts and banking actions."),
-    ("Host firm", 112.0, false, "The firm whose books hold this bank module, with the firm's id."),
-    ("Status", 165.0, false, "Healthy, troubled with every reason, or closed. Automatic banking avoids troubled banks: closed to new business, queued withdrawals, cash below required reserves, or arrears at or above the configured share. Closed banks remain listed for 30 days after closure and are then removed."),
-    ("Reserve / req.", 108.0, true, "Cash held by the host firm as a share of deposits, followed by the reserve ratio the bank requires."),
-    ("Dep. rate", 66.0, true, "Interest the bank pays on deposits, per day."),
-    ("Loan rate", 66.0, true, "Base interest the bank charges on loans, per day."),
-    ("Deposits", 66.0, true, "Coin owed to all depositors of this bank."),
-    ("Loans", 64.0, true, "Outstanding loan principal owed to this bank by its borrowers."),
-    ("# loans", 52.0, true, "Number of outstanding loans this bank has made. The recent loans list below names who borrowed."),
-    ("Arrears", 62.0, true, "Share of outstanding loan principal that is behind on payments."),
-    ("Cash", 62.0, true, "Coin the host firm holds now, available for withdrawals and lending."),
-    ("Age", 44.0, true, "Days the host firm has operated since it opened."),
-    ("My deposit", 84.0, true, "Deposits of your pop and your firm together at this bank."),
-    ("My loan", 68.0, true, "Outstanding loans of your pop and your firm together from this bank."),
+pub const BANK_COLUMNS: [(&str, f32, bool, &str); 16] = [
+    ("Bank", 168.0, false, "The bank module. Click a row to select it; double-click to open its charts."),
+    ("Host firm", 104.0, false, "The firm whose books hold this bank module, with the firm's id."),
+    ("Fid.", 44.0, false, "Whether this checking bank has fiduciary money creation enabled (Fid) or off."),
+    ("Status", 150.0, false, "Healthy, troubled with every reason, or closed. Closed banks remain listed for 30 days after closure and are then removed."),
+    ("Res. act/tgt/flr", 122.0, true, "Actual reserve ratio, target reserve ratio, and effective reserve floor."),
+    ("Fiduciary", 68.0, true, "Outstanding fiduciary coin created by this checking bank and not yet retired."),
+    ("Dep. rate", 62.0, true, "Interest the bank pays on deposits, per day."),
+    ("Loan rate", 62.0, true, "Base interest the bank charges on loans, per day."),
+    ("Deposits", 64.0, true, "Coin owed to all depositors of this bank."),
+    ("Loans", 62.0, true, "Outstanding loan principal owed to this bank by its borrowers."),
+    ("# loans", 48.0, true, "Number of outstanding loans this bank has made."),
+    ("Arrears", 58.0, true, "Share of outstanding loan principal behind on payments."),
+    ("Cash", 60.0, true, "Coin the host firm holds now."),
+    ("Age", 42.0, true, "Days the bank module or host has operated."),
+    ("My deposit", 76.0, true, "Deposits of your pop and your firm together at this bank."),
+    ("My loan", 64.0, true, "Outstanding loans of your pop and your firm together from this bank."),
 ];
 
 /// Views of the Finance screen.
@@ -217,17 +219,18 @@ fn toolbar() -> Node {
 /// The numeric sort value of [row] in column [col].
 fn numeric(row: &FinanceBankRow, col: usize) -> f64 {
     match col {
-        3 => row.reserve_ratio,
-        4 => row.deposit_rate,
-        5 => row.loan_rate,
-        6 => row.deposits,
-        7 => row.loans,
-        8 => row.loan_count as f64,
-        9 => row.arrears_share,
-        10 => row.cash,
-        11 => row.age as f64,
-        12 => row.player_deposits,
-        13 => row.player_loans,
+        4 => row.reserve_ratio,
+        5 => row.fiduciary_outstanding,
+        6 => row.deposit_rate,
+        7 => row.loan_rate,
+        8 => row.deposits,
+        9 => row.loans,
+        10 => row.loan_count as f64,
+        11 => row.arrears_share,
+        12 => row.cash,
+        13 => row.age as f64,
+        14 => row.player_deposits,
+        15 => row.player_loans,
         _ => 0.0,
     }
 }
@@ -248,6 +251,8 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
                 || r.name.to_lowercase().contains(&query)
                 || r.host.to_lowercase().contains(&query)
                 || r.bank_type.to_lowercase().contains(&query)
+                || r.fiduciary.to_lowercase().contains(&query)
+                || (query == "fiduciary" && r.fiduciary == "Fid")
                 || r.status.to_lowercase().contains(&query)
         })
         .collect();
@@ -255,7 +260,8 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
         let ord = match state.sort_col {
             0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
             1 => a.host.to_lowercase().cmp(&b.host.to_lowercase()),
-            2 => a.condition.cmp(&b.condition).then_with(|| a.status.cmp(&b.status)),
+            2 => a.fiduciary.cmp(&b.fiduciary),
+            3 => a.condition.cmp(&b.condition).then_with(|| a.status.cmp(&b.status)),
             c => numeric(a, c).partial_cmp(&numeric(b, c)).unwrap_or(Ordering::Equal),
         };
         let ord = if state.sort_desc { ord.reverse() } else { ord };
@@ -321,10 +327,13 @@ fn forget_removed_selection(state: &mut FinanceState, f: &FinanceScreenSnapshot)
 ///
 /// Text of each bank list column for [row].
 fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
-    let reserve = if row.deposits > 0.0 {
-        format!("{} / {}", fmt_pct(row.reserve_ratio), fmt_pct(row.required_ratio))
-    } else if row.condition == BankStatus::Closed {
+    let reserve = if row.condition == BankStatus::Closed {
         "-".into()
+    } else if row.is_checking && row.fiduciary == "Fid" {
+        let act = if row.deposits + row.fiduciary_outstanding > 0.0 { fmt_pct(row.reserve_ratio) } else { "-".into() };
+        format!("{} / {} / {}", act, fmt_pct(row.target_ratio), fmt_pct(row.required_ratio))
+    } else if row.deposits > 0.0 {
+        format!("{} / {}", fmt_pct(row.reserve_ratio), fmt_pct(row.required_ratio))
     } else {
         format!("- / {}", fmt_pct(row.required_ratio))
     };
@@ -336,8 +345,10 @@ fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
     vec![
         row.name.clone(),
         row.host.clone(),
+        row.fiduciary.clone(),
         status,
         reserve,
+        if row.is_checking { fmt_coin(row.fiduciary_outstanding) } else { "-".into() },
         format!("{:.3}%", clean(row.deposit_rate) * 100.0),
         format!("{:.3}%", clean(row.loan_rate) * 100.0),
         fmt_coin(row.deposits),
@@ -345,7 +356,7 @@ fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
         format!("{}", row.loan_count),
         fmt_pct(row.arrears_share),
         fmt_coin(row.cash),
-        format!("{}", row.age),
+        format!("{}d", row.age),
         fmt_coin(row.player_deposits),
         fmt_coin(row.player_loans),
     ]
@@ -690,6 +701,7 @@ fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: 
                 ("Deposits", SAGE, |s| s.deposits, false),
                 ("Loans", OCHRE, |s| s.loans, false),
                 ("Available for lending", TERRACOTTA, |s| s.cash - s.required_reserves, true),
+                ("Fiduciary credit", 0x6A4C93, |s| s.fiduciary_outstanding, true),
             ],
             false,
         ),
@@ -827,6 +839,7 @@ fn render_market_charts(f: &FinanceScreenSnapshot, images: &mut Assets<Image>) -
                 ("Deposits", SAGE, |s| s.deposits, false),
                 ("Loans", OCHRE, |s| s.loans, false),
                 ("Available for lending", TERRACOTTA, |s| s.cash - s.required_reserves, true),
+                ("Fiduciary credit", 0x6A4C93, |s| s.fiduciary_outstanding, true),
             ],
             false,
         ),
@@ -1522,10 +1535,10 @@ mod tests {
             row(3, "Mill Savings Bank", "Mill (#3)", 20.0, BankStatus::Closed),
         ];
         let mut state = FinanceState::default();
-        state.toggle_sort(10);
+        state.toggle_sort(12);
         let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
         assert_eq!(ids, [2, 3, 1]);
-        state.toggle_sort(10);
+        state.toggle_sort(12);
         let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
         assert_eq!(ids, [1, 3, 2]);
         state.search = "BAKERY".into();

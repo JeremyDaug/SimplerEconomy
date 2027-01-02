@@ -90,6 +90,9 @@ features = [
   "share:active_trading",
   # TESTING: checking bank unlocked at root; move back to tech 148 before release
   "econ_module:checking_bank",
+  # TESTING: fiduciary banking unlocked at root; move back to tech 148 before release
+  "gov:fiduciary_media",
+  "law:min_reserve_ratio",
 ]
 
 [[techs]]
@@ -100,7 +103,6 @@ categories = ["governance", "finance", "politics"]
 cost = 14000
 parents = [100]
 features = [
-  "gov:fiduciary_media",
   "gov:central_bank",
   "politics:factions",
   "politics:parties",
@@ -1486,3 +1488,30 @@ parents = [19, 21]
 # Original features: ["econ_module:checking_bank", "gov:fiduciary_media", "law:min_reserve_ratio"]
 # Raises the checking target share only when this tech is actually known.
 features = ["checking:share_step"]
+
+[[techs]]
+id = 149
+name = "deposit banking"
+description = "Lower statutory reserve floor (25%) and 10% minimum capital ratio for fiduciary checking banks."
+categories = ["bureaucracy"]
+cost = 2000
+parents = [148]
+features = ["bank:reserve25"]
+
+[[techs]]
+id = 150
+name = "modern credit"
+description = "Lower statutory reserve floor (15%) and 8% minimum capital ratio for fiduciary checking banks."
+categories = ["bureaucracy"]
+cost = 3000
+parents = [149]
+features = ["bank:reserve15"]
+
+[[techs]]
+id = 153
+name = "free credit"
+description = "Removes the statutory reserve floor (0%) for fiduciary checking banks; capital and borrower limits still apply."
+categories = ["bureaucracy"]
+cost = 3600
+parents = [150]
+features = ["bank:reserve0"]

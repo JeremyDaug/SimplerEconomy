@@ -10,10 +10,13 @@ use crate::game::econ_module::{
     LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_MAX_SINGLE_SHARE, BANK_MIN_AMOUNT,
     BANK_VIABLE_CAPITAL, CHECKING_INTERBANK_SINGLE_LIMIT, CHECKING_INTERBANK_SPREAD,
     CHECKING_INTERBANK_TERM_DAYS, CHECKING_INTERBANK_TOTAL_LIMIT,
+    effective_reserve_floor, tech_reserve_floor_and_capital,
 };
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
+use crate::game::ledger::FiduciaryFlows;
 use crate::game::market::Market;
+use crate::game::nation::Nation;
 use crate::game::pop::Pop;
 
 /// # Refresh Checking Caches
@@ -355,31 +358,65 @@ fn withdraw_from_checking(
 
 /// # Run Checking Phase
 ///
-/// Daily checking-bank phase: clerical labor, built-in daily net settlement,
-/// on-demand deposits and withdrawals, loan repayments and defaults, new
-/// non-fiduciary loans from free coin, rate adjustments, and cache refresh.
+/// Daily checking-bank phase without a government reserve law. Delegates to
+/// [`run_checking_phase_with_nation`] and returns today's fiduciary coin flows.
 pub fn run_checking_phase(
     market: &Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
-) {
-    let Some(coin) = market.principal() else { return };
+) -> FiduciaryFlows {
+    run_checking_phase_with_nation(market, factuals, pops, firms, None)
+}
+
+/// # Run Checking Phase With Nation
+///
+/// Daily checking-bank phase: clerical labor, effective reserve floor &
+/// capital updates, built-in daily net settlement, on-demand deposits and
+/// withdrawals, loan repayments (retiring fiduciary credit) and defaults
+/// (never writing off fiduciary credit), voluntary retirement of uncovered
+/// fiduciary credit, new fiduciary and non-fiduciary loans, account terms,
+/// periodic reserve-target seeking, separate rate adjustments, and cache
+/// refresh. Returns today's fiduciary coin flows for the coin ledger.
+pub fn run_checking_phase_with_nation(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    nation: Option<&Nation>,
+) -> FiduciaryFlows {
+    let mut flows = FiduciaryFlows::default();
+    let Some(coin) = market.principal() else { return flows };
     let has_any = firms.iter().any(|f| f.checking_bank().is_some());
     if !has_any {
         refresh_checking_caches(pops, firms);
-        return;
+        return flows;
     }
 
+    let cfg = factuals.get_finance_config();
     let clerical = super::bank::clerical_good(factuals);
     let clerical_price = clerical.map(|g| market.price(g).max(0.0)).unwrap_or(0.0);
-    let arrears_limit = factuals.config.finance.troubled_arrears_ratio;
-    let shortfall_tolerance = factuals.get_finance_config().checking_trouble_shortfall_ratio;
+    let arrears_limit = cfg.troubled_arrears_ratio;
+    let shortfall_tolerance = cfg.checking_trouble_shortfall_ratio;
+    let gov_min_reserve = nation.and_then(|n| n.get_min_reserve_ratio());
+    let cc_buffer = market.get_countercyclical_buffer();
 
-    // 1. Reset daily counters and allocate clerical labor (shared with savings bank if both exist).
+    // 1. Reset daily counters, update reserve floors & capital ratios, and allocate clerical labor.
     for firm in firms.iter_mut() {
         if firm.is_dead() {
             continue;
+        }
+        let (tech_floor, tech_cap) = tech_reserve_floor_and_capital(factuals, market, firm);
+        let eff_floor = effective_reserve_floor(tech_floor, gov_min_reserve);
+        let min_cap = (tech_cap + cc_buffer).clamp(0.01, 1.0);
+        if let Some(cb) = firm.checking_bank_mut() {
+            cb.reserve_floor = eff_floor;
+            cb.min_capital_ratio = min_cap;
+            if cb.target_reserve_ratio < eff_floor {
+                cb.target_reserve_ratio = eff_floor;
+            }
+            cb.fiduciary_created_today = 0.0;
+            cb.fiduciary_retired_today = 0.0;
         }
         let cb_need = match firm.checking_bank() {
             Some(cb) if cb.enabled && !cb.closing => cb.daily_clerical_need(),
@@ -460,13 +497,19 @@ pub fn run_checking_phase(
         .collect();
     rebalance_checking(coin, market, factuals, &cb_indices, &healthy_banks, &fled, pops, firms);
 
-    // 5. Loan repayments and defaults on checking banks.
+    // 5. Loan repayments (destroying coin to retire fiduciary_outstanding) and defaults.
+    let mut defaults_today_by_idx: Vec<(usize, f64, f64)> = Vec::new();
     for &b_idx in &cb_indices {
+        let loans_before = firms[b_idx].checking_bank().map(|cb| cb.total_loans()).unwrap_or(0.0);
         let loans = match firms[b_idx].checking_bank_mut() {
             Some(cb) if !cb.loans.is_empty() => std::mem::take(&mut cb.loans),
-            _ => continue,
+            _ => {
+                defaults_today_by_idx.push((b_idx, 0.0, loans_before));
+                continue;
+            }
         };
         let mut kept = Vec::new();
+        let mut defaults_today = 0.0;
         for mut loan in loans {
             if loan.principal < BANK_MIN_AMOUNT {
                 continue;
@@ -519,6 +562,21 @@ pub fn run_checking_phase(
                 let paid_int = paid.min(interest);
                 let paid_prin = (paid - paid_int).max(0.0).min(loan.principal);
                 loan.principal = (loan.principal - paid_prin).max(0.0);
+                let retire_target = firms[b_idx]
+                    .checking_bank()
+                    .map(|cb| paid_prin.min(cb.get_fiduciary_outstanding()))
+                    .unwrap_or(0.0);
+                if retire_target > BANK_MIN_AMOUNT {
+                    let destroyed = firms[b_idx].release_good(coin, retire_target);
+                    if destroyed > 0.0 {
+                        if let Some(cb) = firms[b_idx].checking_bank_mut() {
+                            cb.fiduciary_outstanding = (cb.fiduciary_outstanding - destroyed).max(0.0);
+                            cb.fiduciary_retired_today += destroyed;
+                            cb.stats.fiduciary_retired += destroyed;
+                        }
+                        flows.retired_by_repayment += destroyed;
+                    }
+                }
                 if let Some(cb) = firms[b_idx].checking_bank_mut() {
                     cb.day_net += paid_int;
                     cb.stats.interest_income += paid_int;
@@ -531,6 +589,8 @@ pub fn run_checking_phase(
             }
             loan.age = loan.age.saturating_add(1);
             if loan.arrears >= LOAN_DEFAULT_DAYS {
+                // Loan principal is written off, but fiduciary_outstanding is NEVER written off.
+                defaults_today += loan.principal;
                 if let Some(cb) = firms[b_idx].checking_bank_mut() {
                     cb.day_net -= loan.principal;
                     cb.stats.defaults += loan.principal;
@@ -542,17 +602,52 @@ pub fn run_checking_phase(
         if let Some(cb) = firms[b_idx].checking_bank_mut() {
             cb.loans = kept;
         }
+        defaults_today_by_idx.push((b_idx, defaults_today, loans_before));
+
+        // 5b. Voluntary retirement of uncovered fiduciary credit from free coin above target reserves.
+        let cash = firms[b_idx].holding(coin);
+        let voluntary_target = firms[b_idx]
+            .checking_bank()
+            .map(|cb| {
+                if !cb.is_open_for_accounts() {
+                    return 0.0;
+                }
+                let uncovered = (cb.get_fiduciary_outstanding() - cb.total_loans()).max(0.0);
+                if uncovered <= BANK_MIN_AMOUNT {
+                    return 0.0;
+                }
+                let spare = (cash - cb.target_reserves() - BANK_VIABLE_CAPITAL).max(0.0);
+                (uncovered.min(spare) * cfg.fiduciary_voluntary_retire_share)
+                    .min(cb.get_fiduciary_outstanding())
+            })
+            .unwrap_or(0.0);
+        if voluntary_target > BANK_MIN_AMOUNT {
+            let destroyed = firms[b_idx].release_good(coin, voluntary_target);
+            if destroyed > 0.0 {
+                if let Some(cb) = firms[b_idx].checking_bank_mut() {
+                    cb.fiduciary_outstanding = (cb.fiduciary_outstanding - destroyed).max(0.0);
+                    cb.fiduciary_retired_today += destroyed;
+                    cb.stats.fiduciary_retired += destroyed;
+                }
+                flows.retired_by_bank += destroyed;
+            }
+        }
     }
 
-    // 6. New non-fiduciary loans from free coin above checking deposits.
-    let mut lenders: Vec<(usize, f64)> = healthy_banks
+    // 6. New loans: fiduciary banks create ordinary coin within reserve/capital/growth limits;
+    //    non-fiduciary banks lend existing free coin above checking deposits.
+    let mut lenders: Vec<(usize, f64, bool)> = healthy_banks
         .iter()
         .copied()
         .filter_map(|i| {
             let cash = firms[i].holding(coin);
             let cb = firms[i].checking_bank()?;
-            let free = cb.lendable_cash(cash);
-            (free > BANK_MIN_AMOUNT).then_some((i, cb.loan_rate))
+            let cap = if cb.fiduciary_enabled {
+                cb.fiduciary_lending_capacity(cash, cfg)
+            } else {
+                cb.lendable_cash(cash)
+            };
+            (cap > BANK_MIN_AMOUNT).then_some((i, cb.loan_rate, cb.fiduciary_enabled))
         })
         .collect();
     lenders.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
@@ -574,51 +669,135 @@ pub fn run_checking_phase(
             if market.player_banking.skips_automatic(actor) {
                 continue;
             }
-            for &(l_idx, rate) in &lenders {
+            for &(l_idx, _, is_fid) in &lenders {
                 if need <= BANK_MIN_AMOUNT {
                     break;
                 }
-                if firms[l_idx].id == fid {
+                let lender_id = firms[l_idx].id;
+                if lender_id == fid {
+                    continue;
+                }
+                // Fiduciary banks do not lend to their controlling owners.
+                if is_fid && market.ownership_graph.controlling_parent_of(lender_id) == Some(fid) {
                     continue;
                 }
                 let cash = firms[l_idx].holding(coin);
-                let (free, fulfill) = match firms[l_idx].checking_bank() {
-                    Some(cb) => (cb.lendable_cash(cash), cb.clerical_fulfillment),
-                    None => continue,
-                };
-                let max_loan = free * LOAN_MAX_SINGLE_SHARE * fulfill;
-                let amt = need.min(max_loan);
-                if amt <= BANK_MIN_AMOUNT {
-                    continue;
+                let borrower_arrears = firms[l_idx]
+                    .checking_bank()
+                    .is_some_and(|cb| cb.loans.iter().any(|l| l.borrower == actor && l.arrears > 0));
+                let affinity = market.relations.affinity(Actor::Firm(lender_id), actor);
+                let aff_mult = (1.0 - 0.25 * affinity).clamp(0.75, 1.5);
+                if is_fid {
+                    let (cap, room, quoted_rate) = match firms[l_idx].checking_bank() {
+                        Some(cb) => (
+                            cb.fiduciary_lending_capacity(cash, cfg),
+                            cb.single_borrower_room(cash, actor, cfg),
+                            cb.quote_loan_rate(aff_mult, borrower_arrears),
+                        ),
+                        None => continue,
+                    };
+                    let max_loan = (cap * LOAN_MAX_SINGLE_SHARE).min(room);
+                    let amt = need.min(max_loan);
+                    if amt <= BANK_MIN_AMOUNT {
+                        continue;
+                    }
+                    // Origination: create ordinary coin directly for the borrower.
+                    if let Some(bf) = firms.iter_mut().find(|f| f.id == fid) {
+                        bf.receive_good(coin, amt);
+                    } else {
+                        continue;
+                    }
+                    if let Some(cb) = firms[l_idx].checking_bank_mut() {
+                        cb.fiduciary_outstanding += amt;
+                        cb.fiduciary_created_today += amt;
+                        cb.stats.fiduciary_created += amt;
+                        let mut loan = Loan::new(actor, amt, quoted_rate, LOAN_DEFAULT_TERM_DAYS);
+                        loan.kind = LoanKind::WorkingCapital;
+                        cb.loans.push(loan);
+                    }
+                    flows.created += amt;
+                    need -= amt;
+                } else {
+                    let (free, fulfill, quoted_rate) = match firms[l_idx].checking_bank() {
+                        Some(cb) => (
+                            cb.lendable_cash(cash),
+                            cb.clerical_fulfillment,
+                            cb.quote_loan_rate(aff_mult, borrower_arrears),
+                        ),
+                        None => continue,
+                    };
+                    let max_loan = free * LOAN_MAX_SINGLE_SHARE * fulfill;
+                    let amt = need.min(max_loan);
+                    if amt <= BANK_MIN_AMOUNT {
+                        continue;
+                    }
+                    let moved = firms[l_idx].release_good(coin, amt);
+                    if moved <= 0.0 {
+                        continue;
+                    }
+                    if let Some(bf) = firms.iter_mut().find(|f| f.id == fid) {
+                        bf.receive_good(coin, moved);
+                    }
+                    if let Some(cb) = firms[l_idx].checking_bank_mut() {
+                        let mut loan = Loan::new(actor, moved, quoted_rate, LOAN_DEFAULT_TERM_DAYS);
+                        loan.kind = LoanKind::WorkingCapital;
+                        cb.loans.push(loan);
+                    }
+                    need -= moved;
                 }
-                let moved = firms[l_idx].release_good(coin, amt);
-                if moved <= 0.0 {
-                    continue;
-                }
-                if let Some(bf) = firms.iter_mut().find(|f| f.id == fid) {
-                    bf.receive_good(coin, moved);
-                }
-                if let Some(cb) = firms[l_idx].checking_bank_mut() {
-                    let mut loan = Loan::new(actor, moved, rate, LOAN_DEFAULT_TERM_DAYS);
-                    loan.kind = LoanKind::WorkingCapital;
-                    cb.loans.push(loan);
-                }
-                need -= moved;
             }
         }
     }
 
-    // 7. Per-bank account fees and interest, rate adjustment, and streaks.
+    // 7. Per-bank account fees and interest, EMAs, reserve-floor watch, target review, rates, and streaks.
     let upkeep_cost = CheckingBank::overhead_for(0, 0, 0) * clerical_price;
-    let tiny_limit = upkeep_cost * factuals.config.finance.drop_tiny_upkeep_ratio;
-    for &b_idx in &cb_indices {
+    let tiny_limit = upkeep_cost * cfg.drop_tiny_upkeep_ratio;
+    let review_days = cfg.reserve_target_review_days.max(1) as u64;
+    for &(b_idx, defaults_today, loans_before) in &defaults_today_by_idx {
         let cash = firms[b_idx].holding(coin);
+        let firm_id = firms[b_idx].id;
+        let aggression = firms[b_idx].personality.aggression;
         let Some(cb) = firms[b_idx].checking_bank_mut() else { continue };
         cb.apply_account_terms(cash);
-        cb.adjust_rates(cash);
+
+        // Update 10-day outflow & deposit EMAs and 90-day default ratio EMA.
+        let cur_deposits = cb.total_deposits();
+        let net_outflow = (cb.prev_deposits - cur_deposits).max(0.0);
+        cb.outflow_ema = cb.outflow_ema * 0.9 + net_outflow * 0.1;
+        cb.deposit_avg_ema = if cb.deposit_avg_ema <= BANK_MIN_AMOUNT {
+            cur_deposits
+        } else {
+            cb.deposit_avg_ema * 0.9 + cur_deposits * 0.1
+        };
+        cb.prev_deposits = cur_deposits;
+        let day_def_ratio = if loans_before > BANK_MIN_AMOUNT {
+            (defaults_today / loans_before).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        cb.default_ratio_ema = cb.default_ratio_ema * (89.0 / 90.0) + day_def_ratio * (1.0 / 90.0);
+
+        // Track consecutive days below the effective reserve floor.
+        if cb.fiduciary_enabled && cash + BANK_MIN_AMOUNT < cb.required_reserves() {
+            cb.days_below_floor = cb.days_below_floor.saturating_add(1);
+        } else {
+            cb.days_below_floor = 0;
+        }
+        cb.watched = cb.days_below_floor >= cfg.fiduciary_floor_watch_days;
+
+        // Periodic reserve target review (always enforce floor upward immediately).
+        if cb.target_reserve_ratio < cb.reserve_floor {
+            cb.target_reserve_ratio = cb.reserve_floor;
+        }
+        let review_tick = (cb.age_days as u64).wrapping_add(firm_id as u64) % review_days == 0;
+        if review_tick {
+            cb.review_reserve_target(aggression, cash, cfg);
+        }
+
+        cb.adjust_rates_with_config(cash, cfg);
         cb.age_days = cb.age_days.saturating_add(1);
         cb.ema_profit = cb.ema_profit * 0.9 + cb.day_net * 0.1;
-        let book = cb.total_deposits() + cb.total_loans();
+        let book = cb.total_deposits() + cb.total_loans() + cb.get_fiduciary_outstanding();
         if book < BANK_MIN_AMOUNT {
             cb.idle_days = cb.idle_days.saturating_add(1);
         } else {
@@ -642,6 +821,7 @@ pub fn run_checking_phase(
     }
 
     refresh_checking_caches(pops, firms);
+    flows
 }
 
 /// # Actor Checking Target

@@ -21,8 +21,9 @@ pub fn run_bank_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
-    let Some(coin) = market.principal() else { return };
+) -> crate::game::ledger::FiduciaryFlows {
+    let mut flows = crate::game::ledger::FiduciaryFlows::default();
+    let Some(coin) = market.principal() else { return flows };
     let mut ids: Vec<usize> = firms.keys().copied().collect();
     ids.sort_unstable();
     for id in &ids {
@@ -104,15 +105,18 @@ pub fn run_bank_closure(
     for id in ids {
         if firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| b.closing) {
             if !transfer_to_group_bank(coin, id, market, firms) {
-                step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                let s_loss = step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                flows.savings_deposit_losses += s_loss;
             }
         }
         if firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| cb.closing) {
             if !transfer_to_group_checking_bank(coin, id, market, firms) {
-                step_checking_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                let cb_flows = step_checking_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                flows.add(cb_flows);
             }
         }
     }
+    flows
 }
 
 fn step_closure(
@@ -125,12 +129,13 @@ fn step_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
+) -> f64 {
+    let deposit_loss = 0.0;
     let cfg = &factuals.config.finance;
     let window = cfg.failed_bank_loan_sale_days.max(1);
     if let Some(bank) = firms.get_mut(&id).and_then(|f| f.bank_mut()) {
         if bank.closure_step_turn == turn {
-            return;
+            return deposit_loss;
         }
         bank.closure_step_turn = turn;
         bank.closing_days = bank.closing_days.saturating_add(1);
@@ -161,6 +166,7 @@ fn step_closure(
     if done {
         finalize_closure(coin, turn, id, market, factuals, firms);
     }
+    deposit_loss
 }
 
 /// Days a finalized closed bank stays on the bank list before it is removed.
@@ -563,12 +569,13 @@ fn step_checking_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
+) -> crate::game::ledger::FiduciaryFlows {
+    let mut flows = crate::game::ledger::FiduciaryFlows::default();
     let cfg = &factuals.config.finance;
     let window = cfg.failed_bank_loan_sale_days.max(1);
     if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
         if cb.closure_step_turn == turn {
-            return;
+            return flows;
         }
         cb.closure_step_turn = turn;
         cb.closing_days = cb.closing_days.saturating_add(1);
@@ -622,7 +629,7 @@ fn step_checking_closure(
 
     // Sell checking bank loans to open savings or checking banks with spare cash.
     let order: Vec<usize> = {
-        let Some(cb) = firms.get(&id).and_then(|f| f.checking_bank()) else { return };
+        let Some(cb) = firms.get(&id).and_then(|f| f.checking_bank()) else { return flows };
         let mut idx: Vec<usize> = (0..cb.loans.len()).collect();
         idx.sort_by(|&a, &b| cb.loans[b].arrears.cmp(&cb.loans[a].arrears).then(a.cmp(&b)));
         idx
@@ -750,6 +757,7 @@ fn step_checking_closure(
                 cb.deposits_repaid += repaid_total;
                 let shortfall = (total - repaid_total).max(0.0);
                 cb.haircut += shortfall;
+                flows.checking_deposit_losses += shortfall;
                 if cb.closure_note.is_empty() {
                     cb.closure_note = if shortfall < BANK_MIN_AMOUNT {
                         "Checking deposits repaid in full.".into()
@@ -763,8 +771,33 @@ fn step_checking_closure(
 
     let done = firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| !cb.has_unsettled_obligations());
     if done {
+        // Retire any remaining fiduciary_outstanding from excess coin before returning cash to host/owners.
+        // Never write off leftover fiduciary_outstanding.
+        let fid_rem = firms
+            .get(&id)
+            .and_then(|f| f.checking_bank())
+            .map(|cb| cb.get_fiduciary_outstanding())
+            .unwrap_or(0.0);
+        if fid_rem > BANK_MIN_AMOUNT {
+            let cash = firms.get(&id).map(|f| f.holding(coin).max(0.0)).unwrap_or(0.0);
+            let retire = fid_rem.min(cash);
+            if retire > BANK_MIN_AMOUNT {
+                let destroyed = firms.get_mut(&id).map(|f| f.release_good(coin, retire)).unwrap_or(0.0);
+                if destroyed > 0.0 {
+                    if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+                        cb.fiduciary_outstanding = (cb.fiduciary_outstanding - destroyed).max(0.0);
+                        cb.stats.fiduciary_retired += destroyed;
+                    }
+                    flows.retired_by_bank += destroyed;
+                }
+            }
+            // TODO(PR 6): Any remaining fiduciary_outstanding after using the closing bank's
+            // own coin must be destroyed via pro-rata currency destruction / bounded carried
+            // losses (open design question for PR 6). Do NOT write it off here.
+        }
         finalize_checking_closure(coin, turn, id, market, factuals, firms);
     }
+    flows
 }
 
 /// # Merge Checking Books
@@ -793,7 +826,9 @@ pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
             }
         }
         dst.interbank_loans.extend(src.interbank_loans.into_iter().filter(|o| o.creditor_bank != to_id));
+        let src_fid = src.fiduciary_outstanding.max(0.0);
         dst.loans.extend(src.loans);
+        dst.fiduciary_outstanding += src_fid;
     }
     from.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
 }

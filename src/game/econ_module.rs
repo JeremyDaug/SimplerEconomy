@@ -104,14 +104,17 @@ pub use checking_bank::{
     CHECKING_ACCOUNT_CLERICAL, CHECKING_BASE_CLERICAL, CHECKING_INTERBANK_SINGLE_LIMIT,
     CHECKING_INTERBANK_SPREAD, CHECKING_INTERBANK_TERM_DAYS, CHECKING_INTERBANK_TOTAL_LIMIT,
     CHECKING_LOAN_CLERICAL, CHECKING_TRANSFER_CLERICAL,
+    BANK_RESERVE_0_FEATURE, BANK_RESERVE_15_FEATURE, BANK_RESERVE_25_FEATURE,
+    FIDUCIARY_MEDIA_FEATURE, MIN_RESERVE_LAW_FEATURE,
+    effective_reserve_floor, is_fiduciary_unlocked, tech_reserve_floor_and_capital,
 };
 pub use checking_phase::{
     is_troubled_checking_bank_with_tolerance, refresh_checking_caches, run_checking_phase,
-    settle_checking_net_positions,
+    run_checking_phase_with_nation, settle_checking_net_positions,
 };
 pub use module_rules::{can_add_module, try_add_module};
 pub use finance_labor::allocate_finance_labor;
-pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
+pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, fiduciary_adoption_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
 pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};
 pub use production::ProductionLine;
 pub use share_registry::{

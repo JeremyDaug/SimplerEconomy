@@ -27,6 +27,8 @@ pub struct FinanceBankRow {
     pub name: String,
     pub bank_type: String,
     pub fiduciary: String,
+    pub fiduciary_outstanding: f64,
+    pub target_ratio: f64,
     pub deposit_rate: f64,
     pub loan_rate: f64,
     pub reserve_ratio: f64,
@@ -303,7 +305,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         loan_weighted += cb.loan_rate * loans;
         arrears_principal += cb.arrears_share() * loans;
         loan_defaults += cb.stats.defaults;
-        let reserve_ratio = if deposits > 0.0 { cash / deposits } else { 0.0 };
+        let reserve_ratio = cb.actual_reserve_ratio(cash);
         let reasons = crate::finance_bank_data::checking_trouble_reasons(cb, cash, state.factuals.config.finance.troubled_arrears_ratio, state.factuals.get_finance_config().checking_trouble_shortfall_ratio);
         let (condition, status) = if cb.closing {
             (crate::finance_bank_data::BankStatus::Closing, format!("Closing (day {})", cb.closing_days))
@@ -321,8 +323,10 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             is_checking: true,
             name,
             bank_type: EconomicModuleKind::CheckingBank.name().to_string(),
-            fiduciary: "Off".into(),
-            deposit_rate: 0.0,
+            fiduciary: if cb.fiduciary_enabled { "Fid".into() } else { "Off".into() },
+            fiduciary_outstanding: cb.get_fiduciary_outstanding(),
+            target_ratio: if cb.fiduciary_enabled { cb.get_target_reserve_ratio() } else { 1.0 },
+            deposit_rate: cb.deposit_rate,
             loan_rate: cb.loan_rate,
             reserve_ratio,
             cash,
@@ -334,7 +338,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             host,
             condition,
             reasons,
-            required_ratio: 1.0,
+            required_ratio: if cb.fiduciary_enabled { cb.get_reserve_floor() } else { 1.0 },
             age: cb.age_days,
             player_deposits: sample.player_deposits,
             player_loans: sample.player_loans,
@@ -386,6 +390,8 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             name: crate::finance_bank_data::bank_names(firm).0,
             bank_type: EconomicModuleKind::Bank.name().to_string(),
             fiduciary: "Off".into(),
+            fiduciary_outstanding: 0.0,
+            target_ratio: bank.reserve_ratio.clamp(0.0, 1.0),
             deposit_rate: bank.deposit_rate,
             loan_rate: bank.loan_rate,
             reserve_ratio,
@@ -436,9 +442,15 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         cash_on_hand: (total_coin - savings_deposits - checking_deposits).max(0.0),
         savings_deposits,
         checking_deposits,
-        fiduciary_created: 0.0,
-        fiduciary_created_today: 0.0,
-        fiduciary_destroyed_today: 0.0,
+        fiduciary_created: banks.iter().filter(|b| b.is_checking).map(|b| b.fiduciary_outstanding).sum(),
+        fiduciary_created_today: coin
+            .and_then(|c| state.ledger.days.last().and_then(|d| d.coins.get(&c)))
+            .map(|f| f.fiduciary_created)
+            .unwrap_or(0.0),
+        fiduciary_destroyed_today: coin
+            .and_then(|c| state.ledger.days.last().and_then(|d| d.coins.get(&c)))
+            .map(|f| f.fiduciary_retired_by_repayment + f.fiduciary_retired_by_bank + f.fiduciary_destroyed_on_failure)
+            .unwrap_or(0.0),
         total_loans,
         avg_deposit_rate: (savings_deposits > 0.0).then_some(deposit_weighted / savings_deposits),
         avg_loan_rate: (total_loans > 0.0).then_some(loan_weighted / total_loans),

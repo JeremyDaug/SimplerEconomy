@@ -476,9 +476,11 @@ pub fn run_bank_phase(
     pops: &mut [Pop],
     firms: &mut [Firm],
     nation: Option<&Nation>,
-) {
+) -> crate::game::ledger::FiduciaryFlows {
     bank_day(market, factuals, pops, firms, nation);
+    let fid_flows = super::checking_phase::run_checking_phase_with_nation(market, factuals, pops, firms, nation);
     refresh_pop_bank_deposits(pops, firms);
+    fid_flows
 }
 
 /// The banking day itself.
@@ -978,8 +980,7 @@ fn bank_day(
         }
     }
 
-    // Checking banks: settlement, on-demand deposits, non-fiduciary lending.
-    super::checking_phase::run_checking_phase(market, factuals, pops, firms);
+    // Checking banks run right after bank_day in run_bank_phase.
 
     // -----------------------------------------------------------------------
     // 6. Rate adjustment and streak updates
