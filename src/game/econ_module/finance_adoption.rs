@@ -331,6 +331,9 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
         // Checking bank drop evaluation (routes unsettled books through Closing).
         let drop_checking = actors.firms.get(&firm_id).is_some_and(|f| {
             let Some(cb) = f.checking_bank() else { return false };
+            if cb.is_closed() {
+                return false;
+            }
             let empty = !cb.has_unsettled_obligations();
             let tiny = cb.loans.is_empty() && cb.tiny_days >= cfg.drop_tiny_days;
             f.age >= cfg.drop_min_age_days && (empty || tiny)
@@ -356,7 +359,18 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
                             cb.drop_requested = true;
                             cb.enabled = false;
                         } else {
+                            let cash_shield = market.principal().map(|coin| {
+                                (coin, f.checking_bank().map(|cb| cb.reserve_need(f.holding(coin))).unwrap_or(0.0))
+                            });
                             f.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+                            if let Some((coin, shield)) = cash_shield {
+                                let stored = f.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+                                super::finish_removed_checking_bank(f, coin, shield);
+                                let others = f.econ_reserve_need(market, factuals);
+                                if let Some(row) = f.property.get_mut(&coin) {
+                                    row.reserve = row.reserve.max(stored.min(others));
+                                }
+                            }
                         }
                         changed += 1;
                         continue;

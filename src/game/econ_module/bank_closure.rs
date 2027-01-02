@@ -67,8 +67,32 @@ pub fn run_bank_closure(
     for id in &ids {
         let Some(firm) = firms.get_mut(id) else { continue };
         let dead = firm.is_dead();
+        // Review closes empty checking banks without knowing the day; stamp that day now.
+        if firm.checking_bank().is_some_and(|cb| cb.closed_on == Some(u64::MAX)) {
+            let cash = firm.holding(coin);
+            if let Some(cb) = firm.checking_bank_mut() {
+                cb.closed_on = Some(turn);
+            }
+            let shield = super::CheckingBank::new().reserve_need(cash);
+            let stored = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+            free_bank_reserve(firm, coin, shield);
+            let others = firm.econ_reserve_need(market, factuals);
+            if let Some(row) = firm.property.get_mut(&coin) {
+                row.reserve = row.reserve.max(stored.min(others));
+            }
+        }
+        let expired = firm.checking_bank().is_some_and(|cb| {
+            cb.is_closed() && cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+        });
+        if expired {
+            firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
+            if !host_survives_checking(firm) {
+                firm.dead = true;
+            }
+            continue;
+        }
         let Some(cb) = firm.checking_bank_mut() else { continue };
-        if cb.closing {
+        if cb.closing || cb.is_closed() {
             continue;
         }
         if cb.has_unsettled_obligations() && (cb.should_close() || dead || cb.drop_requested) {
@@ -151,6 +175,65 @@ fn host_survives(firm: &Firm) -> bool {
         EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_) => false,
         _ => m.is_active(),
     })
+}
+
+/// # Host Survives Checking Closure
+///
+/// Whether [firm] is alive and runs another active business besides its
+/// checking bank, including an open savings bank. A share registry alone is
+/// not a business.
+fn host_survives_checking(firm: &Firm) -> bool {
+    !firm.is_dead() && firm.econ_modules.iter().any(|m| match m {
+        EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_) => false,
+        EconomicModule::Bank(b) => !b.closing && m.is_active(),
+        _ => m.is_active(),
+    })
+}
+
+/// # Finalize Checking Closure
+///
+/// Finishes the closure of settled checking bank [id] on [turn]. A surviving
+/// host releases the checking bank's reserve into its general cash. A firm
+/// with no other business is marked dead so firm liquidation pays its owner
+/// and shareholders pro rata.
+fn finalize_checking_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
+    let Some(firm) = firms.get_mut(&id) else { return };
+    let survives = host_survives_checking(firm);
+    let cash = firm.holding(coin);
+    let shield = firm.checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
+    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested);
+    if drop {
+        firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+    } else if let Some(cb) = firm.checking_bank_mut() {
+        cb.closing = false;
+        cb.enabled = false;
+        cb.closed_on = Some(turn);
+        cb.deposits.clear();
+        cb.net_due.clear();
+        cb.interbank_loans.clear();
+    }
+    let previous = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+    free_bank_reserve(firm, coin, shield);
+    let others = firm.econ_reserve_need(market, factuals);
+    if let Some(row) = firm.property.get_mut(&coin) {
+        row.reserve = row.reserve.max(previous.min(others));
+    }
+    if !survives {
+        firm.dead = true;
+    }
+}
+
+/// # Finish Removed Checking Bank
+///
+/// Settles [firm] after its empty checking bank module was removed directly.
+/// [shield] is the reserve that checking bank held before removal. A
+/// surviving host gets the reserve back as general cash; a firm with no
+/// other business is marked dead for liquidation to its owners.
+pub fn finish_removed_checking_bank(firm: &mut Firm, coin: usize, shield: f64) {
+    free_bank_reserve(firm, coin, shield);
+    if !host_survives_checking(firm) {
+        firm.dead = true;
+    }
 }
 
 /// # Free Bank Reserve
@@ -436,7 +519,7 @@ fn transfer_to_group_checking_bank(
     let Some((target, _)) = best else { return false };
     let cash = firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
     let deposits = firms.get(&id).and_then(|f| f.checking_bank()).map(|cb| cb.total_deposits()).unwrap_or(0.0);
-    let host_continues = firms.get(&id).is_some_and(|f| !f.is_dead() && (f.production_lines().next().is_some() || f.bank().is_some()));
+    let host_continues = firms.get(&id).is_some_and(|f| !f.is_dead() && (f.production_lines().next().is_some() || f.bank().is_some_and(|b| !b.is_closed())));
     let move_cash = if host_continues { cash.min(deposits.max(0.0)) } else { cash };
     if move_cash > 0.0 {
         let moved = firms.get_mut(&id).map(|f| f.release_good(coin, move_cash)).unwrap_or(0.0);
@@ -448,7 +531,18 @@ fn transfer_to_group_checking_bank(
     }
     let mut from = firms.remove(&id).unwrap();
     let mut to = firms.remove(&target).unwrap();
+    let shield = from.checking_bank().map(|cb| cb.reserve_need(from.holding(coin))).unwrap_or(0.0);
     merge_checking_books(&mut from, &mut to);
+    if host_continues {
+        // What the continuing host kept is now its general cash.
+        let previous = from.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+        free_bank_reserve(&mut from, coin, shield);
+        let remaining = from.holding(coin);
+        let savings = from.bank().map(|b| b.reserve_need(remaining)).unwrap_or(0.0);
+        if let Some(row) = from.property.get_mut(&coin) {
+            row.reserve = row.reserve.max(previous.min(savings));
+        }
+    }
     firms.insert(id, from);
     firms.insert(target, to);
     true
@@ -458,13 +552,12 @@ fn transfer_to_group_checking_bank(
 ///
 /// Advances orderly closure of a checking bank by one day: settles interbank
 /// obligations, sells loans, forgives unsold loans after two windows, repays
-/// checking deposits pro rata from cash, and removes the module if dropped on
-/// a live host.
+/// checking deposits pro rata from cash, then finalizes the closure.
 fn step_checking_closure(
     coin: usize,
     turn: u64,
     id: usize,
-    _market: &Market,
+    market: &Market,
     factuals: &Factuals,
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
@@ -670,15 +763,7 @@ fn step_checking_closure(
 
     let done = firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| !cb.has_unsettled_obligations());
     if done {
-        let drop = firms.get(&id).is_some_and(|f| !f.is_dead() && f.checking_bank().is_some_and(|cb| cb.drop_requested));
-        if drop {
-            if let Some(firm) = firms.get_mut(&id) {
-                firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
-            }
-        } else if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
-            cb.closing = false;
-            cb.enabled = false;
-        }
+        finalize_checking_closure(coin, turn, id, market, factuals, firms);
     }
 }
 
@@ -688,6 +773,10 @@ fn step_checking_closure(
 /// If [to] has no checking bank, it inherits the module.
 pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
     let Some(src) = from.checking_bank().cloned() else { return };
+    // A closed record must not absorb or block an operating checking bank.
+    if !src.is_closed() && to.checking_bank().is_some_and(|cb| cb.is_closed()) {
+        to.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
+    }
     if to.checking_bank().is_none() {
         from.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
         to.econ_modules.push(EconomicModule::CheckingBank(src));

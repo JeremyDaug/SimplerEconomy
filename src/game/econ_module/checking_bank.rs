@@ -105,6 +105,8 @@ pub struct CheckingBank {
     pub enabled: bool,
     /// Whether the checking bank is in orderly closure.
     pub closing: bool,
+    /// Day an orderly closure finished, while the closed checking bank is kept for its grace period.
+    pub closed_on: Option<u64>,
     /// True when a live host requested dropping this module so it is removed once settled.
     pub drop_requested: bool,
     /// Days spent in orderly closure.
@@ -180,6 +182,7 @@ impl CheckingBank {
         Self {
             enabled: true,
             closing: false,
+            closed_on: None,
             drop_requested: false,
             closing_days: 0,
             closure_step_turn: 0,
@@ -364,6 +367,9 @@ impl CheckingBank {
     /// interbank obligations, floored by viable capital when active and capped
     /// at [cash].
     pub fn reserve_need(&self, cash: f64) -> f64 {
+        if self.is_closed() {
+            return 0.0;
+        }
         let cash = if cash.is_finite() { cash.max(0.0) } else { 0.0 };
         let obligations = self.total_deposits() * (1.0 + BANK_RESERVE_BUFFER)
             + self.total_net_due()
@@ -430,6 +436,14 @@ impl CheckingBank {
             || !self.loans.is_empty()
             || self.total_net_due() >= BANK_MIN_AMOUNT
             || self.total_interbank_due() >= BANK_MIN_AMOUNT
+    }
+
+    /// # Is Closed
+    ///
+    /// Whether this checking bank finished an orderly closure and holds no
+    /// accounts. Its former reserve belongs to the host firm's general cash.
+    pub fn is_closed(&self) -> bool {
+        self.closed_on.is_some() && !self.enabled && !self.closing && !self.has_unsettled_obligations()
     }
 
     /// # Is Active

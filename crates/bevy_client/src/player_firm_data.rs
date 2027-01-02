@@ -1421,9 +1421,16 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                 _ => {}
             }
             let removed = firm.econ_modules.remove(*module_index);
-            if let (EconomicModule::Bank(bank), Some(coin)) = (removed, state.market.principal()) {
-                let shield = bank.reserve_need(firm.holding(coin));
-                simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
+            match (removed, state.market.principal()) {
+                (EconomicModule::Bank(bank), Some(coin)) => {
+                    let shield = bank.reserve_need(firm.holding(coin));
+                    simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
+                }
+                (EconomicModule::CheckingBank(cb), Some(coin)) => {
+                    let shield = cb.reserve_need(firm.holding(coin));
+                    simpler_economy::game::econ_module::finish_removed_checking_bank(firm, coin, shield);
+                }
+                _ => {}
             }
             true
         }
@@ -1558,6 +1565,12 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
         PlayerAction::SetCheckingBank { firm_id, module_index, enabled, loan_rate, transfer_fee, account_fee } => {
             let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
             let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            // A finalized checking bank stays closed until its record expires.
+            if cb.is_closed() || cb.closing {
+                if cb.enabled != *enabled {
+                    return false;
+                }
+            }
             cb.enabled = *enabled;
             if loan_rate.is_finite() { cb.loan_rate = loan_rate.max(0.0005); }
             if transfer_fee.is_finite() { cb.transfer_fee = transfer_fee.clamp(0.0, 0.1); }

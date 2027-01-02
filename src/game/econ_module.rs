@@ -93,7 +93,7 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
-pub use bank_closure::{bank_closure_pending, finish_removed_bank, merge_bank_books, run_bank_closure, CLOSED_BANK_GRACE_DAYS};
+pub use bank_closure::{bank_closure_pending, finish_removed_bank, finish_removed_checking_bank, merge_bank_books, run_bank_closure, CLOSED_BANK_GRACE_DAYS};
 pub use checking_bank::{
     CheckingBank, CheckingBankStats, InterbankObligation, CHECKING_BANK_FEATURE,
     CHECKING_ACCOUNT_CLERICAL, CHECKING_BASE_CLERICAL, CHECKING_INTERBANK_SINGLE_LIMIT,
@@ -345,6 +345,9 @@ impl EconomicModule {
     /// its modules is active.
     pub fn is_active(&self) -> bool {
         if let Self::Bank(bank) = self && bank.is_closed() {
+            return false;
+        }
+        if let Self::CheckingBank(cb) = self && cb.is_closed() {
             return false;
         }
         !self.should_close()

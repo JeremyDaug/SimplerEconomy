@@ -1491,7 +1491,7 @@ impl Firm {
                     }
                 }
                 crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
-                    if cb.should_close() && (cb.has_unsettled_obligations() || cb.closing) {
+                    if !cb.is_closed() && cb.should_close() && (cb.has_unsettled_obligations() || cb.closing) {
                         cb.closing = true;
                         cb.drop_requested = true;
                         cb.enabled = false;
@@ -1520,6 +1520,28 @@ impl Firm {
                 self.dead = true;
             }
         }
+        // An empty checking bank that review closes ends the same way.
+        for i in 0..self.econ_modules.len() {
+            let should_close = self.econ_modules[i].should_close();
+            let crate::game::econ_module::EconomicModule::CheckingBank(cb) = &self.econ_modules[i] else { continue };
+            if !should_close || cb.closing || cb.is_closed() || cb.has_unsettled_obligations() {
+                continue;
+            }
+            let other_business = self.econ_modules.iter().any(|m| match m {
+                crate::game::econ_module::EconomicModule::CheckingBank(_) | crate::game::econ_module::EconomicModule::ShareRegistry(_) => false,
+                _ => m.is_active(),
+            });
+            if let crate::game::econ_module::EconomicModule::CheckingBank(cb) = &mut self.econ_modules[i] {
+                cb.enabled = false;
+                cb.closed_on = Some(u64::MAX);
+                cb.deposits.clear();
+                cb.net_due.clear();
+                cb.interbank_loans.clear();
+            }
+            if !other_business {
+                self.dead = true;
+            }
+        }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
         if all_closing {
             // Keep closing bank modules with unsettled deposits/loans attached so
@@ -1539,6 +1561,9 @@ impl Firm {
         self.econ_modules.retain(|module| match module {
             crate::game::econ_module::EconomicModule::Bank(bank) => {
                 module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations() || bank.is_closed()
+            }
+            crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
+                module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations() || cb.is_closed()
             }
             _ => module.is_active() || module.has_unsettled_obligations(),
         });
