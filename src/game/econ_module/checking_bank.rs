@@ -33,6 +33,12 @@ use crate::game::econ_module::{
 /// Tech feature key for the Checking Bank economic module.
 pub const CHECKING_BANK_FEATURE: &str = "econ_module:checking_bank";
 
+/// Tech feature key marking a banking or finance tech that raises the checking target share.
+pub const CHECKING_SHARE_STEP_FEATURE: &str = "checking:share_step";
+
+/// Default daily checking fee as a ratio of each account's balance.
+pub const CHECKING_DEFAULT_ACCOUNT_FEE: f64 = 0.00005;
+
 /// Base daily clerical work for a checking bank.
 pub const CHECKING_BASE_CLERICAL: f64 = 0.05;
 
@@ -129,8 +135,10 @@ pub struct CheckingBank {
     pub loan_rate: f64,
     /// Optional transfer fee ratio (default 0).
     pub transfer_fee: f64,
-    /// Optional daily account fee in coin (default 0).
+    /// Daily account fee of this bank as a ratio of each account's checking balance.
     pub account_fee: f64,
+    /// Daily interest rate this bank pays on checking balances.
+    pub deposit_rate: f64,
     /// Whether automatic daily rate adjustment is enabled.
     pub auto_rates: bool,
     /// Fraction of today's clerical work need that was fulfilled (0..=1).
@@ -166,7 +174,7 @@ impl Default for CheckingBank {
 impl CheckingBank {
     /// # New
     ///
-    /// Creates an open checking bank with default rates, zero fees, and
+    /// Creates an open checking bank with default rates, the default daily fee, and
     /// fiduciary credit disabled. Returns the new module.
     pub fn new() -> Self {
         Self {
@@ -187,7 +195,8 @@ impl CheckingBank {
             interbank_loans: Vec::new(),
             loan_rate: BANK_INITIAL_LOAN_RATE,
             transfer_fee: 0.0,
-            account_fee: 0.0,
+            account_fee: CHECKING_DEFAULT_ACCOUNT_FEE,
+            deposit_rate: 0.0,
             auto_rates: true,
             clerical_fulfillment: 1.0,
             transfers_today: 0,
@@ -210,6 +219,70 @@ impl CheckingBank {
     pub fn set_fiduciary_enabled(&mut self, _enabled: bool) -> bool {
         self.fiduciary_enabled = false;
         false
+    }
+
+    /// # Get Deposits
+    ///
+    /// Returns this checking bank's account balances by actor.
+    pub fn get_deposits(&self) -> &BTreeMap<Actor, f64> {
+        &self.deposits
+    }
+
+    /// # Get Account Fee
+    ///
+    /// Returns this bank's daily account fee as a ratio of the checking balance.
+    pub fn get_account_fee(&self) -> f64 {
+        self.account_fee
+    }
+
+    /// # Get Deposit Rate
+    ///
+    /// Returns this bank's daily interest rate on checking balances.
+    pub fn get_deposit_rate(&self) -> f64 {
+        self.deposit_rate
+    }
+
+    /// # Is Open For Accounts
+    ///
+    /// Returns whether this bank is enabled and not closing.
+    pub fn is_open_for_accounts(&self) -> bool {
+        self.enabled && !self.closing
+    }
+
+    /// # Apply Account Terms
+    ///
+    /// Charges this bank's daily fee ratio on each checking balance as bank
+    /// income, then adds this bank's daily interest ratio to checking balances
+    /// when the bank's [cash] above required reserves covers all of it.
+    /// Moves no coin and creates none. Does nothing for a paused or closing bank.
+    pub fn apply_account_terms(&mut self, cash: f64) {
+        if !self.is_open_for_accounts() {
+            return;
+        }
+        let fee_rate = self.get_account_fee();
+        if fee_rate.is_finite() && fee_rate > 0.0 {
+            let actors: Vec<Actor> = self.deposits.keys().copied().collect();
+            for actor in actors {
+                let fee = self.balance_of(actor) * fee_rate.min(1.0);
+                if fee > 0.0 {
+                    let charged = self.debit_deposit(actor, fee);
+                    self.day_net += charged;
+                    self.stats.fee_income += charged;
+                }
+            }
+        }
+        let rate = self.get_deposit_rate();
+        if rate.is_finite() && rate > 0.0 {
+            let total = self.total_deposits() * rate;
+            if total > 0.0 && total <= self.lendable_cash(cash) {
+                for bal in self.deposits.values_mut() {
+                    if bal.is_finite() && *bal > 0.0 {
+                        *bal += *bal * rate;
+                    }
+                }
+                self.day_net -= total;
+            }
+        }
     }
 
     /// # Total Deposits

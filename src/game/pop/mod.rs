@@ -1114,6 +1114,13 @@ impl Pop {
         self.bank_deposits = if value.is_finite() { value.max(0.0) } else { 0.0 };
     }
 
+    /// # Get Id
+    ///
+    /// Returns this pop's id.
+    pub fn get_id(&self) -> usize {
+        self.id
+    }
+
     /// # Checking Bank
     ///
     /// Firm id of this pop's cached primary checking bank, if any.

@@ -2128,6 +2128,14 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                     13.0,
                     MUTED,
                 ));
+                c.spawn(label(
+                    format!(
+                        "Checking interest: {:.3}%/d  |  Daily account fee: {:.3}% of balance",
+                        cb.deposit_rate * 100.0, cb.account_fee * 100.0,
+                    ),
+                    13.0,
+                    MUTED,
+                ));
                 if !cb.reasons.is_empty() {
                     c.spawn(label(format!("Warnings: {}", cb.reasons.join(", ")), 12.0, TERRACOTTA));
                 }

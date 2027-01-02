@@ -293,3 +293,11 @@ enabled = true
 # Arrears share at or above which automatic player banking treats a savings
 # bank as troubled.
 # troubled_arrears_ratio = 0.5
+# Placeholder checking target: share of liquid wealth held in checking starts
+# at checking_target_base and rises by checking_target_per_tech for each known
+# tech with checking:share_step, up to checking_target_cap. Actors rebalance
+# only when their checking share differs by more than checking_target_hysteresis.
+# checking_target_base = 0.10
+# checking_target_per_tech = 0.05
+# checking_target_cap = 0.50
+# checking_target_hysteresis = 0.025

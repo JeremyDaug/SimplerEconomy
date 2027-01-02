@@ -181,3 +181,106 @@ fn checking_bank_feature_is_unlocked_on_root_tech_for_testing() {
     assert!(factuals.tech_tree.is_feature_open(CHECKING_BANK_FEATURE, &[&m.tech]));
     assert!(factuals.tech_tree.techs.contains_key(&148));
 }
+
+/// # Target Test World
+///
+/// Returns a market and the default world data with its technologies.
+fn target_world() -> (Market, Factuals) {
+    let m = market();
+    let f = Factuals::load_from_path(std::path::Path::new("data/world")).expect("load world");
+    (m, f)
+}
+
+#[test]
+fn checking_target_deposits_and_withdraws_with_hysteresis() {
+    let (m, factuals) = target_world();
+    let mut pops = vec![Pop::new(1)];
+    pops[0].receive_payment(COIN, 1000.0);
+    let mut firm = Firm::new(20, "Customer".into());
+    firm.receive_good(COIN, 2000.0);
+    let mut firms = vec![checking_firm(10, 500.0), firm];
+    let before = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    assert!((super::checking_phase::actor_checking_target(&m, &factuals, None) - 0.10).abs() < 1e-9);
+
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    // The daily fee is charged after rebalancing.
+    let fee = firms[0].checking_bank().unwrap().get_account_fee();
+    assert!((pops[0].checking_balance() - 100.0 * (1.0 - fee)).abs() < 1e-6);
+    let firm_balance = firms[0].checking_bank().unwrap().balance_of(Actor::Firm(20));
+    assert!(firm_balance > 0.0 && firm_balance <= 200.0);
+
+    // A small cash inflow leaves the actor inside the hysteresis band.
+    pops[0].receive_payment(COIN, 100.0);
+    let held = pops[0].checking_balance();
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    assert!((pops[0].checking_balance() - held * (1.0 - fee)).abs() < 1e-6);
+
+    // A large cash inflow drops the share below the band, so the pop deposits to target.
+    pops[0].receive_payment(COIN, 900.0);
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let liquid = pops[0].holding(COIN) + firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1));
+    let share = firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1)) / liquid;
+    assert!((share - 0.10).abs() < 0.001, "share {share}");
+
+    // Losing cash raises the checking share above the band, so the pop withdraws to target.
+    let cash = pops[0].holding(COIN);
+    let taken = pops[0].pay_up_to(COIN, cash);
+    firms[1].receive_good(COIN, taken);
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    let liquid = pops[0].holding(COIN) + firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1));
+    let share = firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1)) / liquid;
+    assert!((share - 0.10).abs() < 0.001, "share {share}");
+
+    let after = total_coin(&pops, &firms, &HashMap::default(), &HashMap::default());
+    assert!((after - before - 1000.0).abs() < 1e-6);
+}
+
+#[test]
+fn checking_target_rises_with_society_finance_tech_up_to_cap() {
+    let (mut m, mut factuals) = target_world();
+    let firm = Firm::new(20, "Customer".into());
+    m.tech.unlocked.insert(19);
+    assert!((super::checking_phase::actor_checking_target(&m, &factuals, None) - 0.10).abs() < 1e-9);
+    m.tech.unlocked.insert(148);
+    assert!((super::checking_phase::actor_checking_target(&m, &factuals, None) - 0.15).abs() < 1e-9);
+    for id in [145, 146, 147] {
+        m.tech.unlocked.insert(id);
+    }
+    assert!((super::checking_phase::actor_checking_target(&m, &factuals, Some(&firm)) - 0.30).abs() < 1e-9);
+    factuals.config.finance.checking_target_per_tech = 0.20;
+    assert!((super::checking_phase::actor_checking_target(&m, &factuals, None) - 0.50).abs() < 1e-9);
+}
+
+#[test]
+fn checking_manual_player_is_not_rebalanced() {
+    let (mut m, factuals) = target_world();
+    m.player_banking.pop = Some(1);
+    m.player_banking.manual = true;
+    let mut pops = vec![Pop::new(1)];
+    pops[0].receive_payment(COIN, 1000.0);
+    let mut firms = vec![checking_firm(10, 500.0)];
+    super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+    assert_eq!(firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1)), 0.0);
+}
+
+#[test]
+fn checking_banks_apply_their_own_fee_and_deposit_rate() {
+    let mut a = CheckingBank::new();
+    let mut b = CheckingBank::new();
+    assert_eq!(a.get_deposit_rate(), 0.0);
+    assert!(a.get_account_fee() > 0.0);
+    a.credit_deposit(Actor::Pop(1), 100.0);
+    b.credit_deposit(Actor::Pop(1), 100.0);
+    b.account_fee = 0.01;
+    b.deposit_rate = 0.02;
+    a.apply_account_terms(200.0);
+    b.apply_account_terms(200.0);
+    assert!((a.balance_of(Actor::Pop(1)) - 100.0 * (1.0 - a.get_account_fee())).abs() < 1e-9);
+    assert!((b.balance_of(Actor::Pop(1)) - 99.0 * 1.02).abs() < 1e-9);
+
+    // Interest is not paid when the bank lacks free coin.
+    let held = b.balance_of(Actor::Pop(1));
+    b.account_fee = 0.0;
+    b.apply_account_terms(held);
+    assert!((b.balance_of(Actor::Pop(1)) - held).abs() < 1e-9);
+}

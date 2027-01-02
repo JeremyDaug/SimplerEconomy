@@ -372,6 +372,13 @@ impl Default for Bank {
 }
 
 impl Bank {
+    /// # Get Deposits
+    ///
+    /// Returns this savings bank's deposit balances by actor.
+    pub fn get_deposits(&self) -> &BTreeMap<crate::game::actor::Actor, f64> {
+        &self.deposits
+    }
+
     /// Creates a new bank with default rates and fractional reserve ratio.
     pub fn new() -> Self {
         Self {

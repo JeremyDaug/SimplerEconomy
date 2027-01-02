@@ -524,6 +524,7 @@ pub struct BorderMerchantSnapshot {
 /// Read-only snapshot of a firm's checking bank module for the Player Firm card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckingBankModuleSnapshot {
+    pub deposit_rate: f64,
     pub enabled: bool,
     pub loan_rate: f64,
     pub transfer_fee: f64,
@@ -1052,6 +1053,7 @@ pub fn capture_firm_screen(
                     title: "Checking Bank".into(),
                     summary,
                     detail: ModuleDetailSnapshot::CheckingBank(CheckingBankModuleSnapshot {
+                        deposit_rate: cb.get_deposit_rate(),
                         enabled: cb.enabled,
                         loan_rate: cb.loan_rate,
                         transfer_fee: cb.transfer_fee,
@@ -1565,7 +1567,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             cb.enabled = *enabled;
             if loan_rate.is_finite() { cb.loan_rate = loan_rate.max(0.0005); }
             if transfer_fee.is_finite() { cb.transfer_fee = transfer_fee.clamp(0.0, 0.1); }
-            if account_fee.is_finite() { cb.account_fee = account_fee.max(0.0); }
+            if account_fee.is_finite() { cb.account_fee = account_fee.clamp(0.0, 1.0); }
             true
         }
         PlayerAction::SetCheckingBankRatesAuto { firm_id, module_index, auto } => {

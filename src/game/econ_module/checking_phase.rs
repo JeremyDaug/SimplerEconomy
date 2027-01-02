@@ -407,6 +407,7 @@ pub fn run_checking_phase(
         .map(|(i, _)| i)
         .collect();
 
+    let mut fled: BTreeSet<Actor> = BTreeSet::new();
     for &b_idx in &cb_indices {
         let cash = firms[b_idx].holding(coin);
         let troubled = firms[b_idx]
@@ -423,11 +424,13 @@ pub fn run_checking_phase(
             if market.player_banking.skips_automatic(actor) {
                 continue;
             }
-            withdraw_from_checking(actor, bal, coin, b_idx, pops, firms);
+            if withdraw_from_checking(actor, bal, coin, b_idx, pops, firms) > 0.0 {
+                fled.insert(actor);
+            }
         }
     }
 
-    // 4. Open healthy checking banks accept transactional deposits from pops and firms.
+    // 4. Pops and firms rebalance checking toward the share of liquid wealth set by finance tech.
     let healthy_banks: Vec<usize> = cb_indices
         .iter()
         .copied()
@@ -438,56 +441,7 @@ pub fn run_checking_phase(
                 .is_some_and(|cb| !is_troubled_checking_bank(cb, cash, arrears_limit))
         })
         .collect();
-
-    if !healthy_banks.is_empty() {
-        // Pops keep ~1.5 days of basic needs in pocket cash and put part of transactional cash in checking.
-        let pop_ids: Vec<(usize, f64)> = pops
-            .iter()
-            .map(|p| (p.id, p.spare(coin)))
-            .collect();
-        for (pid, pocket) in pop_ids {
-            let actor = Actor::Pop(pid);
-            if market.player_banking.skips_automatic(actor) {
-                continue;
-            }
-            let pop = pops.iter().find(|p| p.id == pid).unwrap();
-            let day_need = pop.day_savings(market).max(1.0);
-            let keep = day_need * 1.5;
-            if pocket <= keep + BANK_MIN_AMOUNT {
-                continue;
-            }
-            let deposit_amt = (pocket - keep) * 0.35;
-            let chosen = pick_checking_bank(actor, pop.checking_bank(), &healthy_banks, firms, market);
-            if let Some(b_idx) = chosen {
-                deposit_into_checking(actor, deposit_amt, coin, b_idx, pops, firms);
-            }
-        }
-
-        // Firms without their own checking bank deposit a share of excess cash above 1 day operating cost.
-        let firm_candidates: Vec<(usize, f64, Option<usize>)> = firms
-            .iter()
-            .filter(|f| !f.is_dead() && f.bank().is_none() && f.checking_bank().is_none())
-            .map(|f| {
-                let keep = f.reserve_target.max(f.day_cost().unwrap_or(0.0) * 1.5)
-                    + f.line_fund
-                    + f.plan.fund
-                    + f.econ_reserve_need(market, factuals);
-                let spare = (f.holding(coin) - keep).max(0.0);
-                (f.id, spare, f.checking_bank_account())
-            })
-            .filter(|(_, spare, _)| *spare > BANK_MIN_AMOUNT)
-            .collect();
-        for (fid, spare, current_bank) in firm_candidates {
-            let actor = Actor::Firm(fid);
-            if market.player_banking.skips_automatic(actor) {
-                continue;
-            }
-            let chosen = pick_checking_bank(actor, current_bank, &healthy_banks, firms, market);
-            if let Some(b_idx) = chosen {
-                deposit_into_checking(actor, spare * 0.25, coin, b_idx, pops, firms);
-            }
-        }
-    }
+    rebalance_checking(coin, market, factuals, &cb_indices, &healthy_banks, &fled, pops, firms);
 
     // 5. Loan repayments and defaults on checking banks.
     for &b_idx in &cb_indices {
@@ -619,23 +573,13 @@ pub fn run_checking_phase(
         }
     }
 
-    // 7. Account fees (if set > 0), rate adjustment, and streaks.
+    // 7. Per-bank account fees and interest, rate adjustment, and streaks.
     let upkeep_cost = CheckingBank::overhead_for(0, 0, 0) * clerical_price;
     let tiny_limit = upkeep_cost * factuals.config.finance.drop_tiny_upkeep_ratio;
     for &b_idx in &cb_indices {
         let cash = firms[b_idx].holding(coin);
         let Some(cb) = firms[b_idx].checking_bank_mut() else { continue };
-        if cb.enabled && !cb.closing && cb.account_fee > BANK_MIN_AMOUNT {
-            let fee = cb.account_fee;
-            let actors: Vec<Actor> = cb.deposits.keys().copied().collect();
-            for actor in actors {
-                let charged = cb.debit_deposit(actor, fee);
-                if charged > 0.0 {
-                    cb.day_net += charged;
-                    cb.stats.fee_income += charged;
-                }
-            }
-        }
+        cb.apply_account_terms(cash);
         cb.adjust_rates(cash);
         cb.age_days = cb.age_days.saturating_add(1);
         cb.ema_profit = cb.ema_profit * 0.9 + cb.day_net * 0.1;
@@ -663,6 +607,138 @@ pub fn run_checking_phase(
     }
 
     refresh_checking_caches(pops, firms);
+}
+
+/// # Actor Checking Target
+///
+/// Counts the banking and finance techs known by the market shared by
+/// everyone in the actor's area, plus [firm] knowledge when the actor is a
+/// firm. Returns the configured checking share for that count. Technologies
+/// absent from the tree do not count.
+pub fn actor_checking_target(market: &Market, factuals: &Factuals, firm: Option<&Firm>) -> f64 {
+    let mut holders = vec![market.get_tech_state()];
+    if let Some(f) = firm {
+        holders.push(f.get_tech_state());
+    }
+    let tree = factuals.get_tech_tree();
+    let count = tree
+        .get_techs()
+        .values()
+        .filter(|tech| tech.get_features().iter().any(|f| f == super::checking_bank::CHECKING_SHARE_STEP_FEATURE))
+        .filter(|tech| tree.is_known(tech.get_id(), &holders))
+        .count();
+    factuals.get_finance_config().checking_target_share(count)
+}
+
+/// # Rebalance Checking
+///
+/// Moves coin between cash and checking accounts for automatic pops and
+/// non-bank firms. Liquid wealth is cash plus checking and savings deposits;
+/// coin a firm earmarked for its lines, plan, or other modules is excluded.
+/// When the checking share leaves the hysteresis band, deposits into a
+/// healthy bank or withdraws from the actor's checking banks to reach the
+/// target. Actors in [fled] left a troubled checking bank today and do not
+/// deposit again until a later day.
+fn rebalance_checking(
+    coin: usize,
+    market: &Market,
+    factuals: &Factuals,
+    cb_indices: &[usize],
+    healthy_banks: &[usize],
+    fled: &BTreeSet<Actor>,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) {
+    let cfg = factuals.get_finance_config();
+    // Gather each actor's checking accounts and savings from the bank books.
+    let mut checking: BTreeMap<Actor, Vec<(usize, f64)>> = BTreeMap::new();
+    let mut savings: BTreeMap<Actor, f64> = BTreeMap::new();
+    for (i, f) in firms.iter().enumerate() {
+        if cb_indices.contains(&i) {
+            if let Some(cb) = f.checking_bank() {
+                for (&actor, &bal) in cb.get_deposits() {
+                    if bal.is_finite() && bal > 0.0 {
+                        checking.entry(actor).or_default().push((i, bal));
+                    }
+                }
+            }
+        }
+        if !f.is_dead() {
+            if let Some(sb) = f.bank() {
+                for (&actor, &bal) in sb.get_deposits() {
+                    if bal.is_finite() && bal > 0.0 {
+                        *savings.entry(actor).or_insert(0.0) += bal;
+                    }
+                }
+            }
+        }
+    }
+
+    // Actor, liquid cash, cash available to deposit, target share, primary checking bank.
+    let mut actors: Vec<(Actor, f64, f64, f64, Option<usize>)> = Vec::new();
+    let pop_target = actor_checking_target(market, factuals, None);
+    for p in pops.iter() {
+        actors.push((
+            Actor::Pop(p.get_id()),
+            p.holding(coin).max(0.0),
+            p.spare(coin).max(0.0),
+            pop_target,
+            p.checking_bank(),
+        ));
+    }
+    for f in firms.iter() {
+        if f.is_dead() || f.bank().is_some() || f.checking_bank().is_some() {
+            continue;
+        }
+        let free = (f.holding(coin).max(0.0) - f.get_committed_funds() - f.econ_reserve_need(market, factuals)).max(0.0);
+        actors.push((
+            Actor::Firm(f.get_id()),
+            free,
+            free,
+            actor_checking_target(market, factuals, Some(f)),
+            f.checking_bank_account(),
+        ));
+    }
+    actors.sort_by_key(|row| row.0);
+
+    for (actor, cash, available, target, current) in actors {
+        if market.get_player_banking().skips_automatic(actor) {
+            continue;
+        }
+        let accounts = checking.get(&actor).map(Vec::as_slice).unwrap_or(&[]);
+        let held: f64 = accounts.iter().map(|(_, bal)| *bal).sum();
+        let liquid = cash + held + savings.get(&actor).copied().unwrap_or(0.0);
+        let adjustment = cfg.checking_adjustment(liquid, held, target);
+        if adjustment > BANK_MIN_AMOUNT {
+            if fled.contains(&actor) || healthy_banks.is_empty() {
+                continue;
+            }
+            let primary = accounts
+                .iter()
+                .fold(None, |best: Option<(usize, f64)>, &(i, bal)| match best {
+                    Some((_, b)) if b >= bal => best,
+                    _ => Some((firms[i].get_id(), bal)),
+                })
+                .map(|(id, _)| id)
+                .or(current);
+            if let Some(b_idx) = pick_checking_bank(actor, primary, healthy_banks, firms, market) {
+                if Actor::Firm(firms[b_idx].get_id()) != actor {
+                    deposit_into_checking(actor, adjustment.min(available), coin, b_idx, pops, firms);
+                }
+            }
+        } else if adjustment < -BANK_MIN_AMOUNT {
+            // Withdraw the excess from the largest checking account first.
+            let mut order = accounts.to_vec();
+            order.sort_by(|a, b| b.1.total_cmp(&a.1).then(firms[a.0].get_id().cmp(&firms[b.0].get_id())));
+            let mut remaining = -adjustment;
+            for (b_idx, bal) in order {
+                if remaining <= BANK_MIN_AMOUNT {
+                    break;
+                }
+                remaining -= withdraw_from_checking(actor, remaining.min(bal), coin, b_idx, pops, firms);
+            }
+        }
+    }
 }
 
 /// # Pick Checking Bank

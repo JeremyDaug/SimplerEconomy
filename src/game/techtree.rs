@@ -85,6 +85,13 @@ impl TechTree {
         Self::default()
     }
 
+    /// # Get Techs
+    ///
+    /// Returns every technology in this tree, keyed by id.
+    pub fn get_techs(&self) -> &BTreeMap<usize, Technology> {
+        &self.techs
+    }
+
     /// # Is Empty
     ///
     /// Whether the tree has no techs. Returns that check.

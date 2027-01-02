@@ -848,6 +848,20 @@ impl Firm {
             .collect()
     }
 
+    /// # Get Id
+    ///
+    /// Returns this firm's id.
+    pub fn get_id(&self) -> usize {
+        self.id
+    }
+
+    /// # Get Committed Funds
+    ///
+    /// Returns the coin this firm has earmarked for production lines and its active plan.
+    pub fn get_committed_funds(&self) -> f64 {
+        self.line_fund.max(0.0) + self.plan.fund.max(0.0)
+    }
+
     /// # Get Tech State
     ///
     /// Returns the technologies this firm knows.

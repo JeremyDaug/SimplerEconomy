@@ -399,6 +399,13 @@ pub struct MarketGood {
 }
 
 impl Market {
+    /// # Get Player Banking
+    ///
+    /// Returns the player banking settings.
+    pub fn get_player_banking(&self) -> &crate::game::player_banking::PlayerBanking {
+        &self.player_banking
+    }
+
     /// # Get Tech State
     ///
     /// Returns the technologies this market knows.
