@@ -66,10 +66,14 @@ pub struct FinanceState {
     pub search: String,
     pub search_focus: bool,
     pub status: Option<BankStatus>,
+    /// 0 = all, 1 = savings only, 2 = checking only.
+    pub kind_filter: u8,
     pub sort_col: usize,
     pub sort_desc: bool,
     /// Bank selected by clicking a row, kept only by this screen.
     pub selected: Option<usize>,
+    /// Whether the selected bank row is a checking bank.
+    pub selected_checking: bool,
     /// Last bank-row click: firm and time in seconds, for double-click.
     pub last_row_click: Option<(usize, f64)>,
 }
@@ -134,7 +138,7 @@ struct DrawnKey {
     day: u64,
     commands: u64,
     banks: usize,
-    view: (FinanceTab, String, bool, Option<BankStatus>, usize, bool, Option<usize>),
+    view: (FinanceTab, String, bool, Option<BankStatus>, u8, usize, bool, Option<(usize, bool)>),
 }
 
 /// Marks the Finance screen root.
@@ -236,10 +240,12 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
     let mut out: Vec<&FinanceBankRow> = rows
         .iter()
         .filter(|r| state.status.is_none_or(|s| r.condition == s))
+        .filter(|r| match state.kind_filter { 1 => !r.is_checking, 2 => r.is_checking, _ => true })
         .filter(|r| {
             query.is_empty()
                 || r.name.to_lowercase().contains(&query)
                 || r.host.to_lowercase().contains(&query)
+                || r.bank_type.to_lowercase().contains(&query)
                 || r.status.to_lowercase().contains(&query)
         })
         .collect();
@@ -344,9 +350,9 @@ fn overview_lines(f: &FinanceScreenSnapshot) -> Vec<String> {
     let loan = f.avg_loan_rate.map(fmt_rate).unwrap_or_else(|| "-".into());
     vec![
         format!("Total coin: {}", fmt_coin(f.total_coin)),
-        format!("Cash on hand (total coin less savings deposit claims): {}", fmt_coin(f.cash_on_hand)),
+        format!("Cash on hand (total coin less deposit claims): {}", fmt_coin(f.cash_on_hand)),
         format!("Savings deposits: {}", fmt_coin(f.savings_deposits)),
-        format!("Checking deposits: {} (no checking banks yet)", fmt_coin(f.checking_deposits)),
+        format!("Checking deposits: {}", fmt_coin(f.checking_deposits)),
         format!("Outstanding fiduciary credit created by banks: {}", fmt_coin(f.fiduciary_created)),
         format!("Fiduciary coin created today: {}    destroyed today: {}", fmt_coin(f.fiduciary_created_today), fmt_coin(f.fiduciary_destroyed_today)),
         format!("Total loans: {}", fmt_coin(f.total_loans)),
@@ -405,6 +411,9 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
             let name = status.map(BankStatus::label).unwrap_or("All");
             button(bar, &format!("{name} ({count})"), UiAction::FinanceStatus(i), state.status == status);
         }
+        button(bar, "All types", UiAction::FinanceKind(0), state.kind_filter == 0);
+        button(bar, "Savings", UiAction::FinanceKind(1), state.kind_filter == 1);
+        button(bar, "Checking", UiAction::FinanceKind(2), state.kind_filter == 2);
         button(bar, "Clear", UiAction::FinanceClear, false);
         bar.spawn(label(format!("{} of {} banks", rows.len(), f.banks.len()), 12.0, MUTED));
     });
@@ -430,7 +439,7 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
                 table
                     .spawn((
                         Button,
-                        UiAction::FinanceSelect(row.firm),
+                        UiAction::FinanceSelect(row.firm, row.is_checking),
                         Node {
                             align_items: AlignItems::Stretch,
                             padding: UiRect::vertical(px(3)),
@@ -848,7 +857,7 @@ fn cached_market_charts(
 fn spawn_market_charts(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, charts: Vec<RenderedChart>) {
     let series = f.bank_history.market_series();
     p.spawn(label("Market-wide charts", 16.0, INK));
-    p.spawn(label("Totals across every savings bank, over the kept history of at most 200 days.", 12.0, MUTED));
+    p.spawn(label("Totals across every bank, over the kept history of at most 200 days.", 12.0, MUTED));
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
         .with_children(|grid| {
             for RenderedChart { title, lines, percent, image, bounds } in charts {
@@ -1041,7 +1050,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
         day: ui.snapshot.day,
         commands: ui.snapshot.commands_applied,
         banks: f.banks.len(),
-        view: (s.tab, s.search.clone(), s.search_focus, s.status, s.sort_col, s.sort_desc, s.selected),
+        view: (s.tab, s.search.clone(), s.search_focus, s.status, s.kind_filter, s.sort_col, s.sort_desc, s.selected.map(|id| (id, s.selected_checking))),
     };
     if mem.drawn.as_ref() == Some(&key) {
         return;
@@ -1115,9 +1124,11 @@ fn view_copy(s: &FinanceState) -> FinanceState {
         search: s.search.clone(),
         search_focus: s.search_focus,
         status: s.status,
+        kind_filter: s.kind_filter,
         sort_col: s.sort_col,
         sort_desc: s.sort_desc,
         selected: s.selected,
+        selected_checking: s.selected_checking,
         last_row_click: s.last_row_click,
     }
 }
@@ -1347,5 +1358,31 @@ mod tests {
         let (_, bounds) = draw_chart(&series, &lines);
         assert_eq!(bounds.0, 0.0);
         assert!(bounds.1 >= 40.0);
+    }
+
+    /// # Bank List Type Filter And Type Sort
+    ///
+    /// Checks filtering between savings and checking banks and sorting by type.
+    #[test]
+    fn bank_list_type_filter_and_type_sort() {
+        let mut s_row = row(1, "Alpha Savings Bank", "Alpha (#1)", 25.0, BankStatus::Healthy);
+        s_row.bank_type = "Savings".into();
+        s_row.is_checking = false;
+        let mut c_row = row(2, "Beta Checking Bank", "Beta (#2)", 40.0, BankStatus::Healthy);
+        c_row.bank_type = "Checking".into();
+        c_row.is_checking = true;
+        let rows = vec![s_row, c_row];
+        let mut state = FinanceState::default();
+        assert_eq!(visible_banks(&rows, &state).len(), 2);
+        state.kind_filter = 2;
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2]);
+        state.kind_filter = 1;
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [1]);
+        state.kind_filter = 0;
+        state.search = "checking".into();
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2]);
     }
 }

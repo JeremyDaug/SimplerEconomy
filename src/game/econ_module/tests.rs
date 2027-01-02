@@ -122,14 +122,14 @@ impl World {
     fn module(&self) -> &DomesticMerchant {
         match &self.merchant().econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) | EconomicModule::ShareRegistry(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) | EconomicModule::ShareRegistry(_) => unreachable!("expected domestic merchant"),
         }
     }
 
     fn module_mut(&mut self) -> &mut DomesticMerchant {
         match &mut self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant").econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) | EconomicModule::ShareRegistry(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) | EconomicModule::ShareRegistry(_) => unreachable!("expected domestic merchant"),
         }
     }
 

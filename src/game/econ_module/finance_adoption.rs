@@ -1,7 +1,7 @@
 //! Shared weighted-chance adoption, dropping, and founding terms for finance modules.
 
 use crate::game::config::FinanceConfig;
-use crate::game::econ_module::{Bank, EconomicModule};
+use crate::game::econ_module::{Bank, CheckingBank, EconomicModule, CHECKING_BANK_FEATURE};
 use crate::game::firm::Firm;
 use crate::game::market::Market;
 use crate::game::factuals::Factuals;
@@ -106,7 +106,7 @@ pub fn decision_roll(seed: u64, turn: u64, firm: usize, kind: u64) -> f64 {
 ///
 /// Number of finance modules on [firm]. Today that is its savings bank.
 pub fn finance_module_count(firm: &Firm) -> usize {
-    usize::from(firm.bank().is_some())
+    usize::from(firm.bank().is_some()) + usize::from(firm.checking_bank().is_some())
 }
 
 /// # Related Fit
@@ -210,6 +210,39 @@ fn savings_factors(firm: &Firm, market: &Market, factuals: &Factuals, firms: &[F
     AdoptionFactors { demand, profit, personality, fit: related_fit(firm) }
 }
 
+/// # Checking Bank Factors
+///
+/// Demand, profit, personality, and fit for adding a checking bank.
+fn checking_factors(firm: &Firm, market: &Market, factuals: &Factuals, firms: &[Firm]) -> AdoptionFactors {
+    let coin = market.principal();
+    let mut unmet = 0.0;
+    let mut capacity = 0.0;
+    let mut banks = 0usize;
+    if let Some(coin) = coin {
+        for other in firms {
+            if other.is_dead() {
+                continue;
+            }
+            if let Some(cb) = other.checking_bank() {
+                banks += 1;
+                capacity += cb.total_deposits().max(0.0) + other.holding(coin).max(0.0);
+            } else {
+                unmet += other.holding(coin).max(0.0);
+            }
+        }
+    }
+    let coverage = if unmet + capacity > 0.0 { unmet / (unmet + capacity) } else { 0.0 };
+    let scale = factuals.config.finance.adoption_saturation_banks.max(0.0);
+    let saturation = if scale + banks as f64 > 0.0 { scale / (scale + banks as f64) } else { 1.0 };
+    let demand = coverage * saturation;
+    let cost = daily_upkeep(market, factuals);
+    let spread = crate::game::econ_module::BANK_INITIAL_LOAN_RATE * 0.5;
+    let income = unmet * spread * saturation;
+    let profit = if income > 0.0 { (1.0 - cost / income).max(0.0) } else { 0.0 };
+    let personality = ((firm.personality.cooperation + 1.0) / 2.0).clamp(0.0, 1.0);
+    AdoptionFactors { demand, profit, personality, fit: related_fit(firm) }
+}
+
 /// # Large Enough
 ///
 /// Whether [firm] is at least the configured multiple of the median live
@@ -295,33 +328,72 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
                 }
             }
         }
-        let firm = actors.firms.get(&firm_id).unwrap();
-        if firm.bank().is_some() || firm.age < cfg.adoption_min_age_days {
-            continue;
+        // Checking bank drop evaluation (routes unsettled books through Closing).
+        let drop_checking = actors.firms.get(&firm_id).is_some_and(|f| {
+            let Some(cb) = f.checking_bank() else { return false };
+            let empty = !cb.has_unsettled_obligations();
+            let tiny = cb.loans.is_empty() && cb.tiny_days >= cfg.drop_tiny_days;
+            f.age >= cfg.drop_min_age_days && (empty || tiny)
+        });
+        if drop_checking {
+            let (burden, idle, tiny_ready) = {
+                let cb = actors.firms.get(&firm_id).and_then(|f| f.checking_bank()).unwrap();
+                let burden = if cb.stats.clerical_spend > cb.ema_profit.max(0.0) { 1.0 } else { 0.0 };
+                let idle = (cb.tiny_days.max(cb.idle_days) as f64 / cfg.drop_tiny_days.max(1) as f64).clamp(0.0, 1.0);
+                let tiny_ready = cb.tiny_days >= cfg.drop_tiny_days && cb.loans.is_empty();
+                (burden, idle, tiny_ready)
+            };
+            let mut chance = drop_chance(burden, idle, cfg);
+            if tiny_ready {
+                chance = chance.max(cfg.drop_base_chance);
+            }
+            let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP ^ 0x55);
+            if roll < chance {
+                if let Some(f) = actors.firms.get_mut(&firm_id) {
+                    if let Some(cb) = f.checking_bank_mut() {
+                        if cb.has_unsettled_obligations() || cb.closing {
+                            cb.closing = true;
+                            cb.drop_requested = true;
+                            cb.enabled = false;
+                        } else {
+                            f.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+                        }
+                        changed += 1;
+                        continue;
+                    }
+                }
+            }
         }
-        let holders = [&market.tech, &firm.tech];
-        if !factuals.tech_tree.is_feature_open("econ_module:bank", &holders) {
+
+        let firm = actors.firms.get(&firm_id).unwrap();
+        if firm.age < cfg.adoption_min_age_days {
             continue;
         }
         if !can_pay_setup(firm, market, factuals) || !large_enough(firm, market, factuals, &snapshot) {
             continue;
         }
-        let factors = savings_factors(firm, market, factuals, &snapshot);
-        let score = adoption_score(factors, cfg);
+        let holders = [&market.tech, &firm.tech];
+        let mut candidates: Vec<(u8, f64)> = Vec::new();
+        if firm.bank().is_none() && factuals.tech_tree.is_feature_open("econ_module:bank", &holders) {
+            candidates.push((0, adoption_score(savings_factors(firm, market, factuals, &snapshot), cfg)));
+        }
+        if firm.checking_bank().is_none() && factuals.tech_tree.is_feature_open(CHECKING_BANK_FEATURE, &holders) {
+            candidates.push((1, adoption_score(checking_factors(firm, market, factuals, &snapshot), cfg)));
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let scores: Vec<f64> = candidates.iter().map(|(_, s)| *s).collect();
         let held = finance_module_count(firm);
-        let chance = adoption_chance(&[score], held, cfg);
+        let chance = adoption_chance(&scores, held, cfg);
         let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_ADOPT);
         if roll >= chance {
             continue;
         }
-        let pick = pick_candidate(&[score], decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_PICK));
-        if pick != Some(0) {
+        let Some(pick_idx) = pick_candidate(&scores, decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_PICK)) else {
             continue;
-        }
-        let mut bank = Bank::new();
-        bank.deposit_rate = crate::game::econ_module::BANK_INITIAL_DEPOSIT_RATE;
-        bank.loan_rate = crate::game::econ_module::BANK_INITIAL_LOAN_RATE;
-        bank.reserve_ratio = crate::game::econ_module::BANK_DEFAULT_RESERVE_RATIO;
+        };
+        let chosen = candidates[pick_idx].0;
         if let Some(good) = super::bank::clerical_good(factuals) {
             let take = cfg.setup_clerical.max(0.0);
             if let Some(f) = actors.firms.get_mut(&firm_id) {
@@ -329,7 +401,16 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             }
         }
         if let Some(f) = actors.firms.get_mut(&firm_id) {
-            let _ = crate::game::econ_module::try_add_module(f, EconomicModule::Bank(bank));
+            let module = if chosen == 0 {
+                let mut bank = Bank::new();
+                bank.deposit_rate = crate::game::econ_module::BANK_INITIAL_DEPOSIT_RATE;
+                bank.loan_rate = crate::game::econ_module::BANK_INITIAL_LOAN_RATE;
+                bank.reserve_ratio = crate::game::econ_module::BANK_DEFAULT_RESERVE_RATIO;
+                EconomicModule::Bank(bank)
+            } else {
+                EconomicModule::CheckingBank(CheckingBank::new())
+            };
+            let _ = crate::game::econ_module::try_add_module(f, module);
         }
         changed += 1;
     }

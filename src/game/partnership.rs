@@ -345,6 +345,7 @@ pub fn merge_partnership(
     let has_dom = survivor.is_domestic_merchant();
     let has_bor = survivor.border_merchant().is_some();
     let has_bank = survivor.is_bank();
+    let has_checking = survivor.checking_bank().is_some();
     let old_modules = std::mem::take(&mut absorbed.econ_modules);
     for module in old_modules {
         match module {
@@ -354,6 +355,10 @@ pub fn merge_partnership(
             EconomicModule::Bank(_) if !has_bank => survivor.econ_modules.push(module),
             EconomicModule::Bank(bank) => {
                 absorbed.econ_modules.push(EconomicModule::Bank(bank));
+            }
+            EconomicModule::CheckingBank(_) if !has_checking => survivor.econ_modules.push(module),
+            EconomicModule::CheckingBank(cb) => {
+                absorbed.econ_modules.push(EconomicModule::CheckingBank(cb));
             }
             _ => {}
         }

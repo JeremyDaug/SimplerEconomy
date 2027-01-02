@@ -178,6 +178,11 @@ enum BodySig {
         loans: usize,
         rates_auto: bool,
     },
+    CheckingBankEditor {
+        firm_id: usize,
+        module_index: usize,
+        rates_auto: bool,
+    },
     ShareRegistryEditor {
         firm_id: usize,
         module_index: usize,
@@ -373,6 +378,8 @@ pub enum FirmUiAction {
     SetBorderBudgetShare(usize, f64),
     ToggleBorderGood(usize, Option<usize>),
     ToggleBankEnabled(usize),
+    ToggleCheckingAuto(usize),
+    ToggleCheckingEnabled(usize),
     AdjustBankDepositRate(usize, f64),
     AdjustBankLoanRate(usize, f64),
     /// Focus the numeric rate box. The bool is true for the loan rate.
@@ -931,6 +938,31 @@ pub fn on_firm_button(
                 }));
             }
         }
+        FirmUiAction::ToggleCheckingAuto(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBankRatesAuto {
+                    firm_id,
+                    module_index,
+                    auto: !cb.rates_auto,
+                }));
+            }
+        }
+        FirmUiAction::ToggleCheckingEnabled(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBank {
+                    firm_id,
+                    module_index,
+                    enabled: !cb.enabled,
+                    loan_rate: cb.loan_rate,
+                    transfer_fee: cb.transfer_fee,
+                    account_fee: cb.account_fee,
+                }));
+            }
+        }
         FirmUiAction::ToggleBankEnabled(module_index) => {
             if let Some(ModuleDetailSnapshot::Bank(b)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
@@ -1432,6 +1464,11 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
                 loans: b.loans_list.len(),
                 rates_auto: b.rates_auto,
             },
+            Some(ModuleDetailSnapshot::CheckingBank(cb)) => BodySig::CheckingBankEditor {
+                firm_id: s.firm_id,
+                module_index: idx,
+                rates_auto: cb.rates_auto,
+            },
             Some(ModuleDetailSnapshot::ShareRegistry(reg)) => BodySig::ShareRegistryEditor {
                 firm_id: s.firm_id,
                 module_index: idx,
@@ -1741,6 +1778,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                             EconomicModuleKind::DomesticMerchant => "Buy low and sell high locally.",
                             EconomicModuleKind::BorderMerchant => "Import & export across the border.",
                             EconomicModuleKind::Bank => "Accept deposits and originate loans.",
+                            EconomicModuleKind::CheckingBank => "On-demand checking accounts, instant transfers, and daily net settlement.",
                             EconomicModuleKind::ShareRegistry => "List shares on the exchange and manage public stage.",
                         };
                         box_node.spawn(label(desc, 12.0, MUTED));
@@ -2061,6 +2099,55 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 legend(c, &[("holdings or imports", SAGE), ("profit or exports", TERRACOTTA)]);
                 chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
                 chart_note(c, ChartNote::ModuleHist);
+            });
+        }
+        Some(ModuleDetailSnapshot::CheckingBank(cb)) => {
+            card(p, "Checking Bank", |c| {
+                c.spawn(label(
+                    format!(
+                        "Status: {}  |  Fiduciary credit: Off (comes in PR 4)  |  Fulfillment: {:.0}%",
+                        if cb.enabled { "Open" } else { "Closed" },
+                        cb.fulfillment * 100.0,
+                    ),
+                    13.0,
+                    INK,
+                ));
+                c.spawn(label(
+                    format!(
+                        "Checking deposits: {:.2} ({} accounts)  |  Loans: {:.2} ({} loans, {:.1}% arrears)",
+                        cb.total_deposits, cb.depositor_count, cb.total_loans, cb.loan_count, cb.arrears_share * 100.0,
+                    ),
+                    13.0,
+                    INK,
+                ));
+                c.spawn(label(
+                    format!(
+                        "Net settlement due: {:.2}  |  Interbank loans: {:.2}  |  Transfers today: {}  |  Loan rate: {:.3}%/d  |  Net: {:+.2}/d",
+                        cb.net_due, cb.interbank_due, cb.transfers_today, cb.loan_rate * 100.0, cb.day_net,
+                    ),
+                    13.0,
+                    MUTED,
+                ));
+                if !cb.reasons.is_empty() {
+                    c.spawn(label(format!("Warnings: {}", cb.reasons.join(", ")), 12.0, TERRACOTTA));
+                }
+                c.spawn(Node { column_gap: px(8), margin: UiRect::top(px(6)), ..default() }).with_children(|row| {
+                    btn(
+                        row,
+                        if cb.rates_auto { "Rates: Auto" } else { "Rates: Manual" },
+                        FirmUiAction::ToggleCheckingAuto(module_index),
+                        120.0,
+                        PAPER_SHADE,
+                    );
+                    btn(
+                        row,
+                        if cb.enabled { "Pause new business" } else { "Reopen" },
+                        FirmUiAction::ToggleCheckingEnabled(module_index),
+                        140.0,
+                        PAPER_SHADE,
+                    );
+                    btn(row, "Remove checking bank", FirmUiAction::RemoveModule(module_index), 156.0, PAPER_SHADE);
+                });
             });
         }
         Some(ModuleDetailSnapshot::ShareRegistry(reg)) => {
@@ -2904,7 +2991,7 @@ pub fn sync_player_firm(
                         crate::player_firm_data::ModuleDaySample::BorderMerchant { imported, exported, .. } => {
                             a.push(*imported); b.push(*exported);
                         }
-                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } | crate::player_firm_data::ModuleDaySample::CheckingBank { deposits, loans, .. } => {
                             a.push(*deposits); b.push(*loans);
                         }
                         crate::player_firm_data::ModuleDaySample::ShareRegistry { float_shares, upkeep, .. } => {
@@ -3409,7 +3496,7 @@ pub fn sync_player_firm(
                                             a.push(*imported); b.push(*exported);
                                             names = ("imports", "exports");
                                         }
-                                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } | crate::player_firm_data::ModuleDaySample::CheckingBank { deposits, loans, .. } => {
                                             a.push(*deposits); b.push(*loans);
                                             names = ("deposits", "loans");
                                         }

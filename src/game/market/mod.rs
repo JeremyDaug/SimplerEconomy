@@ -709,7 +709,7 @@ impl Market {
                         let paid_wage_bill = {
                             let coin = self.principal().unwrap_or(0);
                             let cash = firms[firm_at].holding(coin);
-                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
+                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0) + firms[firm_at].checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
                             paid_wage_bill.min((cash - shield).max(0.0))
                         };
                         let wage = pay_tender(
@@ -729,7 +729,7 @@ impl Market {
                         let dividend_bill = {
                             let coin = self.principal().unwrap_or(0);
                             let cash = firms[firm_at].holding(coin);
-                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
+                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0) + firms[firm_at].checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
                             dividend_bill.min((cash - shield).max(0.0))
                         };
                         let dividend = pay_tender(

@@ -1,0 +1,704 @@
+//! Daily checking-bank phase: built-in net settlement, interbank obligations,
+//! on-demand deposits and withdrawals, non-fiduciary lending, and checking
+//! payment bookkeeping.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::game::actor::Actor;
+use crate::game::econ_module::{
+    allocate_finance_labor, CheckingBank, InterbankObligation, Loan, LoanKind,
+    LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_MAX_SINGLE_SHARE, BANK_MIN_AMOUNT,
+    BANK_VIABLE_CAPITAL, CHECKING_INTERBANK_SINGLE_LIMIT, CHECKING_INTERBANK_SPREAD,
+    CHECKING_INTERBANK_TERM_DAYS, CHECKING_INTERBANK_TOTAL_LIMIT,
+};
+use crate::game::factuals::Factuals;
+use crate::game::firm::Firm;
+use crate::game::market::Market;
+use crate::game::pop::Pop;
+
+/// # Refresh Checking Caches
+///
+/// Updates every pop's and firm's cached primary checking bank and balance from
+/// the checking banks' books. Does not move coin.
+pub fn refresh_checking_caches(pops: &mut [Pop], firms: &mut [Firm]) {
+    // Map actor -> (best_bank_id, balance) preferring the largest balance, tie-breaking by firm id.
+    let mut best: BTreeMap<Actor, (usize, f64)> = BTreeMap::new();
+    for firm in firms.iter() {
+        let Some(cb) = firm.checking_bank() else { continue };
+        for (&actor, &bal) in &cb.deposits {
+            if !(bal.is_finite() && bal >= BANK_MIN_AMOUNT) {
+                continue;
+            }
+            match best.get(&actor) {
+                Some(&(prev_id, prev_bal)) if prev_bal > bal + 1e-12 || ((prev_bal - bal).abs() <= 1e-12 && prev_id < firm.id) => {}
+                _ => {
+                    best.insert(actor, (firm.id, bal));
+                }
+            }
+        }
+    }
+    for pop in pops.iter_mut() {
+        if let Some(&(bank_id, bal)) = best.get(&Actor::Pop(pop.id)) {
+            pop.set_checking_account(Some(bank_id), bal);
+        } else {
+            pop.set_checking_account(None, 0.0);
+        }
+    }
+    for firm in firms.iter_mut() {
+        if let Some(&(bank_id, bal)) = best.get(&Actor::Firm(firm.id)) {
+            firm.set_checking_account(Some(bank_id), bal);
+        } else {
+            firm.set_checking_account(None, 0.0);
+        }
+    }
+}
+
+/// # Settle Checking Net Positions
+///
+/// Runs built-in daily net settlement across all checking banks. Bilateral
+/// positions in `net_due` are netted so only the net coin difference moves
+/// between host firms. Any unpaid remainder rolls into a 7-day interbank loan
+/// when the debtor is solvent and within the creditor's equity exposure limits;
+/// otherwise it is recorded as overdue. Also services existing interbank
+/// obligations.
+pub fn settle_checking_net_positions(coin: usize, firms: &mut [Firm]) {
+    let idx_by_id: BTreeMap<usize, usize> = firms.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+
+    // Service existing interbank obligations first.
+    let bank_ids: Vec<usize> = firms
+        .iter()
+        .filter(|f| f.checking_bank().is_some())
+        .map(|f| f.id)
+        .collect();
+    for debtor_id in &bank_ids {
+        let Some(&d_idx) = idx_by_id.get(debtor_id) else { continue };
+        let obligations = match firms[d_idx].checking_bank_mut() {
+            Some(cb) if !cb.interbank_loans.is_empty() => std::mem::take(&mut cb.interbank_loans),
+            _ => continue,
+        };
+        let mut kept = Vec::new();
+        for mut ob in obligations {
+            if ob.principal < BANK_MIN_AMOUNT {
+                continue;
+            }
+            let Some(&c_idx) = idx_by_id.get(&ob.creditor_bank) else {
+                // Creditor bank firm no longer exists; drop obligation.
+                continue;
+            };
+            if c_idx == d_idx {
+                continue;
+            }
+            let interest = (ob.principal * ob.daily_rate).max(0.0);
+            ob.days_left = ob.days_left.saturating_sub(1);
+            let due_principal = if ob.days_left == 0 || ob.overdue { ob.principal } else { 0.0 };
+            let want = interest + due_principal;
+            let have = firms[d_idx].holding(coin).max(0.0);
+            let pay = want.min(have);
+            if pay > BANK_MIN_AMOUNT {
+                let moved = firms[d_idx].release_good(coin, pay);
+                firms[c_idx].receive_good(coin, moved);
+                let paid_interest = moved.min(interest);
+                let paid_principal = (moved - paid_interest).max(0.0).min(ob.principal);
+                ob.principal = (ob.principal - paid_principal).max(0.0);
+                if let Some(cb) = firms[c_idx].checking_bank_mut() {
+                    cb.day_net += paid_interest;
+                    cb.stats.interest_income += paid_interest;
+                }
+                if let Some(cb) = firms[d_idx].checking_bank_mut() {
+                    cb.day_net -= paid_interest;
+                }
+            }
+            if ob.principal >= BANK_MIN_AMOUNT {
+                if ob.days_left == 0 {
+                    ob.overdue = true;
+                }
+                kept.push(ob);
+            }
+        }
+        if let Some(cb) = firms[d_idx].checking_bank_mut() {
+            cb.interbank_loans = kept;
+        }
+    }
+
+    // Collect all unordered pairs of checking banks with nonzero bilateral net_due.
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for firm in firms.iter() {
+        let Some(cb) = firm.checking_bank() else { continue };
+        for (&other, &amt) in &cb.net_due {
+            if amt.is_finite() && amt >= BANK_MIN_AMOUNT && other != firm.id {
+                let pair = if firm.id < other { (firm.id, other) } else { (other, firm.id) };
+                pairs.insert(pair);
+            }
+        }
+    }
+
+    for (a_id, b_id) in pairs {
+        let (Some(&a_idx), Some(&b_idx)) = (idx_by_id.get(&a_id), idx_by_id.get(&b_id)) else {
+            continue;
+        };
+        let a_owes_b = firms[a_idx]
+            .checking_bank_mut()
+            .and_then(|cb| cb.net_due.remove(&b_id))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let b_owes_a = firms[b_idx]
+            .checking_bank_mut()
+            .and_then(|cb| cb.net_due.remove(&a_id))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let diff = a_owes_b - b_owes_a;
+        if diff.abs() < BANK_MIN_AMOUNT {
+            continue;
+        }
+        let (debtor_idx, creditor_idx, creditor_id, amount) = if diff > 0.0 {
+            (a_idx, b_idx, b_id, diff)
+        } else {
+            (b_idx, a_idx, a_id, -diff)
+        };
+
+        let have = firms[debtor_idx].holding(coin).max(0.0);
+        let paid = if have > BANK_MIN_AMOUNT {
+            let moved = firms[debtor_idx].release_good(coin, amount.min(have));
+            firms[creditor_idx].receive_good(coin, moved);
+            moved
+        } else {
+            0.0
+        };
+        if let Some(cb) = firms[debtor_idx].checking_bank_mut() {
+            cb.stats.net_settled_volume += paid;
+        }
+        if let Some(cb) = firms[creditor_idx].checking_bank_mut() {
+            cb.stats.net_settled_volume += paid;
+        }
+
+        let unpaid = (amount - paid).max(0.0);
+        if unpaid >= BANK_MIN_AMOUNT {
+            let debtor_solvent = firms[debtor_idx]
+                .checking_bank()
+                .is_some_and(|cb| !cb.closing && cb.equity(firms[debtor_idx].holding(coin)) >= 0.0);
+            let creditor_equity = firms[creditor_idx]
+                .checking_bank()
+                .map(|cb| cb.equity(firms[creditor_idx].holding(coin)).max(0.0))
+                .unwrap_or(0.0);
+            let creditor_rate = firms[creditor_idx]
+                .checking_bank()
+                .map(|cb| cb.loan_rate)
+                .unwrap_or(0.0015)
+                + CHECKING_INTERBANK_SPREAD;
+
+            // Compute creditor's existing interbank exposure across all debtors.
+            let mut total_exp = 0.0;
+            let mut single_exp = 0.0;
+            for f in firms.iter() {
+                if let Some(cb) = f.checking_bank() {
+                    for ob in &cb.interbank_loans {
+                        if ob.creditor_bank == creditor_id {
+                            total_exp += ob.principal.max(0.0);
+                            if f.id == firms[debtor_idx].id {
+                                single_exp += ob.principal.max(0.0);
+                            }
+                        }
+                    }
+                }
+            }
+            let room_single = (creditor_equity * CHECKING_INTERBANK_SINGLE_LIMIT - single_exp).max(0.0);
+            let room_total = (creditor_equity * CHECKING_INTERBANK_TOTAL_LIMIT - total_exp).max(0.0);
+            let within_limit = debtor_solvent && unpaid <= room_single.min(room_total) + 1e-9;
+
+            if let Some(cb) = firms[debtor_idx].checking_bank_mut() {
+                cb.interbank_loans.push(InterbankObligation {
+                    creditor_bank: creditor_id,
+                    principal: unpaid,
+                    daily_rate: creditor_rate,
+                    days_left: if within_limit { CHECKING_INTERBANK_TERM_DAYS } else { 0 },
+                    overdue: !within_limit,
+                });
+                cb.stats.interbank_created += unpaid;
+            }
+        }
+    }
+}
+
+/// # Troubled Checking Bank
+///
+/// Whether a checking bank is troubled: closed, disabled, holds less coin than
+/// its checking deposits, has overdue interbank obligations, or has loan
+/// arrears at or above `arrears_ratio`.
+pub fn is_troubled_checking_bank(bank: &CheckingBank, cash: f64, arrears_ratio: f64) -> bool {
+    if !bank.enabled || bank.closing {
+        return true;
+    }
+    if cash + BANK_MIN_AMOUNT < bank.required_reserves() {
+        return true;
+    }
+    if bank.interbank_loans.iter().any(|o| o.overdue) {
+        return true;
+    }
+    bank.arrears_share() + 1e-12 >= arrears_ratio.max(0.0) && bank.arrears_share() > 0.0
+}
+
+/// # Checking Deposit From Actor
+///
+/// Moves up to `amount` of coin from `actor` into checking bank at `bank_idx`.
+/// Returns the coin deposited.
+fn deposit_into_checking(
+    actor: Actor,
+    amount: f64,
+    coin: usize,
+    bank_idx: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) -> f64 {
+    if !(amount.is_finite() && amount > BANK_MIN_AMOUNT) {
+        return 0.0;
+    }
+    let moved = match actor {
+        Actor::Pop(id) => {
+            let Some(pop) = pops.iter_mut().find(|p| p.id == id) else { return 0.0 };
+            let take = amount.min(pop.spare(coin)).max(0.0);
+            if take <= BANK_MIN_AMOUNT {
+                return 0.0;
+            }
+            pop.pay_up_to(coin, take)
+        }
+        Actor::Firm(id) => {
+            let Some(f_idx) = firms.iter().position(|f| f.id == id && !f.is_dead()) else {
+                return 0.0;
+            };
+            if f_idx == bank_idx {
+                return 0.0;
+            }
+            firms[f_idx].release_good(coin, amount)
+        }
+        _ => 0.0,
+    };
+    if moved <= 0.0 {
+        return 0.0;
+    }
+    firms[bank_idx].receive_good(coin, moved);
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        cb.credit_deposit(actor, moved);
+    }
+    moved
+}
+
+/// # Checking Withdrawal To Actor
+///
+/// Pays up to `amount` of coin on demand from checking bank at `bank_idx` to
+/// `actor`. Returns the coin paid out.
+fn withdraw_from_checking(
+    actor: Actor,
+    amount: f64,
+    coin: usize,
+    bank_idx: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) -> f64 {
+    if !(amount.is_finite() && amount > BANK_MIN_AMOUNT) {
+        return 0.0;
+    }
+    let bal = firms[bank_idx]
+        .checking_bank()
+        .map(|cb| cb.balance_of(actor))
+        .unwrap_or(0.0);
+    let have = firms[bank_idx].holding(coin).max(0.0);
+    let take = amount.min(bal).min(have);
+    if take <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    let exists = match actor {
+        Actor::Pop(id) => pops.iter().any(|p| p.id == id),
+        Actor::Firm(id) => firms.iter().any(|f| f.id == id && !f.is_dead()),
+        _ => false,
+    };
+    if !exists {
+        return 0.0;
+    }
+    let moved = firms[bank_idx].release_good(coin, take);
+    if moved <= 0.0 {
+        return 0.0;
+    }
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        cb.debit_deposit(actor, moved);
+    }
+    match actor {
+        Actor::Pop(id) => {
+            if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                pop.receive_payment(coin, moved);
+            }
+        }
+        Actor::Firm(id) => {
+            if let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) {
+                firm.receive_good(coin, moved);
+            }
+        }
+        _ => {}
+    }
+    moved
+}
+
+/// # Run Checking Phase
+///
+/// Daily checking-bank phase: clerical labor, built-in daily net settlement,
+/// on-demand deposits and withdrawals, loan repayments and defaults, new
+/// non-fiduciary loans from free coin, rate adjustments, and cache refresh.
+pub fn run_checking_phase(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) {
+    let Some(coin) = market.principal() else { return };
+    let has_any = firms.iter().any(|f| f.checking_bank().is_some());
+    if !has_any {
+        refresh_checking_caches(pops, firms);
+        return;
+    }
+
+    let clerical = super::bank::clerical_good(factuals);
+    let clerical_price = clerical.map(|g| market.price(g).max(0.0)).unwrap_or(0.0);
+    let arrears_limit = factuals.config.finance.troubled_arrears_ratio;
+
+    // 1. Reset daily counters and allocate clerical labor (shared with savings bank if both exist).
+    for firm in firms.iter_mut() {
+        if firm.is_dead() {
+            continue;
+        }
+        let cb_need = match firm.checking_bank() {
+            Some(cb) if cb.enabled && !cb.closing => cb.daily_clerical_need(),
+            _ => continue,
+        };
+        let sb_need = firm
+            .bank()
+            .filter(|b| b.enabled && !b.closing)
+            .map(|b| super::bank::Bank::overhead_for(b.total_deposits(), b.total_loans()))
+            .unwrap_or(0.0);
+        let fulfillment = if let Some(good) = clerical {
+            let have = firm.holding(good).max(0.0);
+            let needs = if sb_need > 0.0 { vec![sb_need, cb_need] } else { vec![cb_need] };
+            let (given, _) = allocate_finance_labor(have, &needs);
+            let cb_got = *given.last().unwrap_or(&0.0);
+            if cb_got > 0.0 {
+                firm.release_good(good, cb_got);
+            }
+            if cb_need > 0.0 { (cb_got / cb_need).clamp(0.0, 1.0) } else { 1.0 }
+        } else {
+            1.0
+        };
+        if let Some(cb) = firm.checking_bank_mut() {
+            cb.day_net = -(cb_need * fulfillment * clerical_price);
+            cb.stats.clerical_spend += cb_need * fulfillment * clerical_price;
+            cb.clerical_fulfillment = fulfillment;
+            cb.stats.transfers += cb.transfers_today as u64;
+            cb.stats.transfer_volume += cb.transfer_volume_today;
+            cb.transfers_today = 0;
+            cb.transfer_volume_today = 0.0;
+        }
+    }
+
+    // 2. Built-in daily net settlement between checking banks.
+    settle_checking_net_positions(coin, firms);
+
+    // 3. Withdrawals from troubled/closing checking banks, and on-demand cash top-ups.
+    let cb_indices: Vec<usize> = firms
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.is_dead() && f.checking_bank().is_some())
+        .map(|(i, _)| i)
+        .collect();
+
+    for &b_idx in &cb_indices {
+        let cash = firms[b_idx].holding(coin);
+        let troubled = firms[b_idx]
+            .checking_bank()
+            .is_some_and(|cb| is_troubled_checking_bank(cb, cash, arrears_limit));
+        if !troubled {
+            continue;
+        }
+        let depositors: Vec<(Actor, f64)> = firms[b_idx]
+            .checking_bank()
+            .map(|cb| cb.deposits.iter().map(|(&a, &v)| (a, v)).collect())
+            .unwrap_or_default();
+        for (actor, bal) in depositors {
+            if market.player_banking.skips_automatic(actor) {
+                continue;
+            }
+            withdraw_from_checking(actor, bal, coin, b_idx, pops, firms);
+        }
+    }
+
+    // 4. Open healthy checking banks accept transactional deposits from pops and firms.
+    let healthy_banks: Vec<usize> = cb_indices
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let cash = firms[i].holding(coin);
+            firms[i]
+                .checking_bank()
+                .is_some_and(|cb| !is_troubled_checking_bank(cb, cash, arrears_limit))
+        })
+        .collect();
+
+    if !healthy_banks.is_empty() {
+        // Pops keep ~1.5 days of basic needs in pocket cash and put part of transactional cash in checking.
+        let pop_ids: Vec<(usize, f64)> = pops
+            .iter()
+            .map(|p| (p.id, p.spare(coin)))
+            .collect();
+        for (pid, pocket) in pop_ids {
+            let actor = Actor::Pop(pid);
+            if market.player_banking.skips_automatic(actor) {
+                continue;
+            }
+            let pop = pops.iter().find(|p| p.id == pid).unwrap();
+            let day_need = pop.day_savings(market).max(1.0);
+            let keep = day_need * 1.5;
+            if pocket <= keep + BANK_MIN_AMOUNT {
+                continue;
+            }
+            let deposit_amt = (pocket - keep) * 0.35;
+            let chosen = pick_checking_bank(actor, pop.checking_bank(), &healthy_banks, firms, market);
+            if let Some(b_idx) = chosen {
+                deposit_into_checking(actor, deposit_amt, coin, b_idx, pops, firms);
+            }
+        }
+
+        // Firms without their own checking bank deposit a share of excess cash above 1 day operating cost.
+        let firm_candidates: Vec<(usize, f64, Option<usize>)> = firms
+            .iter()
+            .filter(|f| !f.is_dead() && f.bank().is_none() && f.checking_bank().is_none())
+            .map(|f| {
+                let keep = f.reserve_target.max(f.day_cost().unwrap_or(0.0) * 1.5)
+                    + f.line_fund
+                    + f.plan.fund
+                    + f.econ_reserve_need(market, factuals);
+                let spare = (f.holding(coin) - keep).max(0.0);
+                (f.id, spare, f.checking_bank_account())
+            })
+            .filter(|(_, spare, _)| *spare > BANK_MIN_AMOUNT)
+            .collect();
+        for (fid, spare, current_bank) in firm_candidates {
+            let actor = Actor::Firm(fid);
+            if market.player_banking.skips_automatic(actor) {
+                continue;
+            }
+            let chosen = pick_checking_bank(actor, current_bank, &healthy_banks, firms, market);
+            if let Some(b_idx) = chosen {
+                deposit_into_checking(actor, spare * 0.25, coin, b_idx, pops, firms);
+            }
+        }
+    }
+
+    // 5. Loan repayments and defaults on checking banks.
+    for &b_idx in &cb_indices {
+        let loans = match firms[b_idx].checking_bank_mut() {
+            Some(cb) if !cb.loans.is_empty() => std::mem::take(&mut cb.loans),
+            _ => continue,
+        };
+        let mut kept = Vec::new();
+        for mut loan in loans {
+            if loan.principal < BANK_MIN_AMOUNT {
+                continue;
+            }
+            let interest = (loan.principal * loan.rate).max(0.0);
+            let rem = loan.term_days.saturating_sub(loan.age);
+            let due_principal = if rem <= 1 {
+                loan.principal
+            } else {
+                (loan.principal / rem as f64).min(loan.principal)
+            };
+            let due = interest + due_principal;
+            let paid = match loan.borrower {
+                Actor::Pop(id) => {
+                    if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                        pop.pay_up_to(coin, due)
+                    } else {
+                        0.0
+                    }
+                }
+                Actor::Firm(id) => {
+                    if let Some(f_idx) = firms.iter().position(|f| f.id == id && !f.is_dead()) {
+                        if f_idx == b_idx { 0.0 } else { firms[f_idx].release_good(coin, due) }
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+            if paid > 0.0 {
+                firms[b_idx].receive_good(coin, paid);
+                let paid_int = paid.min(interest);
+                let paid_prin = (paid - paid_int).max(0.0).min(loan.principal);
+                loan.principal = (loan.principal - paid_prin).max(0.0);
+                if let Some(cb) = firms[b_idx].checking_bank_mut() {
+                    cb.day_net += paid_int;
+                    cb.stats.interest_income += paid_int;
+                }
+            }
+            if paid + BANK_MIN_AMOUNT < due {
+                loan.arrears = loan.arrears.saturating_add(1);
+            } else {
+                loan.arrears = 0;
+            }
+            loan.age = loan.age.saturating_add(1);
+            if loan.arrears >= LOAN_DEFAULT_DAYS {
+                if let Some(cb) = firms[b_idx].checking_bank_mut() {
+                    cb.day_net -= loan.principal;
+                    cb.stats.defaults += loan.principal;
+                }
+            } else if loan.principal >= BANK_MIN_AMOUNT {
+                kept.push(loan);
+            }
+        }
+        if let Some(cb) = firms[b_idx].checking_bank_mut() {
+            cb.loans = kept;
+        }
+    }
+
+    // 6. New non-fiduciary loans from free coin above checking deposits.
+    let mut lenders: Vec<(usize, f64)> = healthy_banks
+        .iter()
+        .copied()
+        .filter_map(|i| {
+            let cash = firms[i].holding(coin);
+            let cb = firms[i].checking_bank()?;
+            let free = cb.lendable_cash(cash);
+            (free > BANK_MIN_AMOUNT).then_some((i, cb.loan_rate))
+        })
+        .collect();
+    lenders.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+
+    if !lenders.is_empty() {
+        let borrower_firms: Vec<(usize, f64)> = firms
+            .iter()
+            .filter(|f| !f.is_dead() && f.bank().is_none() && f.checking_bank().is_none())
+            .filter_map(|f| {
+                let day_cost = f.day_cost().unwrap_or(0.0);
+                let target = f.reserve_target.max(day_cost * 2.0);
+                let have = f.holding(coin) + f.checking_balance();
+                let gap = (target - have).max(0.0);
+                (gap > BANK_MIN_AMOUNT).then_some((f.id, gap.min(day_cost * 3.0).max(gap)))
+            })
+            .collect();
+        for (fid, mut need) in borrower_firms {
+            let actor = Actor::Firm(fid);
+            if market.player_banking.skips_automatic(actor) {
+                continue;
+            }
+            for &(l_idx, rate) in &lenders {
+                if need <= BANK_MIN_AMOUNT {
+                    break;
+                }
+                if firms[l_idx].id == fid {
+                    continue;
+                }
+                let cash = firms[l_idx].holding(coin);
+                let (free, fulfill) = match firms[l_idx].checking_bank() {
+                    Some(cb) => (cb.lendable_cash(cash), cb.clerical_fulfillment),
+                    None => continue,
+                };
+                let max_loan = free * LOAN_MAX_SINGLE_SHARE * fulfill;
+                let amt = need.min(max_loan);
+                if amt <= BANK_MIN_AMOUNT {
+                    continue;
+                }
+                let moved = firms[l_idx].release_good(coin, amt);
+                if moved <= 0.0 {
+                    continue;
+                }
+                if let Some(bf) = firms.iter_mut().find(|f| f.id == fid) {
+                    bf.receive_good(coin, moved);
+                }
+                if let Some(cb) = firms[l_idx].checking_bank_mut() {
+                    let mut loan = Loan::new(actor, moved, rate, LOAN_DEFAULT_TERM_DAYS);
+                    loan.kind = LoanKind::WorkingCapital;
+                    cb.loans.push(loan);
+                }
+                need -= moved;
+            }
+        }
+    }
+
+    // 7. Account fees (if set > 0), rate adjustment, and streaks.
+    let upkeep_cost = CheckingBank::overhead_for(0, 0, 0) * clerical_price;
+    let tiny_limit = upkeep_cost * factuals.config.finance.drop_tiny_upkeep_ratio;
+    for &b_idx in &cb_indices {
+        let cash = firms[b_idx].holding(coin);
+        let Some(cb) = firms[b_idx].checking_bank_mut() else { continue };
+        if cb.enabled && !cb.closing && cb.account_fee > BANK_MIN_AMOUNT {
+            let fee = cb.account_fee;
+            let actors: Vec<Actor> = cb.deposits.keys().copied().collect();
+            for actor in actors {
+                let charged = cb.debit_deposit(actor, fee);
+                if charged > 0.0 {
+                    cb.day_net += charged;
+                    cb.stats.fee_income += charged;
+                }
+            }
+        }
+        cb.adjust_rates(cash);
+        cb.age_days = cb.age_days.saturating_add(1);
+        cb.ema_profit = cb.ema_profit * 0.9 + cb.day_net * 0.1;
+        let book = cb.total_deposits() + cb.total_loans();
+        if book < BANK_MIN_AMOUNT {
+            cb.idle_days = cb.idle_days.saturating_add(1);
+        } else {
+            cb.idle_days = 0;
+        }
+        if cb.day_net < -BANK_MIN_AMOUNT {
+            cb.loss_days = cb.loss_days.saturating_add(1);
+        } else {
+            cb.loss_days = 0;
+        }
+        if cb.equity(cash) < BANK_VIABLE_CAPITAL {
+            cb.low_capital_days = cb.low_capital_days.saturating_add(1);
+        } else {
+            cb.low_capital_days = 0;
+        }
+        if cb.loans.is_empty() && book <= tiny_limit {
+            cb.tiny_days = cb.tiny_days.saturating_add(1);
+        } else {
+            cb.tiny_days = 0;
+        }
+    }
+
+    refresh_checking_caches(pops, firms);
+}
+
+/// # Pick Checking Bank
+///
+/// Chooses a healthy checking bank for [actor], preferring the player's chosen
+/// checking bank when applicable, otherwise keeping the actor's existing primary
+/// checking bank if healthy, otherwise picking deterministically by lowest fee
+/// and lowest firm id.
+fn pick_checking_bank(
+    actor: Actor,
+    current_bank: Option<usize>,
+    healthy_banks: &[usize],
+    firms: &[Firm],
+    market: &Market,
+) -> Option<usize> {
+    if market.player_banking.is_player_actor(actor) {
+        if let Some(pref) = market.player_banking.preferred_checking_bank {
+            if let Some(&idx) = healthy_banks.iter().find(|&&i| firms[i].id == pref) {
+                return Some(idx);
+            }
+        }
+    }
+    if let Some(cur) = current_bank {
+        if let Some(&idx) = healthy_banks.iter().find(|&&i| firms[i].id == cur) {
+            return Some(idx);
+        }
+    }
+    healthy_banks
+        .iter()
+        .copied()
+        .filter(|&i| Actor::Firm(firms[i].id) != actor)
+        .min_by(|&a, &b| {
+            let fa = firms[a].checking_bank().map(|c| c.transfer_fee + c.account_fee).unwrap_or(0.0);
+            let fb = firms[b].checking_bank().map(|c| c.transfer_fee + c.account_fee).unwrap_or(0.0);
+            fa.partial_cmp(&fb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(firms[a].id.cmp(&firms[b].id))
+        })
+}

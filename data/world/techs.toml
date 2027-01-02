@@ -88,6 +88,8 @@ features = [
   "econ_module:share_registry",
   "share_cap:*10",
   "share:active_trading",
+  # TESTING: checking bank unlocked at root; move back to tech 148 before release
+  "econ_module:checking_bank",
 ]
 
 [[techs]]
@@ -1469,3 +1471,14 @@ categories = ["bureaucracy"]
 cost = 3200
 parents = [146]
 features = ["share_registry:stage0"]
+
+[[techs]]
+id = 148
+name = "checking and fiduciary banking"
+description = "On-demand checking accounts, instant transfers, and daily interbank net settlement."
+categories = ["bureaucracy"]
+cost = 1200
+parents = [19, 21]
+# TESTING: checking bank unlocked at root; move back to tech 148 before release
+# Original features: ["econ_module:checking_bank", "gov:fiduciary_media", "law:min_reserve_ratio"]
+features = []

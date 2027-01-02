@@ -158,11 +158,27 @@ trait Stock {
     fn available(&self, good: usize) -> f64;
     /// Goods with unreserved stock, as `(good, units)`.
     fn stacks(&self) -> Vec<(usize, f64)>;
+
+    /// # Checking Available
+    ///
+    /// Primary checking balance spendable as [good] in [market], or 0.
+    fn checking_available(&self, good: usize, market: &Market) -> f64 {
+        let _ = (good, market);
+        0.0
+    }
 }
 
 impl Stock for Pop {
     fn actor(&self) -> Actor {
         Actor::Pop(self.id)
+    }
+
+    fn checking_available(&self, good: usize, market: &Market) -> f64 {
+        if market.principal() == Some(good) {
+            self.checking_balance().max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn available(&self, good: usize) -> f64 {
@@ -183,6 +199,14 @@ impl Stock for Pop {
 impl Stock for Firm {
     fn actor(&self) -> Actor {
         Actor::Firm(self.id)
+    }
+
+    fn checking_available(&self, good: usize, market: &Market) -> f64 {
+        if market.principal() == Some(good) {
+            self.checking_balance().max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn available(&self, good: usize) -> f64 {
@@ -1456,18 +1480,33 @@ fn pay_from_firm(
         if coin.units <= 0.0 {
             continue;
         }
-        {
-            let row = firm
-                .property
-                .get_mut(&coin.currency)
-                .expect("loose tender has a row");
-            row.spend_aged_first(coin.units);
-            row.quantity -= coin.units;
-            row.reserve = (row.reserve - coin.units).max(0.0);
+        let paid_checking = if let Some(bank_id) = firm.checking_bank_account() {
+            let paid = pay_via_checking(buyer, seller, coin.currency, coin.units, bank_id, pops, ctx);
+            if paid > 0.0 {
+                let rem_bal = (firm.checking_balance() - paid).max(0.0);
+                firm.set_checking_account(Some(bank_id), rem_bal);
+            }
+            paid
+        } else {
+            0.0
+        };
+        let cash_units = (coin.units - paid_checking).max(0.0);
+        if cash_units > 1e-9 {
+            let actual = if let Some(row) = firm.property.get_mut(&coin.currency) {
+                let take = cash_units.min(row.quantity.max(0.0));
+                row.spend_aged_first(take);
+                row.quantity -= take;
+                row.reserve = (row.reserve - take).max(0.0);
+                take
+            } else {
+                0.0
+            };
+            if actual > 0.0 {
+                reduce_offer_ctx(ctx, buyer, coin.currency, actual);
+                credit_good(pops, ctx, seller, coin.currency, actual, false);
+                raise_offer_ctx(ctx, seller, coin.currency, actual);
+            }
         }
-        reduce_offer_ctx(ctx, buyer, coin.currency, coin.units);
-        credit_good(pops, ctx, seller, coin.currency, coin.units, false);
-        raise_offer_ctx(ctx, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
         let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };
@@ -3921,7 +3960,7 @@ fn plan_payment(
         if left <= 1e-9 {
             break;
         }
-        let have = grid_down(stock.available(currency), CURRENCY_STEP);
+        let have = grid_down(stock.available(currency) + stock.checking_available(currency, market), CURRENCY_STEP);
         if have <= 0.0 {
             continue;
         }
@@ -3945,6 +3984,198 @@ fn plan_payment(
 ///
 /// Aged units leave before fresh. The buyer's offer falls with the coins.
 /// Coins received are listed on the seller and are not fresh.
+/// # Find Firm In Context
+///
+/// Looks up firm [id] in ctx.firms_before or ctx.firms_after.
+fn find_firm_in_ctx<'a>(ctx: &'a ShopCtx<'_>, id: usize) -> Option<&'a Firm> {
+    ctx.firms_before
+        .iter()
+        .find(|f| f.id == id)
+        .or_else(|| ctx.firms_after.iter().find(|f| f.id == id))
+}
+
+/// # Find Firm In Context Mut
+///
+/// Mutably looks up firm [id] in ctx.firms_before or ctx.firms_after.
+fn find_firm_in_ctx_mut<'a>(ctx: &'a mut ShopCtx<'_>, id: usize) -> Option<&'a mut Firm> {
+    if let Some(pos) = ctx.firms_before.iter().position(|f| f.id == id) {
+        return Some(&mut ctx.firms_before[pos]);
+    }
+    if let Some(pos) = ctx.firms_after.iter().position(|f| f.id == id) {
+        return Some(&mut ctx.firms_after[pos]);
+    }
+    None
+}
+
+/// # Pay Via Checking
+///
+/// Pays up to [want] of [currency] from [buyer]'s primary checking account at
+/// [buyer_bank_id] to [seller]. Bookkeeping layer over existing payments:
+/// same-bank transfers debit and credit instantly with no coin movement;
+/// cross-bank transfers debit and credit instantly and record a daily net
+/// settlement position; payments to recipients without checking transfer
+/// ordinary coin from the paying bank. Returns the amount paid from checking.
+fn pay_via_checking(
+    buyer: Actor,
+    seller: Actor,
+    currency: usize,
+    want: f64,
+    buyer_bank_id: usize,
+    pops: &mut [Pop],
+    ctx: &mut ShopCtx<'_>,
+) -> f64 {
+    if ctx.market.principal() != Some(currency) || want <= 1e-9 {
+        return 0.0;
+    }
+    let Some(bal) = find_firm_in_ctx(ctx, buyer_bank_id)
+        .and_then(|f| f.checking_bank())
+        .filter(|cb| cb.enabled && !cb.closing)
+        .map(|cb| cb.balance_of(buyer))
+    else {
+        return 0.0;
+    };
+    if bal <= 1e-9 {
+        return 0.0;
+    }
+
+    // Paying the checking bank host firm itself: debit deposit, coin stays in bank.
+    if seller == Actor::Firm(buyer_bank_id) {
+        let pay = want.min(bal);
+        if let Some(bank_firm) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
+            if let Some(cb) = bank_firm.checking_bank_mut() {
+                let debited = cb.debit_deposit(buyer, pay);
+                cb.transfers_today = cb.transfers_today.saturating_add(1);
+                cb.transfer_volume_today += debited;
+                return debited;
+            }
+        }
+        return 0.0;
+    }
+
+    let seller_bank_id = match seller {
+        Actor::Pop(pid) => pops.iter().find(|p| p.id == pid).and_then(|p| p.checking_bank()),
+        Actor::Firm(fid) => find_firm_in_ctx(ctx, fid).and_then(|f| f.checking_bank_account()),
+        _ => None,
+    };
+
+    // Case 1: Same checking bank — instant book transfer, coin stays in bank.
+    if seller_bank_id == Some(buyer_bank_id) {
+        let pay = want.min(bal);
+        let new_seller_bal = if let Some(bank_firm) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
+            if let Some(cb) = bank_firm.checking_bank_mut() {
+                let debited = cb.debit_deposit(buyer, pay);
+                cb.credit_deposit(seller, debited);
+                cb.transfers_today = cb.transfers_today.saturating_add(1);
+                cb.transfer_volume_today += debited;
+                Some((debited, cb.balance_of(seller)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((debited, sbal)) = new_seller_bal {
+            match seller {
+                Actor::Pop(pid) => {
+                    if let Some(p) = pops.iter_mut().find(|p| p.id == pid) {
+                        p.set_checking_account(Some(buyer_bank_id), sbal);
+                    }
+                }
+                Actor::Firm(fid) => {
+                    if let Some(f) = find_firm_in_ctx_mut(ctx, fid) {
+                        f.set_checking_account(Some(buyer_bank_id), sbal);
+                    }
+                }
+                _ => {}
+            }
+            return debited;
+        }
+        return 0.0;
+    }
+
+    // Case 2: Another open checking bank — instant credit + daily net settlement position.
+    if let Some(other_bank_id) = seller_bank_id {
+        let other_open = find_firm_in_ctx(ctx, other_bank_id)
+            .and_then(|f| f.checking_bank())
+            .is_some_and(|cb| cb.enabled && !cb.closing);
+        if other_open {
+            let pay = want.min(bal);
+            let debited = if let Some(payer_bank) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
+                if let Some(cb) = payer_bank.checking_bank_mut() {
+                    let d = cb.debit_deposit(buyer, pay);
+                    if d > 0.0 {
+                        *cb.net_due.entry(other_bank_id).or_insert(0.0) += d;
+                        cb.transfers_today = cb.transfers_today.saturating_add(1);
+                        cb.transfer_volume_today += d;
+                    }
+                    d
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            if debited > 0.0 {
+                let sbal = if let Some(payee_bank) = find_firm_in_ctx_mut(ctx, other_bank_id) {
+                    if let Some(cb) = payee_bank.checking_bank_mut() {
+                        cb.credit_deposit(seller, debited);
+                        cb.transfers_today = cb.transfers_today.saturating_add(1);
+                        cb.transfer_volume_today += debited;
+                        cb.balance_of(seller)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                match seller {
+                    Actor::Pop(pid) => {
+                        if let Some(p) = pops.iter_mut().find(|p| p.id == pid) {
+                            p.set_checking_account(Some(other_bank_id), sbal);
+                        }
+                    }
+                    Actor::Firm(fid) => {
+                        if let Some(f) = find_firm_in_ctx_mut(ctx, fid) {
+                            f.set_checking_account(Some(other_bank_id), sbal);
+                        }
+                    }
+                    _ => {}
+                }
+                return debited;
+            }
+            return 0.0;
+        }
+    }
+
+    // Case 3: Recipient without checking — paying bank transfers ordinary coin to recipient.
+    let bank_cash = find_firm_in_ctx(ctx, buyer_bank_id)
+        .map(|f| f.holding(currency).max(0.0))
+        .unwrap_or(0.0);
+    let pay = want.min(bal).min(bank_cash);
+    if pay <= 1e-9 {
+        return 0.0;
+    }
+    let moved = if let Some(payer_bank) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
+        let m = payer_bank.release_good(currency, pay);
+        if m > 0.0 {
+            if let Some(cb) = payer_bank.checking_bank_mut() {
+                cb.debit_deposit(buyer, m);
+                cb.transfers_today = cb.transfers_today.saturating_add(1);
+                cb.transfer_volume_today += m;
+            }
+        }
+        m
+    } else {
+        0.0
+    };
+    if moved > 0.0 {
+        reduce_offer_ctx(ctx, Actor::Firm(buyer_bank_id), currency, moved);
+        credit_good(pops, ctx, seller, currency, moved, false);
+        raise_offer_ctx(ctx, seller, currency, moved);
+    }
+    moved
+}
+
 fn pay_coins(
     pops: &mut [Pop], buyer_at: usize, seller: Actor, ctx: &mut ShopCtx<'_>, coins: &[Coin],
 ) {
@@ -3954,17 +4185,32 @@ fn pay_coins(
         if coin.units <= 0.0 {
             continue;
         }
-        {
-            let row = pops[buyer_at]
-                .property
-                .get_mut(&coin.currency)
-                .expect("loose tender has a row");
-            row.spend_aged_first(coin.units);
-            row.quantity -= coin.units;
+        let paid_checking = if let Some(bank_id) = pops[buyer_at].checking_bank() {
+            let paid = pay_via_checking(buyer, seller, coin.currency, coin.units, bank_id, pops, ctx);
+            if paid > 0.0 {
+                let rem_bal = (pops[buyer_at].checking_balance() - paid).max(0.0);
+                pops[buyer_at].set_checking_account(Some(bank_id), rem_bal);
+            }
+            paid
+        } else {
+            0.0
+        };
+        let cash_units = (coin.units - paid_checking).max(0.0);
+        if cash_units > 1e-9 {
+            let actual = if let Some(row) = pops[buyer_at].property.get_mut(&coin.currency) {
+                let take = cash_units.min(row.quantity.max(0.0));
+                row.spend_aged_first(take);
+                row.quantity -= take;
+                take
+            } else {
+                0.0
+            };
+            if actual > 0.0 {
+                reduce_offer_ctx(ctx, buyer, coin.currency, actual);
+                credit_good(pops, ctx, seller, coin.currency, actual, false);
+                raise_offer_ctx(ctx, seller, coin.currency, actual);
+            }
         }
-        reduce_offer_ctx(ctx, buyer, coin.currency, coin.units);
-        credit_good(pops, ctx, seller, coin.currency, coin.units, false);
-        raise_offer_ctx(ctx, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
         let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };

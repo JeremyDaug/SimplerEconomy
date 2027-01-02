@@ -55,6 +55,8 @@
 mod bank;
 mod bank_phase;
 mod bank_closure;
+mod checking_bank;
+mod checking_phase;
 mod module_rules;
 mod border_merchant;
 mod constants;
@@ -72,6 +74,8 @@ mod management_tests;
 #[cfg(test)]
 mod bank_tests;
 #[cfg(test)]
+mod checking_tests;
+#[cfg(test)]
 mod border_merchant_tests;
 #[cfg(test)]
 mod production_tests;
@@ -88,6 +92,16 @@ pub use investment::{
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
 pub use bank_closure::{bank_closure_pending, merge_bank_books, run_bank_closure};
+pub use checking_bank::{
+    CheckingBank, CheckingBankStats, InterbankObligation, CHECKING_BANK_FEATURE,
+    CHECKING_ACCOUNT_CLERICAL, CHECKING_BASE_CLERICAL, CHECKING_INTERBANK_SINGLE_LIMIT,
+    CHECKING_INTERBANK_SPREAD, CHECKING_INTERBANK_TERM_DAYS, CHECKING_INTERBANK_TOTAL_LIMIT,
+    CHECKING_LOAN_CLERICAL, CHECKING_TRANSFER_CLERICAL,
+};
+pub use checking_phase::{
+    is_troubled_checking_bank, refresh_checking_caches, run_checking_phase,
+    settle_checking_net_positions,
+};
 pub use module_rules::{can_add_module, try_add_module};
 pub use finance_labor::allocate_finance_labor;
 pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
@@ -119,16 +133,18 @@ pub enum EconomicModuleKind {
     DomesticMerchant,
     BorderMerchant,
     Bank,
+    CheckingBank,
     ShareRegistry,
 }
 
 impl EconomicModuleKind {
     /// Every module kind in UI display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Production,
         Self::DomesticMerchant,
         Self::BorderMerchant,
         Self::Bank,
+        Self::CheckingBank,
         Self::ShareRegistry,
     ];
 
@@ -141,6 +157,7 @@ impl EconomicModuleKind {
             Self::DomesticMerchant => "Domestic Merchant",
             Self::BorderMerchant => "Border Merchant",
             Self::Bank => "Savings Bank",
+            Self::CheckingBank => "Checking Bank",
             Self::ShareRegistry => "Share Registry",
         }
     }
@@ -154,6 +171,7 @@ impl EconomicModuleKind {
             Self::DomesticMerchant => "econ_module:domestic_merchant",
             Self::BorderMerchant => "econ_module:border_merchant",
             Self::Bank => "econ_module:bank",
+            Self::CheckingBank => CHECKING_BANK_FEATURE,
             Self::ShareRegistry => SHARE_REGISTRY_FEATURE,
         }
     }
@@ -168,6 +186,8 @@ pub enum EconomicModule {
     DomesticMerchant(DomesticMerchant),
     /// Deposit-taking and fractional-reserve lending on the home market.
     Bank(Bank),
+    /// On-demand checking accounts, instant transfers, and daily net settlement.
+    CheckingBank(CheckingBank),
     /// Trade across the border: imports and exports through the external
     /// market, run by the trade phase.
     BorderMerchant(BorderMerchant),
@@ -191,6 +211,13 @@ impl EconomicModule {
     /// A bank module with default rates and reserve ratio.
     pub fn new_bank() -> Self {
         Self::Bank(Bank::new())
+    }
+
+    /// # New Checking Bank
+    ///
+    /// A checking bank module with default rates, zero fees, and fiduciary off.
+    pub fn new_checking_bank() -> Self {
+        Self::CheckingBank(CheckingBank::new())
     }
 
     /// # New Border Merchant
@@ -231,6 +258,7 @@ impl EconomicModule {
             Self::DomesticMerchant(_) => EconomicModuleKind::DomesticMerchant,
             Self::BorderMerchant(_) => EconomicModuleKind::BorderMerchant,
             Self::Bank(_) => EconomicModuleKind::Bank,
+            Self::CheckingBank(_) => EconomicModuleKind::CheckingBank,
             Self::ShareRegistry(_) => EconomicModuleKind::ShareRegistry,
         }
     }
@@ -242,6 +270,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(_) => "domestic merchant",
             Self::Bank(_) => "bank",
+            Self::CheckingBank(_) => "checking bank",
             Self::BorderMerchant(m) if m.foreign => "foreign trader",
             Self::BorderMerchant(_) => "border merchant",
             Self::Production(_) => "production line",
@@ -284,6 +313,7 @@ impl EconomicModule {
                 b.idle_days,
                 b.loss_days,
             ),
+            Self::CheckingBank(cb) => cb.summary(),
             Self::BorderMerchant(m) => m.summary(),
             Self::Production(line) => line.summary(),
             Self::ShareRegistry(reg) => reg.summary(),
@@ -300,6 +330,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.day_net,
             Self::Bank(b) => b.day_net,
+            Self::CheckingBank(cb) => cb.day_net,
             Self::BorderMerchant(_) | Self::Production(_) => 0.0,
             Self::ShareRegistry(reg) => -reg.last_upkeep_coin,
         }
@@ -320,6 +351,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(_) => false,
             Self::Bank(b) => b.has_unsettled_obligations(),
+            Self::CheckingBank(cb) => cb.has_unsettled_obligations(),
             Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => false,
         }
     }
@@ -336,6 +368,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.should_close(),
             Self::Bank(b) => b.should_close(),
+            Self::CheckingBank(cb) => cb.should_close(),
             Self::BorderMerchant(m) => m.should_close(),
             Self::Production(line) => line.should_close(),
             Self::ShareRegistry(reg) => reg.should_close(),
@@ -355,6 +388,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.reserve_need(cash, market, factuals),
             Self::Bank(b) => b.reserve_need(cash),
+            Self::CheckingBank(cb) => cb.reserve_need(cash),
             Self::BorderMerchant(m) => m.reserve_need().min(cash),
             Self::Production(line) => line.reserve_need().min(cash),
             Self::ShareRegistry(reg) => reg.reserve_need(cash, market, factuals),
@@ -369,7 +403,7 @@ impl EconomicModule {
     pub fn trades_on_market(&self) -> bool {
         match self {
             Self::DomesticMerchant(_) => true,
-            Self::Bank(_) | Self::ShareRegistry(_) => true,
+            Self::Bank(_) | Self::CheckingBank(_) | Self::ShareRegistry(_) => true,
             Self::BorderMerchant(_) | Self::Production(_) => false,
         }
     }
@@ -382,7 +416,7 @@ impl EconomicModule {
     pub fn open_day(&mut self, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64) {
         match self {
             Self::DomesticMerchant(m) => m.open_day(market, factuals, held),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
         }
     }
 
@@ -392,7 +426,7 @@ impl EconomicModule {
     pub fn sale_plans(&self, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.sale_plans(market, factuals),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
         }
     }
 
@@ -409,7 +443,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.buy_orders(cash, market, factuals, supply),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
         }
     }
 
@@ -425,7 +459,7 @@ impl EconomicModule {
     ) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
         }
     }
 
@@ -438,7 +472,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals, held),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => Vec::new(),
         }
     }
 
@@ -449,7 +483,7 @@ impl EconomicModule {
     pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
         match self {
             Self::DomesticMerchant(m) => m.record_storage(service, units, paid),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
         }
     }
 
@@ -460,7 +494,7 @@ impl EconomicModule {
     pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
         match self {
             Self::DomesticMerchant(m) => m.track_capital(cash, market, factuals),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => {},
         }
     }
 
@@ -472,6 +506,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.record_buy(good, units, paid),
             Self::Bank(b) => b.record_overhead_buy(paid),
+            Self::CheckingBank(cb) => { cb.stats.clerical_spend += paid; cb.day_net -= paid; }
             Self::ShareRegistry(reg) => reg.record_overhead_buy(paid),
             Self::BorderMerchant(_) | Self::Production(_) => {},
         }
@@ -485,7 +520,7 @@ impl EconomicModule {
     pub fn close_day(&mut self, sold: &dyn Fn(usize) -> (f64, f64), market: &Market, factuals: &Factuals) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.close_day(sold, market, factuals),
-            Self::Bank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => 0.0,
+            Self::Bank(_) | Self::CheckingBank(_) | Self::BorderMerchant(_) | Self::Production(_) | Self::ShareRegistry(_) => 0.0,
         }
     }
 }

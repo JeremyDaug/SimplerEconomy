@@ -612,6 +612,10 @@ pub struct Firm {
     /// its owners, see [`Self::econ_reserve_need`], and winds down when all are
     /// closed, see [`Self::review_econ_modules`].
     pub econ_modules: Vec<crate::game::econ_module::EconomicModule>,
+    /// Cached primary checking bank firm id held by this firm as a customer.
+    checking_bank_id: Option<usize>,
+    /// Cached balance in this firm's primary checking account. Bookkeeping only.
+    checking_balance: f64,
     /// What last night's storage services did for this firm's stock, see
     /// [`Self::decay_goods_priced`]. Overwritten each night. Zero when the
     /// firm held no storage service or nothing for it to cover.
@@ -969,6 +973,8 @@ impl Firm {
             catch_up_order: HashMap::default(),
             chronic: HashMap::default(),
             econ_modules: Vec::new(),
+            checking_bank_id: None,
+            checking_balance: 0.0,
             storage_log: Default::default(),
             management: Default::default(),
         }
@@ -1462,12 +1468,22 @@ impl Firm {
             return;
         }
         for module in &mut self.econ_modules {
-            if let crate::game::econ_module::EconomicModule::Bank(bank) = module {
-                if bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
-                    bank.closing = true;
-                    bank.drop_requested = true;
-                    bank.enabled = false;
+            match module {
+                crate::game::econ_module::EconomicModule::Bank(bank) => {
+                    if bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
+                        bank.closing = true;
+                        bank.drop_requested = true;
+                        bank.enabled = false;
+                    }
                 }
+                crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
+                    if cb.should_close() && (cb.has_unsettled_obligations() || cb.closing) {
+                        cb.closing = true;
+                        cb.drop_requested = true;
+                        cb.enabled = false;
+                    }
+                }
+                _ => {}
             }
         }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
@@ -1477,6 +1493,9 @@ impl Firm {
             self.econ_modules.retain(|module| match module {
                 crate::game::econ_module::EconomicModule::Bank(bank) => {
                     module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations()
+                }
+                crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
+                    module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations()
                 }
                 _ => module.is_active() || module.has_unsettled_obligations(),
             });
@@ -1496,6 +1515,34 @@ impl Firm {
     /// Whether this firm has been marked dead.
     ///
     /// Returns [`Self::dead`].
+    /// # Checking Bank Account
+    ///
+    /// Firm id of this firm's cached primary checking bank as a depositor, if any.
+    pub fn checking_bank_account(&self) -> Option<usize> {
+        self.checking_bank_id
+    }
+
+    /// # Checking Balance
+    ///
+    /// Cached balance in this firm's primary checking account.
+    pub fn checking_balance(&self) -> f64 {
+        self.checking_balance
+    }
+
+    /// # Set Checking Account
+    ///
+    /// Updates the cached primary checking bank id and balance for this firm.
+    pub fn set_checking_account(&mut self, bank: Option<usize>, balance: f64) {
+        let bal = if balance.is_finite() { balance.max(0.0) } else { 0.0 };
+        if bal <= 0.0 {
+            self.checking_bank_id = None;
+            self.checking_balance = 0.0;
+        } else {
+            self.checking_bank_id = bank;
+            self.checking_balance = bal;
+        }
+    }
+
     pub fn is_dead(&self) -> bool {
         self.dead
     }

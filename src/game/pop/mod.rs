@@ -111,6 +111,10 @@ pub struct Pop {
     /// shopping. The coin itself stays inside the bank firm, so this is
     /// bookkeeping only and never adds to the money supply.
     bank_deposits: f64,
+    /// Primary checking bank firm id, cached from checking-bank books.
+    checking_bank: Option<usize>,
+    /// Cached primary checking account balance. Bookkeeping only; coin stays in the bank.
+    checking_balance: f64,
 
     /// Desires grouped by tier: 0 basic, 1 common, 2 luxury.
     pub desires: Vec<Vec<Desire>>,
@@ -400,6 +404,8 @@ impl Pop {
             savings: HashMap::default(),
             effective_savings: 0.0,
             bank_deposits: 0.0,
+            checking_bank: None,
+            checking_balance: 0.0,
             desires: vec![vec![]; 3],
             demographics: DemoRow {
                 household,
@@ -587,6 +593,8 @@ impl Pop {
         new.savings = HashMap::default();
         new.effective_savings = 0.0;
         new.bank_deposits = 0.0;
+        new.checking_bank = None;
+        new.checking_balance = 0.0;
         for &good in currencies.iter().chain(skills) {
             let moved = share * self.holding(good);
             if moved > 0.0 {
@@ -1104,6 +1112,34 @@ impl Pop {
     /// non-finite values store 0.
     pub fn set_bank_deposits(&mut self, value: f64) {
         self.bank_deposits = if value.is_finite() { value.max(0.0) } else { 0.0 };
+    }
+
+    /// # Checking Bank
+    ///
+    /// Firm id of this pop's cached primary checking bank, if any.
+    pub fn checking_bank(&self) -> Option<usize> {
+        self.checking_bank
+    }
+
+    /// # Checking Balance
+    ///
+    /// Cached balance in this pop's primary checking account.
+    pub fn checking_balance(&self) -> f64 {
+        self.checking_balance
+    }
+
+    /// # Set Checking Account
+    ///
+    /// Updates the cached primary checking bank id and balance for this pop.
+    pub fn set_checking_account(&mut self, bank: Option<usize>, balance: f64) {
+        let bal = if balance.is_finite() { balance.max(0.0) } else { 0.0 };
+        if bal <= 0.0 {
+            self.checking_bank = None;
+            self.checking_balance = 0.0;
+        } else {
+            self.checking_bank = bank;
+            self.checking_balance = bal;
+        }
     }
 
     /// # Set Effective Savings

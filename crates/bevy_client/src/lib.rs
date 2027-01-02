@@ -349,7 +349,8 @@ pub enum UiAction {
     /// Switch automatic and manual player banking.
     FinanceToggleMode,
     /// Select the bank row of a firm.
-    FinanceSelect(usize),
+    FinanceSelect(usize, bool),
+    FinanceKind(u8),
     /// Sort the Finance bank list by column.
     FinanceSort(usize),
     /// Filter the Finance bank list by status; 0 shows all.
@@ -1242,7 +1243,8 @@ fn on_button(
         | UiAction::ToggleFinance
         | UiAction::CloseFinance
         | UiAction::FinanceToggleMode
-        | UiAction::FinanceSelect(_)
+        | UiAction::FinanceSelect(_, _)
+        | UiAction::FinanceKind(_)
         | UiAction::FinanceSort(_)
         | UiAction::FinanceStatus(_)
         | UiAction::FinanceSearchFocus
@@ -3129,7 +3131,7 @@ fn on_finance_button(
     }
     let chosen_bank = snapshot.finance.as_ref().and_then(|f| finance::selected_bank(f, &finance))
         .filter(|b| b.condition != finance_bank_data::BankStatus::Closed)
-        .map(|b| b.firm);
+        .map(|b| (b.firm, b.is_checking));
     if !matches!(*action, UiAction::FinanceSearchFocus) && finance.search_focus {
         finance.search_focus = false;
     }
@@ -3139,11 +3141,16 @@ fn on_finance_button(
             let manual = !snapshot.finance.as_ref().is_some_and(|f| f.manual);
             bridge.send(SimCommand::Player(player_firm_data::PlayerAction::SetPlayerBankingMode { manual }));
         }
-        UiAction::FinanceSelect(bank_id) => {
-            if let Some(row) = snapshot.finance.as_ref().and_then(|f| f.banks.iter().find(|b| b.firm == bank_id)) {
+        UiAction::FinanceSelect(bank_id, is_checking) => {
+            if let Some(row) = snapshot.finance.as_ref().and_then(|f| f.banks.iter().find(|b| b.firm == bank_id && b.is_checking == is_checking)) {
                 finance.selected = Some(bank_id);
+                finance.selected_checking = is_checking;
                 if row.condition != finance_bank_data::BankStatus::Closed {
-                    bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id }));
+                    if is_checking {
+                        bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseCheckingBank { bank_id }));
+                    } else {
+                        bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id }));
+                    }
                 }
                 let now = time.elapsed_secs_f64();
                 let double = finance.last_row_click.is_some_and(|(id, at)| id == bank_id && now - at <= finance::BANK_DOUBLE_CLICK_SECS);
@@ -3155,6 +3162,7 @@ fn on_finance_button(
                 }
             }
         }
+        UiAction::FinanceKind(k) => finance.kind_filter = k,
         UiAction::FinanceSort(col) => finance.toggle_sort(col),
         UiAction::FinanceStatus(i) => {
             finance.status = match i {
@@ -3169,6 +3177,7 @@ fn on_finance_button(
         UiAction::FinanceClear => {
             finance.search.clear();
             finance.status = None;
+            finance.kind_filter = 0;
         }
         UiAction::FinanceTab(i) => {
             finance.tab = match i {
@@ -3178,33 +3187,63 @@ fn on_finance_button(
             };
         }
         UiAction::FinanceDepositPop => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: false, bank_id, share: 0.5 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingDeposit { firm_actor: false, bank_id, share: 0.5 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerDeposit { firm_actor: false, bank_id, share: 0.5 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::FinanceDepositFirm => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: true, bank_id, share: 0.5 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingDeposit { firm_actor: true, bank_id, share: 0.5 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerDeposit { firm_actor: true, bank_id, share: 0.5 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::FinanceWithdrawPop => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: false, bank_id, share: 0.5 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingWithdraw { firm_actor: false, bank_id, share: 0.5 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: false, bank_id, share: 0.5 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::FinanceWithdrawFirm => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: true, bank_id, share: 0.5 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingWithdraw { firm_actor: true, bank_id, share: 0.5 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: true, bank_id, share: 0.5 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::FinanceBorrowPop => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerBorrow { firm_actor: false, bank_id, share: 0.25 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingBorrow { firm_actor: false, bank_id, share: 0.25 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerBorrow { firm_actor: false, bank_id, share: 0.25 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::FinanceRepayPop => {
-            if let Some(bank_id) = chosen_bank() {
-                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerRepay { firm_actor: false, bank_id, share: 0.5 }));
+            if let Some((bank_id, is_checking)) = chosen_bank() {
+                let act = if is_checking {
+                    player_firm_data::PlayerAction::PlayerCheckingRepay { firm_actor: false, bank_id, share: 0.5 }
+                } else {
+                    player_firm_data::PlayerAction::PlayerRepay { firm_actor: false, bank_id, share: 0.5 }
+                };
+                bridge.send(SimCommand::Player(act));
             }
         }
         UiAction::ToggleFinance => {

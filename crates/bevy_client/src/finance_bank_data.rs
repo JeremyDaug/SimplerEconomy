@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use simpler_economy::game::actor::Actor;
-use simpler_economy::game::econ_module::{Bank, EconomicModule, BANK_MIN_AMOUNT};
+use simpler_economy::game::econ_module::{Bank, CheckingBank, EconomicModule, BANK_MIN_AMOUNT};
 use simpler_economy::game::firm::Firm;
 use simpler_economy::playstate::PlayState;
 
@@ -40,6 +40,7 @@ impl BankStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BankDaySample {
     pub firm: usize,
+    pub is_checking: bool,
     pub day: u64,
     pub deposits: f64,
     pub loans: f64,
@@ -74,6 +75,7 @@ pub struct KnownBank {
     pub hosted: bool,
     pub name: String,
     pub host: String,
+    pub is_checking: bool,
     /// The day the bank was found closed, with its last recorded books and age.
     pub closed: Option<(u64, BankDaySample, u32)>,
 }
@@ -113,7 +115,81 @@ pub struct BankHistory {
 /// Whether [firm] runs business modules other than its bank. A share
 /// registry alone does not make a dedicated bank a hosted one.
 pub fn is_hosted(firm: &Firm) -> bool {
-    firm.econ_modules.iter().any(|m| !matches!(m, EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_)))
+    firm.econ_modules.iter().any(|m| !matches!(m, EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_)))
+}
+
+
+/// # Checking Bank Names
+///
+/// Returns the display name and host firm label for a checking bank on [firm].
+pub fn checking_bank_names(firm: &Firm) -> (String, String) {
+    let host = format!("{} (#{})", firm.name, firm.id);
+    let name = format!("{} Checking Bank", firm.name);
+    (name, host)
+}
+
+/// # Sample Checking Bank
+///
+/// Reads the books of checking bank [cb], hosted by [firm], into a day sample.
+pub fn sample_checking_bank(state: &PlayState, firm: &Firm, cb: &CheckingBank) -> BankDaySample {
+    let cash = state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0);
+    let pop = state.player_pop.map(Actor::Pop);
+    let player_firm = state.player_firm.map(Actor::Firm);
+    let mut player_deposits = 0.0;
+    for actor in [pop, player_firm].into_iter().flatten() {
+        player_deposits += cb.balance_of(actor);
+    }
+    let mut loans = 0.0;
+    let mut arrears = 0.0;
+    let mut player_loans = 0.0;
+    for loan in &cb.loans {
+        let principal = loan.principal.max(0.0);
+        loans += principal;
+        if loan.arrears > 0 {
+            arrears += principal;
+        }
+        if Some(loan.borrower) == pop || Some(loan.borrower) == player_firm {
+            player_loans += principal;
+        }
+    }
+    BankDaySample {
+        firm: firm.id,
+        is_checking: true,
+        day: state.turn,
+        deposits: cb.total_deposits(),
+        loans,
+        cash,
+        required_reserves: cb.required_reserves(),
+        arrears,
+        deposit_rate: 0.0,
+        loan_rate: cb.loan_rate,
+        player_deposits,
+        player_loans,
+        loan_count: cb.loans.len() as u32,
+        healthy_banks: 0,
+        troubled_banks: 0,
+        closed_banks: 0,
+    }
+}
+
+/// # Checking Trouble Reasons
+///
+/// Every reason automatic player banking treats checking bank [cb] as troubled.
+pub fn checking_trouble_reasons(cb: &CheckingBank, cash: f64, arrears_ratio: f64) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !cb.enabled || cb.closing {
+        reasons.push("closed to new business".to_string());
+    }
+    if cash + BANK_MIN_AMOUNT < cb.required_reserves() {
+        reasons.push("reserves below checking deposits".to_string());
+    }
+    if cb.interbank_loans.iter().any(|o| o.overdue) {
+        reasons.push("overdue interbank settlement".to_string());
+    }
+    if cb.arrears_share() + 1e-12 >= arrears_ratio.max(0.0) && cb.arrears_share() > 0.0 {
+        reasons.push(format!("arrears {:.0}%", cb.arrears_share() * 100.0));
+    }
+    reasons
 }
 
 /// # Bank Names
@@ -152,6 +228,7 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
     }
     BankDaySample {
         firm: firm.id,
+        is_checking: false,
         day: state.turn,
         deposits: bank.total_deposits(),
         loans,
@@ -226,7 +303,11 @@ impl BankDay {
     ///
     /// Returns the sample of bank [firm] on this day, if recorded.
     fn get(&self, firm: usize) -> Option<&BankDaySample> {
-        self.samples.binary_search_by_key(&firm, |s| s.firm).ok().map(|i| &self.samples[i])
+        self.samples.iter().find(|s| s.firm == firm && !s.is_checking).or_else(|| self.samples.iter().find(|s| s.firm == firm))
+    }
+
+    fn get_kind(&self, firm: usize, is_checking: bool) -> Option<&BankDaySample> {
+        self.samples.iter().find(|s| s.firm == firm && s.is_checking == is_checking)
     }
 }
 
@@ -255,21 +336,35 @@ impl BankHistory {
             if firm.is_dead() {
                 continue;
             }
-            let Some(bank) = firm.bank() else { continue };
-            let mut sample = sample_bank(state, firm, bank);
-            let cash = sample.cash;
             let ratio = state.factuals.config.finance.troubled_arrears_ratio;
-            if trouble_reasons(bank, cash, ratio).is_empty() {
-                sample.healthy_banks = 1;
-            } else {
-                sample.troubled_banks = 1;
+            if let Some(bank) = firm.bank() {
+                let mut sample = sample_bank(state, firm, bank);
+                let cash = sample.cash;
+                if trouble_reasons(bank, cash, ratio).is_empty() {
+                    sample.healthy_banks = 1;
+                } else {
+                    sample.troubled_banks = 1;
+                }
+                samples.push(sample);
+                if !changed && identity_changed(self.known.get(&firm.id), firm) {
+                    changed = true;
+                }
             }
-            samples.push(sample);
-            if !changed && identity_changed(self.known.get(&firm.id), firm) {
-                changed = true;
+            if let Some(cb) = firm.checking_bank() {
+                let mut sample = sample_checking_bank(state, firm, cb);
+                let cash = sample.cash;
+                if checking_trouble_reasons(cb, cash, ratio).is_empty() {
+                    sample.healthy_banks = 1;
+                } else {
+                    sample.troubled_banks = 1;
+                }
+                samples.push(sample);
+                if !changed && firm.bank().is_none() && identity_changed(self.known.get(&firm.id), firm) {
+                    changed = true;
+                }
             }
         }
-        samples.sort_unstable_by_key(|s| s.firm);
+        samples.sort_unstable_by_key(|s| (s.firm, s.is_checking));
         let today = BankDay { day, samples };
         // The identity map is copied only when a bank opens, closes, or changes name.
         let gone: Vec<usize> = self
@@ -286,11 +381,17 @@ impl BankHistory {
                     let Some(firm) = state.actors.firms.get(&sample.firm) else { continue };
                     if identity_changed(known.get(&sample.firm), firm) {
                         let (name, host) = bank_names(firm);
+                        let (name, host) = if sample.is_checking && firm.bank().is_none() {
+                            checking_bank_names(firm)
+                        } else {
+                            (name, host)
+                        };
                         known.insert(sample.firm, KnownBank {
                             firm_name: firm.name.clone(),
                             hosted: is_hosted(firm),
                             name,
                             host,
+                            is_checking: sample.is_checking && firm.bank().is_none(),
                             closed: None,
                         });
                     }
@@ -372,6 +473,13 @@ impl BankHistory {
     /// the history window long.
     pub fn series(&self, firm: usize) -> Vec<BankDaySample> {
         self.days.iter().filter_map(|d| d.get(firm).copied()).collect()
+    }
+
+    /// # Series For
+    ///
+    /// Returns the recorded samples for bank [firm] of kind [is_checking].
+    pub fn series_for(&self, firm: usize, is_checking: bool) -> Vec<BankDaySample> {
+        self.days.iter().filter_map(|d| d.get_kind(firm, is_checking).copied()).collect()
     }
 
 
