@@ -513,6 +513,12 @@ pub struct BankModuleSnapshot {
     pub fulfillment: f64,
     pub deposits_list: Vec<(String, f64)>,
     pub loans_list: Vec<(String, f64, f64, u32)>,
+    /// Coin the host firm holds.
+    pub cash: f64,
+    /// Cash divided by deposits, or 0 when there are no deposits.
+    pub reserve_held: f64,
+    /// Reasons this bank is troubled, empty when healthy.
+    pub reasons: Vec<String>,
 }
 
 /// # Share Registry Snapshot
@@ -650,6 +656,8 @@ pub struct FirmScreenSnapshot {
     pub goods: Vec<FirmGoodRow>,
     pub budget: FirmBudgetSnapshot,
     pub visual: Vec<FirmVisualDay>,
+    /// Whether the player uses manual savings banking as a depositor and borrower.
+    pub banking_manual: bool,
 }
 
 fn good_name(state: &PlayState, good: usize) -> String {
@@ -958,6 +966,17 @@ pub fn capture_firm_screen(
                         fulfillment: bk.fulfillment,
                         deposits_list,
                         loans_list,
+                        cash: state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0),
+                        reserve_held: {
+                            let deposits = bk.total_deposits();
+                            let cash = state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0);
+                            if deposits > 0.0 { cash / deposits } else { 0.0 }
+                        },
+                        reasons: crate::finance_bank_data::trouble_reasons(
+                            bk,
+                            state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0),
+                            state.factuals.config.finance.troubled_arrears_ratio,
+                        ),
                     }),
                 });
             }
@@ -1214,6 +1233,7 @@ pub fn capture_firm_screen(
         goods,
         budget,
         visual: history.visual.get(&firm.id).cloned().unwrap_or_default(),
+        banking_manual: state.market.player_banking.manual,
     })
 }
 

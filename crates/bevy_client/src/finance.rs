@@ -32,7 +32,7 @@ const CHART_H: usize = 136;
 const M: (f32, f32, f32, f32) = (6.0, 6.0, 8.0, 8.0);
 
 /// Bank list columns: title, relative width, numeric, hover explanation.
-pub const BANK_COLUMNS: [(&str, f32, bool, &str); 13] = [
+pub const BANK_COLUMNS: [(&str, f32, bool, &str); 14] = [
     ("Bank", 180.0, false, "The savings bank. A bank run as a module of another firm is named after that firm. Click a row to select the bank for charts and banking actions."),
     ("Host firm", 112.0, false, "The firm whose books hold this bank module, with the firm's id."),
     ("Status", 165.0, false, "Healthy, troubled with every reason, or closed. Automatic banking avoids troubled banks: closed to new business, queued withdrawals, cash below required reserves, or arrears at or above the configured share. Closed banks remain listed while their history is kept."),
@@ -41,6 +41,7 @@ pub const BANK_COLUMNS: [(&str, f32, bool, &str); 13] = [
     ("Loan rate", 66.0, true, "Base interest the bank charges on loans, per day."),
     ("Deposits", 66.0, true, "Coin owed to all depositors of this bank."),
     ("Loans", 64.0, true, "Outstanding loan principal owed to this bank by its borrowers."),
+    ("# loans", 52.0, true, "Number of outstanding loans this bank has made. The recent loans list below names who borrowed."),
     ("Arrears", 62.0, true, "Share of outstanding loan principal that is behind on payments."),
     ("Cash", 62.0, true, "Coin the host firm holds now, available for withdrawals and lending."),
     ("Age", 44.0, true, "Days the host firm has operated since it opened."),
@@ -199,11 +200,12 @@ fn numeric(row: &FinanceBankRow, col: usize) -> f64 {
         5 => row.loan_rate,
         6 => row.deposits,
         7 => row.loans,
-        8 => row.arrears_share,
-        9 => row.cash,
-        10 => row.age as f64,
-        11 => row.player_deposits,
-        12 => row.player_loans,
+        8 => row.loan_count as f64,
+        9 => row.arrears_share,
+        10 => row.cash,
+        11 => row.age as f64,
+        12 => row.player_deposits,
+        13 => row.player_loans,
         _ => 0.0,
     }
 }
@@ -276,6 +278,7 @@ fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
         format!("{:.3}%", clean(row.loan_rate) * 100.0),
         fmt_coin(row.deposits),
         fmt_coin(row.loans),
+        format!("{}", row.loan_count),
         fmt_pct(row.arrears_share),
         fmt_coin(row.cash),
         format!("{}", row.age),
@@ -428,6 +431,67 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
         });
 }
 
+
+/// # Spawn Recent Loans
+///
+/// Lists loans originated in the history window, newest first: day,
+/// borrower, bank, amount, rate, and term.
+fn spawn_recent_loans(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot) {
+    p.spawn((label("Recent loans", 16.0, INK), Node { margin: UiRect::top(px(6)), flex_shrink: 0.0, ..default() }));
+    p.spawn(label("Loans originated in the kept history, newest first. A loan that has been fully repaid stays listed until its day leaves the window.", 12.0, MUTED));
+    if f.recent_loans.is_empty() {
+        p.spawn(label("No loans were originated in the kept history.", 13.0, MUTED));
+        return;
+    }
+    let header = ["Day", "Borrower", "Bank", "Amount", "Rate", "Term"];
+    p.spawn(Node { width: Val::Percent(100.0), flex_shrink: 0.0, border: UiRect::bottom(px(1)), ..default() })
+        .insert(BorderColor::all(hex(INK)))
+        .with_children(|row| {
+            for (i, title) in header.iter().enumerate() {
+                row.spawn(loan_cell(i)).with_child(label(*title, 12.0, INK));
+            }
+        });
+    for (i, loan) in f.recent_loans.iter().take(12).enumerate() {
+        let bank = f.banks.iter().find(|b| b.firm == loan.bank).map(|b| b.name.clone()).unwrap_or_else(|| format!("Bank {}", loan.bank));
+        let cells = [
+            format!("{}", loan.day),
+            loan.borrower.clone(),
+            bank,
+            fmt_coin(loan.amount),
+            format!("{:.2}%/day", clean(loan.rate) * 100.0),
+            format!("{} days", loan.term_days),
+        ];
+        p.spawn((
+            Node { width: Val::Percent(100.0), flex_shrink: 0.0, padding: UiRect::vertical(px(2)), ..default() },
+            BackgroundColor(hex(if i % 2 == 0 { CREAM } else { ROW_ALT })),
+        ))
+        .with_children(|row| {
+            for (c, value) in cells.into_iter().enumerate() {
+                row.spawn(loan_cell(c)).with_child(label(value, 12.0, INK));
+            }
+        });
+    }
+    if f.recent_loans.len() > 12 {
+        p.spawn(label(format!("{} earlier loans in the window are not shown.", f.recent_loans.len() - 12), 12.0, MUTED));
+    }
+}
+
+/// # Loan Cell
+///
+/// Column node for the recent loans list.
+fn loan_cell(col: usize) -> Node {
+    let grow = [40.0, 160.0, 180.0, 70.0, 80.0, 60.0][col];
+    Node {
+        flex_grow: grow,
+        flex_shrink: 1.0,
+        flex_basis: px(0),
+        min_width: px(0),
+        padding: UiRect::horizontal(px(4)),
+        justify_content: if col >= 3 { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+        ..default()
+    }
+}
+
 /// # Spawn Controls
 ///
 /// Spawns the player banking controls for the selected bank under [p].
@@ -575,8 +639,9 @@ fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: 
 
 /// # Spawn Chart View
 ///
-/// Spawns the full-width account charts of the selected bank under [p],
-/// followed by the banking controls.
+/// Spawns the account charts of the selected bank under [p], two columns
+/// of about half the screen width, followed by recent loans and the
+/// banking controls.
 fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState, charts: Vec<RenderedChart>) {
     let Some(bank) = selected_bank(f, state) else {
         p.spawn(label("No savings bank to chart.", 13.0, MUTED));
@@ -589,8 +654,11 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
         _ => "No history recorded yet.".into(),
     };
     p.spawn(label(format!("Host firm: {}. {}. {span}", bank.host, bank.status), 12.0, MUTED));
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
+        .with_children(|grid| {
     for RenderedChart { title, lines, percent, image, bounds } in charts {
-        p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(100.0), ..default() })
+        let p = &mut *grid;
+        p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(49.0), ..default() })
             .insert(BorderColor::all(hex(INK)))
             .with_children(|chart| {
                 chart.spawn(toolbar()).with_children(|head| {
@@ -632,6 +700,8 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
                 });
             });
     }
+        });
+    spawn_recent_loans(p, f);
     spawn_controls(p, f, state);
 }
 
@@ -818,6 +888,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
                 commands.entity(entity).with_children(move |p| {
                     if v2.tab == FinanceTab::Banks {
                         spawn_bank_list(p, &f2, &v2);
+                        spawn_recent_loans(p, &f2);
                         spawn_controls(p, &f2, &v2);
                     } else {
                         spawn_overview(p, &f2);
@@ -1030,10 +1101,10 @@ mod tests {
             row(3, "Mill Savings Bank", "Mill (#3)", 20.0, BankStatus::Closed),
         ];
         let mut state = FinanceState::default();
-        state.toggle_sort(9);
+        state.toggle_sort(10);
         let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
         assert_eq!(ids, [2, 3, 1]);
-        state.toggle_sort(9);
+        state.toggle_sort(10);
         let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
         assert_eq!(ids, [1, 3, 2]);
         state.search = "BAKERY".into();

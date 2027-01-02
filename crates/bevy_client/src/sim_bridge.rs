@@ -1558,7 +1558,11 @@ impl SimSnapshot {
             stock: None,
             finance_history: previous
                 .filter(|p| state.turn == p.day && p.finance_history.last_day() == Some(state.turn))
-                .map(|p| std::sync::Arc::clone(&p.finance_history))
+                .map(|p| {
+                    let mut history = (*p.finance_history).clone();
+                    history.refresh_loans(state);
+                    std::sync::Arc::new(history)
+                })
                 .unwrap_or_else(|| {
                     let mut history = previous
                         .filter(|p| state.turn >= p.day)

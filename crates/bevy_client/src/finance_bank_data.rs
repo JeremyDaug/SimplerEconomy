@@ -48,6 +48,8 @@ pub struct BankDaySample {
     pub loan_rate: f64,
     pub player_deposits: f64,
     pub player_loans: f64,
+    /// Number of outstanding loans on the bank's books.
+    pub loan_count: u32,
 }
 
 /// All banks' samples for one day, sorted by firm id.
@@ -68,11 +70,34 @@ pub struct KnownBank {
     pub closed: Option<(u64, BankDaySample, u32)>,
 }
 
+/// One loan a bank originated, kept while its day is in the history window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoanRecord {
+    /// Day the loan was originated.
+    pub day: u64,
+    /// Firm that hosts the lending bank.
+    pub bank: usize,
+    pub borrower: String,
+    /// Principal lent.
+    pub amount: f64,
+    /// Daily interest rate.
+    pub rate: f64,
+    pub term_days: u32,
+}
+
+/// Loans originated on one day, shared between snapshots.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct LoanDay {
+    day: u64,
+    loans: Vec<LoanRecord>,
+}
+
 /// Bounded history of every bank.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BankHistory {
     days: VecDeque<Arc<BankDay>>,
     known: Arc<BTreeMap<usize, KnownBank>>,
+    loans: VecDeque<Arc<LoanDay>>,
 }
 
 /// # Is Hosted
@@ -129,6 +154,36 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
         loan_rate: bank.loan_rate,
         player_deposits,
         player_loans,
+        loan_count: bank.loans.len() as u32,
+    }
+}
+
+/// # Borrower Label
+///
+/// Display name of loan [borrower] in [state].
+fn borrower_label(state: &PlayState, borrower: Actor) -> String {
+    match borrower {
+        Actor::Pop(id) if state.player_pop == Some(id) => format!("Your pop ({id})"),
+        Actor::Pop(id) => format!("Pop {id}"),
+        Actor::Firm(id) if state.player_firm == Some(id) => state
+            .actors
+            .firms
+            .get(&id)
+            .map(|f| format!("Your firm: {}", f.name))
+            .unwrap_or_else(|| format!("Your firm ({id})")),
+        Actor::Firm(id) => state
+            .actors
+            .firms
+            .get(&id)
+            .map(|f| format!("{} ({id})", f.name))
+            .unwrap_or_else(|| format!("Firm {id}")),
+        Actor::Nation(id) => state
+            .actors
+            .nations
+            .get(&id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| format!("Government {id}")),
+        Actor::Institution(id) => format!("Institution {id}"),
     }
 }
 
@@ -233,6 +288,7 @@ impl BankHistory {
             }
         }
         self.days.push_back(Arc::new(today));
+        self.record_loans(state, keep);
         while self.days.len() > keep.max(1) {
             self.days.pop_front();
         }
@@ -240,6 +296,55 @@ impl BankHistory {
         if self.known.values().any(|k| k.closed.is_some_and(|(d, _, _)| d < first)) {
             Arc::make_mut(&mut self.known).retain(|_, k| k.closed.is_none_or(|(d, _, _)| d >= first));
         }
+    }
+
+    /// # Record Loans
+    ///
+    /// Records loans originated today: outstanding loans whose age is 0.
+    /// Loans are aged before new loans are made, so age 0 means originated
+    /// today. Keeps only days still in the window.
+    pub fn record_loans(&mut self, state: &PlayState, keep: usize) {
+        let day = state.turn;
+        let mut loans = Vec::new();
+        for firm in state.actors.firms.values() {
+            if firm.is_dead() {
+                continue;
+            }
+            let Some(bank) = firm.bank() else { continue };
+            for loan in &bank.loans {
+                if loan.age != 0 || loan.principal <= 0.0 {
+                    continue;
+                }
+                loans.push(LoanRecord {
+                    day,
+                    bank: firm.id,
+                    borrower: borrower_label(state, loan.borrower),
+                    amount: loan.principal,
+                    rate: loan.rate,
+                    term_days: loan.term_days,
+                });
+            }
+        }
+        if self.loans.back().is_some_and(|d| d.day == day) {
+            // A later capture on the same day can include loans the player
+            // originated while paused. Replace today's list.
+            self.loans.pop_back();
+        }
+        self.loans.push_back(Arc::new(LoanDay { day, loans }));
+        while self.loans.len() > keep.max(1) {
+            self.loans.pop_front();
+        }
+    }
+
+    /// # Recent Loans
+    ///
+    /// Loans originated in the history window, newest day first.
+    pub fn recent_loans(&self) -> Vec<LoanRecord> {
+        let mut out = Vec::new();
+        for day in self.loans.iter().rev() {
+            out.extend(day.loans.iter().cloned());
+        }
+        out
     }
 
     /// # Series

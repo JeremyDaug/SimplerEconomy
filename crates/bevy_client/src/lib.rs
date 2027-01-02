@@ -484,7 +484,7 @@ pub fn build_app() -> App {
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_process_search, stock_market::type_search, stock_market::leave_search, stock_market::scroll_stock_market, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_bank_rate, player_firm::type_process_search, stock_market::type_search, stock_market::leave_search, stock_market::scroll_stock_market, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -1313,7 +1313,7 @@ fn handle_keys(
     } else {
         primary_windows.iter().any(|w| w.focused)
     };
-    let typing = (player_firm.search_typing() && firm_focused) || search_focus.0 != stock_market::SearchTarget::None || (screens.finance.open && screens.finance.search_focus);
+    let typing = (player_firm.search_typing() && firm_focused) || player_firm.rate_input_focus.is_some() || search_focus.0 != stock_market::SearchTarget::None || (screens.finance.open && screens.finance.search_focus);
     // View shortcuts apply only while a game is running.
     if !playing {
         return;

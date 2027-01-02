@@ -42,6 +42,8 @@ pub struct FinanceBankRow {
     pub age: u32,
     pub player_deposits: f64,
     pub player_loans: f64,
+    /// Outstanding loans on this bank.
+    pub loan_count: u32,
 }
 
 /// Player cash, savings deposits and loans.
@@ -80,6 +82,8 @@ pub struct FinanceScreenSnapshot {
     pub preferred_bank: Option<usize>,
     /// Shared daily history of every bank, for the selected bank's charts.
     pub bank_history: crate::finance_bank_data::BankHistory,
+    /// Loans originated in the history window, newest first.
+    pub recent_loans: Vec<crate::finance_bank_data::LoanRecord>,
 }
 
 /// Bounded daily finance history.
@@ -112,6 +116,15 @@ impl FinanceHistory {
         while self.days.len() > keep {
             self.days.pop_front();
         }
+    }
+
+    /// # Refresh Loans
+    ///
+    /// Updates today's originated-loan list after a later capture on the
+    /// same day, without adding another daily sample.
+    pub fn refresh_loans(&mut self, state: &PlayState) {
+        let keep = state.factuals.config.finance.history_days.clamp(1, 200) as usize;
+        self.banks.record_loans(state, keep);
     }
 
     /// # Last Day
@@ -155,10 +168,12 @@ impl FinanceHistory {
                 condition: crate::finance_bank_data::BankStatus::Closed,
                 reasons: vec![format!("{reason} (day {closed_day})")],
                 age,
+                loan_count: last.loan_count,
                 ..Default::default()
             });
         }
         snap.banks.sort_by_key(|b| b.firm);
+        snap.recent_loans = self.banks.recent_loans();
         snap.bank_history = self.banks.clone();
         snap
     }
@@ -252,6 +267,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             age: firm.age,
             player_deposits,
             player_loans,
+            loan_count: bank.loans.len() as u32,
         });
     }
     let accounts = player_accounts(state, coin);
@@ -274,6 +290,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         history: Arc::new(Vec::new()),
         manual: state.market.player_banking.manual,
         bank_history: Default::default(),
+        recent_loans: Vec::new(),
         preferred_bank: state.market.player_banking.preferred_bank,
     }
 }
