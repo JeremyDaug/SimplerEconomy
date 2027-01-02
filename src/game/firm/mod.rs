@@ -1463,11 +1463,31 @@ impl Firm {
         }
         for module in &mut self.econ_modules {
             if let crate::game::econ_module::EconomicModule::Bank(bank) = module {
-                if bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
+                if !bank.is_closed() && bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
                     bank.closing = true;
                     bank.drop_requested = true;
                     bank.enabled = false;
                 }
+            }
+        }
+        // An empty bank that review closes ends here; release its cash shield.
+        for i in 0..self.econ_modules.len() {
+            let should_close = self.econ_modules[i].should_close();
+            let crate::game::econ_module::EconomicModule::Bank(bank) = &self.econ_modules[i] else { continue };
+            if !should_close || bank.closing || bank.is_closed() || bank.has_unsettled_obligations()
+                || bank.total_pending_withdrawals() > crate::game::econ_module::BANK_MIN_AMOUNT {
+                continue;
+            }
+            let other_business = self.econ_modules.iter().any(|m| match m {
+                crate::game::econ_module::EconomicModule::Bank(_) | crate::game::econ_module::EconomicModule::ShareRegistry(_) => false,
+                _ => m.is_active(),
+            });
+            if let crate::game::econ_module::EconomicModule::Bank(bank) = &mut self.econ_modules[i] {
+                bank.enabled = false;
+                bank.closed_on = Some(u64::MAX);
+            }
+            if !other_business {
+                self.dead = true;
             }
         }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
@@ -1485,7 +1505,7 @@ impl Firm {
         }
         self.econ_modules.retain(|module| match module {
             crate::game::econ_module::EconomicModule::Bank(bank) => {
-                module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations()
+                module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations() || bank.is_closed()
             }
             _ => module.is_active() || module.has_unsettled_obligations(),
         });

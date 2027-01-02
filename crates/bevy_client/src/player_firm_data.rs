@@ -517,9 +517,6 @@ pub struct BankModuleSnapshot {
     pub day_net: f64,
     pub ema_profit: f64,
     pub fulfillment: f64,
-    pub deposits_list: Vec<(String, f64)>,
-    /// Borrower, principal, rate, term, days remaining, and days in arrears.
-    pub loans_list: Vec<(String, f64, f64, u32, u32, u32)>,
     /// Whether this bank sets its rates with the AI rate logic.
     pub rates_auto: bool,
     /// Coin the host firm holds.
@@ -667,6 +664,10 @@ pub struct FirmScreenSnapshot {
     pub visual: Vec<FirmVisualDay>,
     /// Whether the player uses manual savings banking as a depositor and borrower.
     pub banking_manual: bool,
+    /// Whether the player controls this firm.
+    pub player_controlled: bool,
+    /// Recent loans and deposits of this firm's bank.
+    pub recent_bank_accounts: crate::finance_bank_data::RecentBankAccounts,
 }
 
 fn good_name(state: &PlayState, good: usize) -> String {
@@ -942,17 +943,6 @@ pub fn capture_firm_screen(
                     bk.reserve_ratio * 100.0,
                     bk.day_net
                 );
-                let deposits_list = bk
-                    .deposits
-                    .iter()
-                    .filter(|(_, v)| **v > 1e-6)
-                    .map(|(&a, &v)| (actor_label(state, a), v))
-                    .collect();
-                let loans_list = bk
-                    .loans
-                    .iter()
-                    .map(|l| (actor_label(state, l.borrower), l.principal, l.rate, l.term_days, l.term_days.saturating_sub(l.age), l.arrears))
-                    .collect();
                 modules.push(ModuleRowSnapshot {
                     module_index: idx,
                     kind: EconomicModuleKind::Bank,
@@ -973,8 +963,6 @@ pub fn capture_firm_screen(
                         day_net: bk.day_net,
                         ema_profit: bk.ema_profit,
                         fulfillment: bk.fulfillment,
-                        deposits_list,
-                        loans_list,
                         rates_auto: bk.rates_auto,
                         cash: state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0),
                         reserve_held: {
@@ -1244,6 +1232,8 @@ pub fn capture_firm_screen(
         budget,
         visual: history.visual.get(&firm.id).cloned().unwrap_or_default(),
         banking_manual: state.market.player_banking.manual,
+        player_controlled: firm.is_controlled() || state.player_firm == Some(firm.id),
+        recent_bank_accounts: Default::default(),
     })
 }
 
@@ -1328,7 +1318,11 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     return true;
                 }
             }
-            firm.econ_modules.remove(*module_index);
+            let removed = firm.econ_modules.remove(*module_index);
+            if let (EconomicModule::Bank(bank), Some(coin)) = (removed, state.market.principal()) {
+                let shield = bank.reserve_need(firm.holding(coin));
+                simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
+            }
             true
         }
         PlayerAction::SetProduction { firm_id, module_index, process, target, optional_inputs } => {

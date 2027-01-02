@@ -3,7 +3,7 @@
 use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
-use crate::game::econ_module::{EconomicModule, BANK_MIN_AMOUNT};
+use crate::game::econ_module::{Bank, EconomicModule, BANK_MIN_AMOUNT};
 use crate::game::firm::Firm;
 use crate::game::market::Market;
 use crate::game::pop::Pop;
@@ -28,8 +28,33 @@ pub fn run_bank_closure(
     for id in &ids {
         let Some(firm) = firms.get_mut(id) else { continue };
         let dead = firm.is_dead();
+        // Review closes empty banks without knowing the day; stamp that day now.
+        if firm.bank().is_some_and(|b| b.closed_on == Some(u64::MAX)) {
+            let cash = firm.holding(coin);
+            if let Some(bank) = firm.bank_mut() {
+                bank.closed_on = Some(turn);
+            }
+            // The former shield of an empty bank.
+            let shield = Bank::new().reserve_need(cash);
+            let stored = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+            free_bank_reserve(firm, coin, shield);
+            let others = firm.econ_reserve_need(market, factuals);
+            if let Some(row) = firm.property.get_mut(&coin) {
+                row.reserve = row.reserve.max(stored.min(others));
+            }
+        }
+        let expired = firm.bank().is_some_and(|b| {
+            b.is_closed() && b.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+        });
+        if expired {
+            firm.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
+            if !host_survives(firm) {
+                firm.dead = true;
+            }
+            continue;
+        }
         let Some(bank) = firm.bank_mut() else { continue };
-        if bank.closing {
+        if bank.closing || bank.is_closed() {
             continue;
         }
         let books = bank.total_deposits() >= BANK_MIN_AMOUNT || !bank.loans.is_empty() || bank.total_pending_withdrawals() > BANK_MIN_AMOUNT;
@@ -95,17 +120,80 @@ fn step_closure(
         b.loans.is_empty() && b.total_deposits() < BANK_MIN_AMOUNT && b.total_pending_withdrawals() <= BANK_MIN_AMOUNT
     });
     if done {
-        let drop = firms.get(&id).is_some_and(|f| !f.is_dead() && f.bank().is_some_and(|b| b.drop_requested));
-        if drop {
-            if let Some(firm) = firms.get_mut(&id) {
-                firm.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
-            }
-        } else if let Some(bank) = firms.get_mut(&id).and_then(|f| f.bank_mut()) {
-            bank.closing = false;
-            bank.enabled = false;
-        }
+        finalize_closure(coin, turn, id, market, factuals, firms);
     }
 }
+
+/// Days a finalized closed bank stays on the bank list before it is removed.
+pub const CLOSED_BANK_GRACE_DAYS: u64 = 30;
+
+/// # Host Survives
+///
+/// Whether [firm] is alive and runs another active business besides its
+/// bank. A share registry alone is not a business.
+fn host_survives(firm: &Firm) -> bool {
+    !firm.is_dead() && firm.econ_modules.iter().any(|m| match m {
+        EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_) => false,
+        _ => m.is_active(),
+    })
+}
+
+/// # Free Bank Reserve
+///
+/// Clears the earmark of a bank that stopped operating from [firm]'s coin,
+/// leaving the coin itself where it is and preserving the reserve of the
+/// firm's other modules. [shield] is the bank's former reserve.
+pub(crate) fn free_bank_reserve(firm: &mut Firm, coin: usize, shield: f64) {
+    if let Some(row) = firm.property.get_mut(&coin) {
+        row.reserve = (row.reserve - shield.max(0.0)).max(0.0);
+    }
+}
+
+/// # Finalize Closure
+///
+/// Finishes the closure of settled bank [id] on [turn]. A surviving host
+/// releases the bank's reserve into its general cash. A dedicated bank
+/// firm, or an already dead firm, is marked dead so firm liquidation pays
+/// its owner and shareholders pro rata.
+fn finalize_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
+    let Some(firm) = firms.get_mut(&id) else { return };
+    let survives = host_survives(firm);
+    let cash = firm.holding(coin);
+    let shield = firm.bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
+    let drop = survives && firm.bank().is_some_and(|b| b.drop_requested);
+    if drop {
+        firm.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+    } else if let Some(bank) = firm.bank_mut() {
+        bank.closing = false;
+        bank.enabled = false;
+        bank.closed_on = Some(turn);
+        bank.deposits.clear();
+        bank.pending_withdrawals.clear();
+    }
+    let previous = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+    free_bank_reserve(firm, coin, shield);
+    let others = firm.econ_reserve_need(market, factuals);
+    if let Some(row) = firm.property.get_mut(&coin) {
+        row.reserve = row.reserve.max(previous.min(others));
+    }
+    if !survives {
+        firm.dead = true;
+    }
+}
+
+/// # Finish Removed Bank
+///
+/// Settles [firm] after its empty bank module was removed directly.
+/// [shield] is the reserve that bank held before removal. A surviving host
+/// gets the reserve back as general cash; a firm with no other business is
+/// marked dead for liquidation to its owners and shareholders.
+pub fn finish_removed_bank(firm: &mut Firm, coin: usize, shield: f64) {
+    free_bank_reserve(firm, coin, shield);
+    if !host_survives(firm) {
+        firm.dead = true;
+    }
+}
+
 
 fn sell_loans(
     coin: usize,
@@ -295,7 +383,12 @@ fn transfer_to_group_bank(
     }
     let mut from = firms.remove(&id).unwrap();
     let mut to = firms.remove(&target).unwrap();
+    let shield = from.bank().map(|b| b.reserve_need(from.holding(coin))).unwrap_or(0.0);
     merge_bank_books(&mut from, &mut to);
+    if host_continues {
+        // What the continuing host kept is now its general cash.
+        free_bank_reserve(&mut from, coin, shield);
+    }
     firms.insert(id, from);
     firms.insert(target, to);
     true
@@ -305,6 +398,10 @@ fn transfer_to_group_bank(
 /// If [to] has no bank, it inherits the module.
 pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
     let Some(src) = from.bank().cloned() else { return };
+    // A closed record must not absorb or block an operating bank being bought.
+    if !src.is_closed() && to.bank().is_some_and(|b| b.is_closed()) {
+        to.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
+    }
     if to.bank().is_none() {
         from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
         to.econ_modules.push(EconomicModule::Bank(src));
@@ -333,7 +430,7 @@ pub fn bank_closure_pending(firm: &Firm) -> bool {
 mod tests {
     use super::*;
     use crate::game::actor::Actor;
-    use crate::game::econ_module::{Bank, Loan};
+    use crate::game::econ_module::Loan;
     use crate::game::institution::Institution;
     use crate::game::nation::Nation;
     use crate::game::pop::Pop;
@@ -527,6 +624,8 @@ mod tests {
         pops.insert(3, Pop::new(3));
         let mut firms = HashMap::default();
         let mut host = bank_firm(10, 80.0);
+        // The host keeps another business, so only its bank module is dropped.
+        host.add_production_line(crate::game::econ_module::ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
         host.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 30.0);
         host.bank_mut().unwrap().loans.push(loan(3, 20.0, 0));
         host.bank_mut().unwrap().drop_requested = true;

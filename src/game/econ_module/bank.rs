@@ -347,6 +347,8 @@ pub struct Bank {
     pub rates_auto: bool,
     /// True while this bank is winding down its accounts.
     pub closing: bool,
+    /// Day an orderly closure finished, while the closed bank is kept for its grace period.
+    pub closed_on: Option<u64>,
     /// True when the module itself was dropped and should be removed once its books are zero.
     pub drop_requested: bool,
     /// Days spent closing.
@@ -393,6 +395,7 @@ impl Bank {
             fulfillment: 1.0,
             rates_auto: false,
             closing: false,
+            closed_on: None,
             drop_requested: false,
             closing_days: 0,
             closure_step_turn: u64::MAX,
@@ -568,12 +571,22 @@ impl Bank {
     /// Coin the host firm must hold back from `Market::pay_owners` so
     /// depositor funds are never paid out as shareholder dividends.
     pub fn reserve_need(&self, cash: f64) -> f64 {
-        if !cash.is_finite() || cash <= 0.0 {
+        if !cash.is_finite() || cash <= 0.0 || self.is_closed() {
             return 0.0;
         }
         let dep_shield = self.total_deposits() * (1.0 + BANK_RESERVE_BUFFER);
         let floor = dep_shield.max(BANK_VIABLE_CAPITAL);
         floor.min(cash)
+    }
+
+    /// # Is Closed
+    ///
+    /// Whether this bank finished an orderly closure and holds no accounts.
+    /// Its former reserve belongs to the host firm's general cash.
+    pub fn is_closed(&self) -> bool {
+        self.closed_on.is_some() && !self.enabled && !self.closing
+            && !self.has_unsettled_obligations()
+            && self.total_pending_withdrawals() <= BANK_MIN_AMOUNT
     }
 
     /// Whether this bank still has unsettled deposits or loans on its books.

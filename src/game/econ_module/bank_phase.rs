@@ -462,7 +462,8 @@ fn bank_day(
     let mut bank_indices: Vec<usize> = firms
         .iter()
         .enumerate()
-        .filter(|(_, f)| !f.is_dead() && f.id != FOREIGN_TRADER_ID && f.is_bank())
+        .filter(|(_, f)| !f.is_dead() && f.id != FOREIGN_TRADER_ID && f.is_bank()
+            && !f.bank().is_some_and(|b| b.is_closed()))
         .map(|(idx, _)| idx)
         .collect();
     if bank_indices.is_empty() {

@@ -106,6 +106,7 @@ pub struct BankHistory {
     days: VecDeque<Arc<BankDay>>,
     known: Arc<BTreeMap<usize, KnownBank>>,
     loans: VecDeque<Arc<LoanDay>>,
+    deposits: DepositTracking,
 }
 
 /// # Is Hosted
@@ -256,6 +257,9 @@ impl BankHistory {
                 continue;
             }
             let Some(bank) = firm.bank() else { continue };
+            if bank.is_closed() {
+                continue;
+            }
             let mut sample = sample_bank(state, firm, bank);
             let cash = sample.cash;
             let ratio = state.factuals.config.finance.troubled_arrears_ratio;
@@ -301,8 +305,11 @@ impl BankHistory {
                     .and_then(|d| d.get(id).copied())
                     .unwrap_or(BankDaySample { firm: id, day, ..Default::default() });
                 let age = state.actors.firms.get(&id).map(|f| f.age).unwrap_or(0);
+                let actual = state.actors.firms.get(&id).and_then(|f| f.bank())
+                    .filter(|b| b.is_closed()).and_then(|b| b.closed_on)
+                    .filter(|d| *d != u64::MAX);
                 if let Some(k) = known.get_mut(&id) {
-                    k.closed = Some((day, last, age));
+                    k.closed = Some((actual.unwrap_or(day).min(day), last, age));
                 }
             }
         }
@@ -312,8 +319,14 @@ impl BankHistory {
             self.days.pop_front();
         }
         let first = self.days.front().map(|d| d.day).unwrap_or(day);
-        if self.known.values().any(|k| k.closed.is_some_and(|(d, _, _)| d < first)) {
-            Arc::make_mut(&mut self.known).retain(|_, k| k.closed.is_none_or(|(d, _, _)| d >= first));
+        // Keep expired closures only while recorded market history still
+        // counts them; the bank list hides them after the grace period.
+        let retained = |k: &KnownBank| k.closed.is_none_or(|(d, _, _)| {
+            closed_bank_visible(d, day)
+                || (d <= day && first <= day && first < d.saturating_add(simpler_economy::game::econ_module::CLOSED_BANK_GRACE_DAYS))
+        });
+        if !self.known.values().all(retained) {
+            Arc::make_mut(&mut self.known).retain(|_, k| retained(k));
         }
     }
 
@@ -353,6 +366,7 @@ impl BankHistory {
         while self.loans.len() > keep.max(1) {
             self.loans.pop_front();
         }
+        self.deposits.record(state);
     }
 
     /// # Recent Loans
@@ -405,7 +419,7 @@ impl BankHistory {
             }
             agg.deposit_rate = if deposit_weight > 0.0 { deposit_rates / deposit_weight } else { 0.0 };
             agg.loan_rate = if loan_weight > 0.0 { loan_rates / loan_weight } else { 0.0 };
-            agg.closed_banks = self.known.values().filter(|k| k.closed.is_some_and(|(closed, _, _)| closed <= day.day)).count() as u32;
+            agg.closed_banks = self.known.values().filter(|k| k.closed.is_some_and(|(closed, _, _)| closed <= day.day && closed_bank_visible(closed, day.day))).count() as u32;
             out.push(agg);
         }
         out
@@ -416,5 +430,180 @@ impl BankHistory {
     /// Returns every bank still in the history window, by firm id.
     pub fn known(&self) -> &BTreeMap<usize, KnownBank> {
         &self.known
+    }
+}
+
+/// # Closed Bank Visible
+///
+/// Whether a bank whose closure finalized on [closed] is still within its
+/// grace period on [today].
+pub fn closed_bank_visible(closed: u64, today: u64) -> bool {
+    today.saturating_sub(closed) < simpler_economy::game::econ_module::CLOSED_BANK_GRACE_DAYS
+}
+
+/// Number of days, including today, shown in a bank's recent account tables.
+pub const RECENT_DAYS: u64 = 30;
+/// Most entries shown in one recent account table.
+pub const RECENT_LIMIT: usize = 50;
+
+/// # Is Recent
+///
+/// Whether [day] falls within the [RECENT_DAYS] days ending today, [today].
+pub fn is_recent(day: u64, today: u64) -> bool {
+    day <= today && today - day < RECENT_DAYS
+}
+
+/// One recent loan or deposit increase at a single bank.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecentAccount {
+    pub day: u64,
+    /// Borrower or depositor name.
+    pub actor: String,
+    /// Outstanding principal of a loan, or the day's net deposit increase.
+    pub amount: f64,
+    pub rate: f64,
+    /// Loan term in days; zero for deposits.
+    pub term_days: u32,
+    /// Deposit balance after the increase; zero for loans.
+    pub balance: f64,
+}
+
+/// Recent loans and deposits of one bank.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecentBankAccounts {
+    pub loans: Vec<RecentAccount>,
+    pub deposits: Vec<RecentAccount>,
+}
+
+/// Deposit claims by bank and depositor.
+type Balances = BTreeMap<usize, BTreeMap<Actor, f64>>;
+/// Recent deposit increases by bank, newest first.
+type DepositRecords = BTreeMap<usize, Vec<RecentAccount>>;
+
+/// Client-side record of deposit balance increases.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct DepositTracking {
+    day: Option<u64>,
+    base_balances: Arc<Balances>,
+    base_records: Arc<DepositRecords>,
+    balances: Arc<Balances>,
+    records: Arc<DepositRecords>,
+}
+
+impl DepositTracking {
+    /// # Record Deposits
+    ///
+    /// Compares deposit balances in [state] with those before today and
+    /// records each net increase. A later capture on the same day replaces
+    /// today's entries. Keeps the newest entries of the recent window.
+    fn record(&mut self, state: &PlayState) {
+        let day = state.turn;
+        let mut current = Balances::new();
+        for firm in state.actors.firms.values() {
+            if let Some(bank) = firm.bank() {
+                current.insert(
+                    firm.id,
+                    bank.deposits.iter().filter(|(_, v)| **v > 0.0).map(|(&a, &v)| (a, v)).collect(),
+                );
+            }
+        }
+        if self.day == Some(day) {
+            if *self.balances == current {
+                return;
+            }
+        } else {
+            self.base_balances = self.balances.clone();
+            self.base_records = self.records.clone();
+            self.day = Some(day);
+        }
+
+        let mut records: DepositRecords = (*self.base_records).clone();
+        // Read balances in bank order, a deterministic order for labels too.
+        for (&id, deposits) in &current {
+            let Some(bank) = state.actors.firms.get(&id).and_then(|f| f.bank()) else { continue };
+            let before = self.base_balances.get(&id);
+            let mut today = Vec::new();
+            for (&actor, &balance) in deposits {
+                let previous = before.and_then(|b| b.get(&actor)).copied().unwrap_or(0.0);
+                let increase = balance - previous;
+                if increase > 1e-6 {
+                    today.push(RecentAccount {
+                        day,
+                        actor: borrower_label(state, actor),
+                        amount: increase,
+                        rate: bank.deposit_rate,
+                        term_days: 0,
+                        balance,
+                    });
+                }
+            }
+            if !today.is_empty() {
+                today.sort_by(|a, b| b.amount.total_cmp(&a.amount));
+                let entry = records.entry(id).or_default();
+                today.append(entry);
+                *entry = today;
+            }
+        }
+        for list in records.values_mut() {
+            list.retain(|r| is_recent(r.day, day));
+            list.truncate(RECENT_LIMIT);
+        }
+        records.retain(|_, list| !list.is_empty());
+        self.balances = Arc::new(current);
+        self.records = Arc::new(records);
+    }
+}
+
+impl BankHistory {
+    /// # Recent Deposits
+    ///
+    /// Returns bank [firm]'s recorded deposit increases within the recent
+    /// window ending [today], newest first.
+    pub fn recent_deposits(&self, firm: usize, today: u64) -> Vec<RecentAccount> {
+        self.deposits.records.get(&firm)
+            .map(|list| list.iter().filter(|r| is_recent(r.day, today)).take(RECENT_LIMIT).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// # Recent Accounts
+    ///
+    /// Returns bank [firm]'s outstanding loans originated within the recent
+    /// window and its recorded deposit increases in that window, newest
+    /// first, with at most [RECENT_LIMIT] of each. A bank whose module is
+    /// gone lists the loans kept in this history.
+    pub fn recent_accounts(&self, state: &PlayState, firm: usize) -> RecentBankAccounts {
+        let today = state.turn;
+        let live = state.actors.firms.get(&firm).and_then(|f| f.bank());
+        let mut loans: Vec<RecentAccount> = if let Some(bank) = live {
+            bank.loans.iter()
+                .filter(|l| l.principal > 0.0 && u64::from(l.age) < RECENT_DAYS)
+                .map(|l| RecentAccount {
+                    day: today.saturating_sub(u64::from(l.age)),
+                    actor: borrower_label(state, l.borrower),
+                    amount: l.principal,
+                    rate: l.rate,
+                    term_days: l.term_days,
+                    balance: 0.0,
+                })
+                .collect()
+        } else {
+            let mut out = Vec::new();
+            for day in self.loans.iter().rev() {
+                if is_recent(day.day, today) {
+                    out.extend(day.loans.iter().filter(|l| l.bank == firm).map(|l| RecentAccount {
+                        day: l.day,
+                        actor: l.borrower.clone(),
+                        amount: l.amount,
+                        rate: l.rate,
+                        term_days: l.term_days,
+                        balance: 0.0,
+                    }));
+                }
+            }
+            out
+        };
+        loans.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| b.amount.total_cmp(&a.amount)));
+        loans.truncate(RECENT_LIMIT);
+        RecentBankAccounts { loans, deposits: self.recent_deposits(firm, today) }
     }
 }

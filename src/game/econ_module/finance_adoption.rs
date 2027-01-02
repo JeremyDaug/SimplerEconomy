@@ -371,7 +371,9 @@ fn settle_and_drop(actors: &mut crate::game::actors::Actors, market: &Market, fi
     }
     if let Some(host) = actors.firms.get_mut(&firm_id) {
         let _ = host.release_good(coin, owed);
+        let shield = host.bank().map(|b| b.reserve_need(host.holding(coin))).unwrap_or(0.0);
         host.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+        super::finish_removed_bank(host, coin, shield);
     }
     for (actor, amount) in deposits {
         if amount <= 0.0 {

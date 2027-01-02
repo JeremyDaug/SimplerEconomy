@@ -15,6 +15,7 @@ pub mod stock_overview_data;
 pub mod finance_data;
 pub mod finance;
 pub mod finance_bank_data;
+pub mod finance_recent;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -482,6 +483,7 @@ pub fn build_app() -> App {
     .add_observer(on_stock_button)
     .add_observer(on_finance_button)
     .add_observer(player_firm::on_firm_button)
+    .add_observer(finance_recent::on_sort)
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
@@ -509,10 +511,11 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, finance::scroll_finance, finance::type_finance_search, finance::finance_tooltip, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, finance::scroll_finance, finance::resize_finance_charts, finance::type_finance_search, finance::finance_tooltip, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
-    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
+    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window, finance_recent::sync_firm_tables).chain())
+    .add_systems(Update, finance_recent::scroll_firm_tables.before(player_firm::scroll_player_firm))
     .init_resource::<DismissedSimError>()
     .add_systems(Update, sync_sim_error_banner.after(poll_sim))
     .add_observer(dismiss_sim_error_banner)
