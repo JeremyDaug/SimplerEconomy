@@ -252,7 +252,7 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
         loans,
         cash,
         required_reserves: bank.required_reserves(),
-        fiduciary_outstanding: 0.0,
+        fiduciary_outstanding: bank.get_fiduciary_outstanding(),
         reserve_floor: bank.reserve_ratio.clamp(0.0, 1.0),
         target_reserve_ratio: bank.reserve_ratio.clamp(0.0, 1.0),
         arrears,

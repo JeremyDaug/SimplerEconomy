@@ -348,7 +348,7 @@ fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
         row.fiduciary.clone(),
         status,
         reserve,
-        if row.is_checking { fmt_coin(row.fiduciary_outstanding) } else { "-".into() },
+        if row.is_checking || row.fiduciary_outstanding > 0.0 { fmt_coin(row.fiduciary_outstanding) } else { "-".into() },
         format!("{:.3}%", clean(row.deposit_rate) * 100.0),
         format!("{:.3}%", clean(row.loan_rate) * 100.0),
         fmt_coin(row.deposits),
@@ -1637,8 +1637,9 @@ mod closed_bank_tests {
             f.receive_good(coin, 10.0);
             let mut b = CheckingBank::new();
             assert!(b.set_fiduciary_enabled(true));
-            b.fiduciary_outstanding = 50.0;
-            b.closing = true;
+            // An already closed record that still carries fiduciary credit.
+            b.fiduciary_outstanding = 40.0;
+            b.closed_on = Some(state.turn);
             b.enabled = false;
             b.drop_requested = mode == 1;
             f.econ_modules.push(EconomicModule::CheckingBank(b));

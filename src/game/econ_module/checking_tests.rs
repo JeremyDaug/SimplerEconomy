@@ -473,7 +473,7 @@ fn fiduciary_outstanding_is_never_written_off_on_default_or_closure() {
         "fiduciary_outstanding must never be written off on borrower default"
     );
 
-    // 2. Closure with insufficient bank coin: leftover fiduciary_outstanding is NOT written off.
+    // 2. Closure with insufficient bank coin: leftover fiduciary_outstanding is destroyed from other holders.
     let mut pops = HashMap::default();
     let mut firms = HashMap::default();
     let mut institutions = HashMap::default();
@@ -489,18 +489,19 @@ fn fiduciary_outstanding_is_never_written_off_on_default_or_closure() {
     }
     closing_bank.dead = true;
     firms.insert(30, closing_bank);
+    let mut holder = Firm::new(31, "Holder".into());
+    holder.receive_good(COIN, 60.0);
+    firms.insert(31, holder);
 
     let before = firms.values().map(|f| f.holding(COIN)).sum::<f64>();
     let cflows = run_bank_closure(&m, 5, &factuals, &mut pops, &mut firms, &mut institutions, &mut nations);
     let after = firms.values().map(|f| f.holding(COIN)).sum::<f64>();
-    // Bank retired its 10 coin against fiduciary_outstanding, leaving 40 untouched (not written off).
-    assert!((cflows.retired_by_bank - 10.0).abs() < 1e-9);
-    assert!((before - after - 10.0).abs() < 1e-9);
+    assert!((cflows.destroyed_on_failure - 10.0).abs() < 1e-9);
+    assert!((cflows.destroyed_scattered - 40.0).abs() < 1e-9);
+    assert!((before - after - 50.0).abs() < 1e-9);
+    assert!((firms[&31].holding(COIN) - 20.0).abs() < 1e-9);
     let cb_closed = firms.get(&30).unwrap().checking_bank().unwrap();
-    assert!(
-        (cb_closed.get_fiduciary_outstanding() - 40.0).abs() < 1e-9,
-        "leftover fiduciary_outstanding must remain for PR 6 resolution, not be written off"
-    );
+    assert_eq!(cb_closed.get_fiduciary_outstanding(), 0.0);
 }
 
 #[test]

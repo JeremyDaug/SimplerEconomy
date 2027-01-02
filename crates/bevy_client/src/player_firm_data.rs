@@ -1426,7 +1426,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             }
             match &mut firm.econ_modules[*module_index] {
                 EconomicModule::Bank(bank) => {
-                    if bank.has_unsettled_obligations() || bank.closing {
+                    if bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.closing {
                         bank.closing = true;
                         bank.drop_requested = true;
                         bank.enabled = false;

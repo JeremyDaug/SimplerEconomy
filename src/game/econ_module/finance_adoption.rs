@@ -328,7 +328,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
             if roll < chance {
                 if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
-                    if bank.has_unsettled_obligations() || bank.closing {
+                    if bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.closing {
                         bank.closing = true;
                         bank.drop_requested = true;
                         bank.enabled = false;
@@ -510,7 +510,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
 fn settle_and_drop(actors: &mut crate::game::actors::Actors, market: &Market, firm_id: usize) -> bool {
     let Some(coin) = market.principal() else { return false };
     let Some(bank) = actors.firms.get(&firm_id).and_then(|f| f.bank()) else { return false };
-    if !bank.loans.is_empty() {
+    if !bank.loans.is_empty() || bank.get_fiduciary_outstanding() > 0.0 {
         return false;
     }
     let deposits: Vec<(crate::game::actor::Actor, f64)> = bank.deposits.iter().map(|(a, v)| (*a, v.max(0.0))).collect();

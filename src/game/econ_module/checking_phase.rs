@@ -567,12 +567,15 @@ pub fn run_checking_phase_with_nation(
                 let paid_int = paid.min(interest);
                 let paid_prin = (paid - paid_int).max(0.0).min(loan.principal);
                 loan.principal = (loan.principal - paid_prin).max(0.0);
+                let carried_due = loan.transferred_fiduciary_due(paid_prin);
                 let retire_target = firms[b_idx]
                     .checking_bank()
-                    .map(|cb| paid_prin.min(cb.get_fiduciary_outstanding()))
+                    .map(|cb| paid_prin.max(carried_due).min(cb.get_fiduciary_outstanding()))
                     .unwrap_or(0.0);
+                let mut destroyed_now = 0.0;
                 if retire_target > BANK_MIN_AMOUNT {
                     let destroyed = firms[b_idx].release_good(coin, retire_target);
+                    destroyed_now = destroyed;
                     if destroyed > 0.0 {
                         if let Some(cb) = firms[b_idx].checking_bank_mut() {
                             cb.fiduciary_outstanding = (cb.fiduciary_outstanding - destroyed).max(0.0);
@@ -580,6 +583,13 @@ pub fn run_checking_phase_with_nation(
                             cb.stats.fiduciary_retired += destroyed;
                         }
                         flows.retired_by_repayment += destroyed;
+                    }
+                }
+                if loan.transferred_fiduciary > 0.0 {
+                    let retired = destroyed_now.min(carried_due.max(0.0));
+                    loan.transferred_fiduciary = (loan.transferred_fiduciary - retired).max(0.0);
+                    if let Some(cb) = firms[b_idx].checking_bank() {
+                        loan.transferred_fiduciary = loan.transferred_fiduciary.min(cb.get_fiduciary_outstanding());
                     }
                 }
                 if let Some(cb) = firms[b_idx].checking_bank_mut() {

@@ -1,6 +1,8 @@
 //! Orderly savings-bank closure: sell loans, repay deposits, then close.
 
 mod fiduciary;
+#[cfg(test)]
+mod fiduciary_tests;
 
 use crate::game::util::HashMap;
 
@@ -47,7 +49,7 @@ pub fn run_bank_closure(
             }
         }
         let expired = firm.bank().is_some_and(|b| {
-            b.is_closed() && b.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+            b.is_closed() && b.get_fiduciary_outstanding() <= 0.0 && b.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
         });
         if expired {
             firm.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
@@ -280,6 +282,9 @@ pub(crate) fn free_bank_reserve(firm: &mut Firm, coin: usize, shield: f64) {
 /// its owner and shareholders pro rata.
 fn finalize_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
     let Some(firm) = firms.get_mut(&id) else { return };
+    if firm.bank().is_some_and(|b| b.get_fiduciary_outstanding() > 0.0) {
+        return;
+    }
     let survives = host_survives(firm);
     let cash = firm.holding(coin);
     let shield = firm.bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);

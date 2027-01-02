@@ -611,7 +611,7 @@ impl CheckingBank {
     /// plus buffer and interbank obligations. For a fiduciary checking bank,
     /// shields target reserves plus interbank obligations and halts owner
     /// distributions while below the reserve floor or capital payout buffer.
-        pub fn reserve_need(&self, cash: f64) -> f64 {
+    pub fn reserve_need(&self, cash: f64) -> f64 {
         let need = self.operating_reserve_need(cash);
         if self.closing && self.has_outstanding_fiduciary() && cash.is_finite() && cash > 0.0 {
             return need.max(self.get_fiduciary_outstanding().min(cash));

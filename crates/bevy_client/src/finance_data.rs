@@ -391,7 +391,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             name: crate::finance_bank_data::bank_names(firm).0,
             bank_type: EconomicModuleKind::Bank.name().to_string(),
             fiduciary: "Off".into(),
-            fiduciary_outstanding: 0.0,
+            fiduciary_outstanding: bank.get_fiduciary_outstanding(),
             target_ratio: bank.reserve_ratio.clamp(0.0, 1.0),
             deposit_rate: bank.deposit_rate,
             loan_rate: bank.loan_rate,
@@ -468,7 +468,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         cash_on_hand: (total_coin - savings_deposits - checking_deposits).max(0.0),
         savings_deposits,
         checking_deposits,
-        fiduciary_created: banks.iter().filter(|b| b.is_checking).map(|b| b.fiduciary_outstanding).sum(),
+        fiduciary_created: banks.iter().map(|b| b.fiduciary_outstanding).sum(),
         fiduciary_created_today: coin
             .and_then(|c| state.ledger.days.last().and_then(|d| d.coins.get(&c)))
             .map(|f| f.fiduciary_created)

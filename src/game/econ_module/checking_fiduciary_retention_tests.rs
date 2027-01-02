@@ -73,14 +73,13 @@ fn hosted_closed_checking_bank_stays_until_fiduciary_outstanding_is_zero() {
     for drop in [false, true] {
         let mut s = world(true);
         {
+            // An already closed record whose fiduciary credit has not been retired.
             let cb = s.actors.firms.get_mut(&10).unwrap().checking_bank_mut().unwrap();
-            if drop {
-                cb.drop_requested = true;
-                cb.closing = true;
-                cb.enabled = false;
-            } else {
-                cb.loss_days = u32::MAX;
-            }
+            cb.deposits.clear();
+            cb.fiduciary_outstanding = 40.0;
+            cb.enabled = false;
+            cb.closed_on = Some(6);
+            cb.drop_requested = drop;
         }
         day(&mut s);
         let cb = s.actors.firms[&10].checking_bank().expect("closed record kept");
@@ -109,7 +108,8 @@ fn hosted_closed_checking_bank_stays_until_fiduciary_outstanding_is_zero() {
 /// # Open Bank With Only Fiduciary Credit Closes In Order
 ///
 /// A drop request for an open checking bank whose only remaining book is
-/// fiduciary credit starts orderly closure and keeps the closed record.
+/// fiduciary credit starts orderly closure and keeps the bank until that
+/// credit is destroyed.
 #[test]
 fn dropping_checking_bank_with_only_fiduciary_credit_keeps_closed_record() {
     let mut s = world(true);
@@ -121,8 +121,14 @@ fn dropping_checking_bank_with_only_fiduciary_credit_keeps_closed_record() {
     }
     day(&mut s);
     let cb = s.actors.firms[&10].checking_bank().expect("closed record kept after requested drop");
-    assert!(cb.is_closed());
+    assert!(!cb.is_closed(), "cannot finalize while no coin remains to destroy");
+    assert!(cb.closing || !cb.enabled);
     assert!((cb.get_fiduciary_outstanding() - 30.0).abs() < 1e-9);
+
+    s.actors.pops.get_mut(&1).unwrap().receive_payment(COIN, 30.0);
+    day(&mut s);
+    assert_eq!(s.actors.pops[&1].holding(COIN), 0.0);
+    assert!(s.actors.firms[&10].checking_bank().is_none(), "dropped once all credit is destroyed");
 }
 
 /// # Liquidated Bank Retained Until Fiduciary Credit Is Zero
@@ -133,9 +139,13 @@ fn dropping_checking_bank_with_only_fiduciary_credit_keeps_closed_record() {
 fn liquidated_checking_bank_keeps_closed_record_of_fiduciary_credit() {
     let mut s = world(false);
     {
-        let cb = s.actors.firms.get_mut(&10).unwrap().checking_bank_mut().unwrap();
-        cb.closing = true;
+        let firm = s.actors.firms.get_mut(&10).unwrap();
+        firm.dead = true;
+        let cb = firm.checking_bank_mut().unwrap();
+        cb.deposits.clear();
+        cb.fiduciary_outstanding = 40.0;
         cb.enabled = false;
+        cb.closed_on = Some(5);
     }
     day(&mut s);
     assert!(!s.actors.firms.contains_key(&10), "dedicated host liquidated");
