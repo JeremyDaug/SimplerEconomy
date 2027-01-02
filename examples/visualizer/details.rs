@@ -148,7 +148,7 @@ pub(crate) fn show_firm_structure(ui: &mut egui::Ui, state: &PlayState, id: usiz
     }
     if let Some(b) = firm.bank() {
         ui.separator();
-        ui.label(egui::RichText::new("Bank").strong());
+        ui.label(egui::RichText::new("Savings Bank").strong());
         ui.label(format!(
             "Deposits {:.1} ({} depositors) | Loans {:.1} ({} loans) | Reserve ratio {:.1}%",
             b.total_deposits(), b.deposits.len(), b.total_loans(), b.loans.len(), b.reserve_ratio * 100.0

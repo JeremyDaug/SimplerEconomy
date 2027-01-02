@@ -1,0 +1,234 @@
+//! # Finance Data
+//!
+//! Read-only Finance screen snapshot. Built only while the screen is open.
+//! History is a bounded ring of daily totals, recorded while the screen
+//! watches and kept to [finance.history_days], at most 200 days.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use simpler_economy::game::econ_module::EconomicModuleKind;
+use simpler_economy::playstate::PlayState;
+
+/// One day of finance totals.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinanceDay {
+    pub day: u64,
+    pub total_coin: f64,
+    pub savings_deposits: f64,
+    pub total_loans: f64,
+}
+
+/// One savings bank row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinanceBankRow {
+    pub firm: usize,
+    pub name: String,
+    pub bank_type: String,
+    pub fiduciary: String,
+    pub deposit_rate: f64,
+    pub loan_rate: f64,
+    pub reserve_ratio: f64,
+    pub cash: f64,
+    pub deposits: f64,
+    pub loans: f64,
+    pub arrears_share: f64,
+    pub fulfillment: f64,
+    pub status: String,
+}
+
+/// Player cash, savings deposits and loans.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FinanceAccounts {
+    pub pop_cash: Option<f64>,
+    pub pop_savings: f64,
+    pub pop_loans: f64,
+    pub firm_cash: Option<f64>,
+    pub firm_savings: f64,
+    pub firm_loans: f64,
+}
+
+/// Finance screen contents for one day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinanceScreenSnapshot {
+    pub day: u64,
+    pub total_coin: f64,
+    pub cash_on_hand: f64,
+    pub savings_deposits: f64,
+    pub checking_deposits: f64,
+    pub fiduciary_created: f64,
+    pub fiduciary_created_today: f64,
+    pub fiduciary_destroyed_today: f64,
+    pub total_loans: f64,
+    pub avg_deposit_rate: Option<f64>,
+    pub avg_loan_rate: Option<f64>,
+    pub arrears_share: f64,
+    pub loan_defaults: f64,
+    pub banks: Vec<FinanceBankRow>,
+    pub accounts: FinanceAccounts,
+    pub history: Arc<Vec<FinanceDay>>,
+}
+
+/// Bounded daily finance history.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FinanceHistory {
+    days: VecDeque<FinanceDay>,
+}
+
+impl FinanceHistory {
+    /// # Record
+    ///
+    /// Appends today's totals when the day is new, and drops days beyond
+    /// the configured history length. [state] is the play state. Returns
+    /// nothing.
+    pub fn record(&mut self, state: &PlayState) {
+        let day = state.turn;
+        if self.days.back().is_some_and(|last| last.day == day) {
+            return;
+        }
+        let snap = totals(state);
+        self.days.push_back(FinanceDay {
+            day,
+            total_coin: snap.0,
+            savings_deposits: snap.1,
+            total_loans: snap.2,
+        });
+        let keep = state.factuals.config.finance.history_days.clamp(1, 200) as usize;
+        while self.days.len() > keep {
+            self.days.pop_front();
+        }
+    }
+
+    /// # Screen
+    ///
+    /// Builds the Finance screen snapshot from [state] and this history.
+    pub fn screen(&self, state: &PlayState) -> FinanceScreenSnapshot {
+        let mut snap = build(state);
+        snap.history = Arc::new(self.days.iter().cloned().collect());
+        snap
+    }
+}
+
+/// # Totals
+///
+/// Total coin, savings deposits and total loans in [state].
+fn totals(state: &PlayState) -> (f64, f64, f64) {
+    let coin = state.market.principal();
+    let mut total_coin = 0.0;
+    if let Some(coin) = coin {
+        for pop in state.actors.pops.values() {
+            total_coin += pop.holding(coin);
+        }
+        for firm in state.actors.firms.values() {
+            if !firm.is_dead() {
+                total_coin += firm.holding(coin);
+            }
+        }
+        for nation in state.actors.nations.values() {
+            total_coin += nation.property.get(&coin).copied().unwrap_or(0.0);
+        }
+        for inst in state.actors.institutions.values() {
+            total_coin += inst.holding(coin);
+        }
+    }
+    let mut deposits = 0.0;
+    let mut loans = 0.0;
+    for firm in state.actors.firms.values().filter(|f| !f.is_dead()) {
+        if let Some(bank) = firm.bank() {
+            deposits += bank.total_deposits();
+            loans += bank.total_loans();
+        }
+    }
+    (total_coin, deposits, loans)
+}
+
+/// # Build
+///
+/// Builds the Finance screen snapshot for [state], without history.
+fn build(state: &PlayState) -> FinanceScreenSnapshot {
+    let coin = state.market.principal();
+    let (total_coin, savings_deposits, total_loans) = totals(state);
+    let mut banks = Vec::new();
+    let mut deposit_weighted = 0.0;
+    let mut loan_weighted = 0.0;
+    let mut arrears_principal = 0.0;
+    let mut loan_defaults = 0.0;
+    let mut firms: Vec<_> = state.actors.firms.values().filter(|f| !f.is_dead() && f.bank().is_some()).collect();
+    firms.sort_by_key(|f| f.id);
+    for firm in firms {
+        let Some(bank) = firm.bank() else { continue };
+        let cash = coin.map(|c| firm.holding(c)).unwrap_or(0.0);
+        let deposits = bank.total_deposits();
+        let loans = bank.total_loans();
+        deposit_weighted += bank.deposit_rate * deposits;
+        loan_weighted += bank.loan_rate * loans;
+        arrears_principal += bank.arrears_share() * loans;
+        loan_defaults += bank.stats.loan_defaults;
+        let reserve_ratio = if deposits > 0.0 { cash / deposits } else { 0.0 };
+        banks.push(FinanceBankRow {
+            firm: firm.id,
+            name: firm.name.clone(),
+            bank_type: EconomicModuleKind::Bank.name().to_string(),
+            fiduciary: "Off".into(),
+            deposit_rate: bank.deposit_rate,
+            loan_rate: bank.loan_rate,
+            reserve_ratio,
+            cash,
+            deposits,
+            loans,
+            arrears_share: bank.arrears_share(),
+            fulfillment: bank.fulfillment,
+            status: if bank.enabled { "Open".into() } else { "Closed to new business".into() },
+        });
+    }
+    let accounts = player_accounts(state, coin);
+    FinanceScreenSnapshot {
+        day: state.turn,
+        total_coin,
+        cash_on_hand: (total_coin - savings_deposits).max(0.0),
+        savings_deposits,
+        checking_deposits: 0.0,
+        fiduciary_created: 0.0,
+        fiduciary_created_today: 0.0,
+        fiduciary_destroyed_today: 0.0,
+        total_loans,
+        avg_deposit_rate: (savings_deposits > 0.0).then_some(deposit_weighted / savings_deposits),
+        avg_loan_rate: (total_loans > 0.0).then_some(loan_weighted / total_loans),
+        arrears_share: if total_loans > 0.0 { arrears_principal / total_loans } else { 0.0 },
+        loan_defaults,
+        banks,
+        accounts,
+        history: Arc::new(Vec::new()),
+    }
+}
+
+/// # Player Accounts
+///
+/// The player pop's and player firm's cash, savings deposits and loans.
+fn player_accounts(state: &PlayState, coin: Option<usize>) -> FinanceAccounts {
+    let mut accounts = FinanceAccounts::default();
+    if let Some(id) = state.player_pop {
+        if let Some(pop) = state.actors.pops.get(&id) {
+            accounts.pop_cash = coin.map(|c| pop.holding(c));
+            accounts.pop_savings = pop.bank_deposits();
+        }
+    }
+    if let Some(id) = state.player_firm {
+        if let Some(firm) = state.actors.firms.get(&id) {
+            accounts.firm_cash = coin.map(|c| firm.holding(c));
+        }
+    }
+    let pop = state.player_pop.map(simpler_economy::game::actor::Actor::Pop);
+    let firm = state.player_firm.map(simpler_economy::game::actor::Actor::Firm);
+    for bank_firm in state.actors.firms.values().filter(|f| !f.is_dead()) {
+        let Some(bank) = bank_firm.bank() else { continue };
+        if let Some(actor) = pop {
+            accounts.pop_loans += bank.loans.iter().filter(|l| l.borrower == actor).map(|l| l.principal.max(0.0)).sum::<f64>();
+        }
+        if let Some(actor) = firm {
+            accounts.firm_savings += bank.deposits.get(&actor).copied().unwrap_or(0.0).max(0.0);
+            accounts.firm_loans += bank.loans.iter().filter(|l| l.borrower == actor).map(|l| l.principal.max(0.0)).sum::<f64>();
+        }
+    }
+    accounts
+}

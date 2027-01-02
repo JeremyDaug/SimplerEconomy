@@ -99,7 +99,7 @@ pub(super) fn firm_badge(firm: &Firm) -> Option<&'static str> {
         FirmStructure::Standard => {}
     }
     if firm.is_bank() {
-        Some("Bank")
+        Some("Savings")
     } else if firm.is_domestic_merchant() {
         Some("Merch")
     } else if firm.is_border_merchant() {

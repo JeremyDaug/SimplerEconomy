@@ -252,3 +252,41 @@ enabled = true
 # by attraction. Runs only when religions.toml is loaded. See
 # docs/handoff/religion.md.
 # reconsider_chance = 0.01
+
+# [finance]
+# Banking and finance module tunables. Ratios, weights, work units and days.
+# Shortest sale window, in days, before unsold defaulted loans of a failed
+# bank may be forgiven.
+# failed_bank_loan_sale_days = 5
+# Days of finance history kept for the Finance screen, at most 200.
+# history_days = 200
+# Adoption score weights: demand, profit, personality, fit.
+# adoption_demand_weight = 1.0
+# adoption_profit_weight = 1.0
+# adoption_personality_weight = 0.8
+# adoption_fit_weight = 0.5
+# Base and highest chance an AI firm adds a finance module on an evaluation
+# day, and the factor for each finance module it already holds.
+# adoption_base_chance = 0.08
+# adoption_max_chance = 0.30
+# adoption_module_decay = 0.75
+# Base and highest chance an AI firm winds down a finance module.
+# drop_base_chance = 0.08
+# drop_max_chance = 0.25
+# Days between evaluations, youngest firm age to add a module, and youngest
+# module age to wind one down.
+# evaluation_days = 10
+# adoption_min_age_days = 30
+# drop_min_age_days = 90
+# Days of expected labor in startup capital, and clerical work to set up a module.
+# startup_labor_days = 15.0
+# setup_clerical = 2.0
+# Share of an issuer a neutral mutual fund may own.
+# fund_ownership_limit = 0.10
+# Sale prices of performing loans (share of principal) and defaulted loans
+# (share of carrying value) when a failed bank sells loans.
+# performing_loan_sale_ratio = 0.90
+# defaulted_loan_sale_ratio = 0.50
+# Minimum personality aggression at which a bank may move money between its
+# own bank books.
+# book_transfer_aggression = 0.5

@@ -53,6 +53,7 @@ pub struct GameConfig {
     pub tech: TechConfig,
     pub religion: ReligionConfig,
     pub relations: RelationsConfig,
+    pub finance: FinanceConfig,
 }
 
 impl GameConfig {
@@ -92,6 +93,7 @@ impl GameConfig {
         self.tech.validate(&mut problems);
         self.religion.validate(&mut problems);
         self.relations.validate(&mut problems);
+        self.finance.validate(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -912,6 +914,7 @@ mod pop;
 mod market;
 mod firm;
 mod relations;
+mod finance;
 
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
@@ -924,6 +927,7 @@ pub use firm::{
     FIRM_ASK_HOLD_FRACTION, FIRM_INPUT_SHORTFALL_THRESHOLD,
 };
 pub use relations::{RelationsConfig, ASSOCIATION_COFOUND_SEED_RELATION};
+pub use finance::FinanceConfig;
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
     if value.is_finite() {
