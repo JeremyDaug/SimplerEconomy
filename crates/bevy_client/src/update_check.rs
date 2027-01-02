@@ -359,7 +359,7 @@ fn sync_update_notice(
 /// Takes a pointer click and the update state. Opens the available release's
 /// repository page or dismisses the notice. Returns nothing.
 fn on_update_click(
-    click: On<bevy::picking::events::PointerClick>,
+    click: On<bevy::picking::events::PointerPress>,
     actions: Query<&UpdateAction>,
     parents: Query<&ChildOf>,
     mut state: ResMut<UpdateState>,

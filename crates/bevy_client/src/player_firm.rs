@@ -669,7 +669,7 @@ fn set_text(t: &mut Text, value: &str) {
 ///
 /// Handles clicks on any `FirmUiAction` button inside the Player Firm screen.
 pub fn on_firm_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&FirmUiAction>,
     parents: Query<&ChildOf>,
     mut state: ResMut<PlayerFirmState>,
@@ -693,7 +693,6 @@ pub fn on_firm_button(
             Err(_) => return,
         }
     };
-
     let Some(firm_id) = state.target_firm(&snapshot) else {
         if matches!(action, FirmUiAction::Close) {
             state.close();

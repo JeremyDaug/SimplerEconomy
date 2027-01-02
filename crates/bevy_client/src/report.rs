@@ -9,7 +9,7 @@ use bevy::ecs::message::MessageMutator;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::input::{ButtonState, keyboard::KeyboardInput};
 use bevy::picking::Pickable;
-use bevy::picking::events::PointerClick;
+use bevy::picking::events::PointerPress;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
@@ -629,7 +629,7 @@ fn field_box(p: &mut ChildSpawnerCommands, field: Field, height: f32) {
 /// form, selects its kind or field, or opens the chosen sending application.
 /// Returns nothing.
 fn on_report_click(
-    click: On<PointerClick>,
+    click: On<PointerPress>,
     actions: Query<&ReportAction>,
     parents: Query<&ChildOf>,
     mut state: ResMut<ReportState>,

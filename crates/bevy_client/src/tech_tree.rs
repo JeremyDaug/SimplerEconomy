@@ -1705,7 +1705,7 @@ fn apply_zoom(
 /// Handles the header's zoom out and zoom in buttons while the Tech Tree
 /// is open. [activate] identifies the clicked button through its parents.
 pub fn on_zoom_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut state: ResMut<TechTreeState>,
@@ -1843,7 +1843,7 @@ pub fn follow_tech_link(state: &mut TechTreeState, techs: &[TechSnapshot], id: u
 /// Handles clicks on prerequisite and unlock links inside Tech details.
 /// Clicking a card on the chart only selects that card.
 pub fn on_tech_link(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     links: Query<&TechLink>,
     parents: Query<&ChildOf>,
     mut state: ResMut<TechTreeState>,

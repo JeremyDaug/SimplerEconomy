@@ -110,6 +110,16 @@ impl FinanceState {
 pub struct FinanceMemory {
     watching: bool,
     drawn: Option<DrawnKey>,
+    charts: Option<(ChartCacheKey, Vec<RenderedChart>)>,
+}
+
+/// Identifies a cached set of bank chart images.
+#[derive(Clone, Debug, PartialEq)]
+struct ChartCacheKey {
+    bank: usize,
+    day: u64,
+    commands: u64,
+    samples: usize,
 }
 
 /// Everything that changes what the Finance screen draws.
@@ -637,6 +647,31 @@ fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: 
         .collect()
 }
 
+/// # Cached Chart Images
+///
+/// Returns the selected bank's chart images, reusing the last set while
+/// the bank, day, and applied commands are unchanged.
+fn cached_chart_images(
+    f: &FinanceScreenSnapshot,
+    state: &FinanceState,
+    images: &mut Assets<Image>,
+    mem: &mut FinanceMemory,
+    day: u64,
+    commands: u64,
+) -> Vec<RenderedChart> {
+    let Some(bank) = selected_bank(f, state) else { return Vec::new() };
+    let samples = f.bank_history.series(bank.firm).len();
+    let key = ChartCacheKey { bank: bank.firm, day, commands, samples };
+    if let Some((cached, charts)) = mem.charts.as_ref()
+        && *cached == key
+    {
+        return charts.clone();
+    }
+    let charts = render_chart_images(f, state, images);
+    mem.charts = Some((key, charts.clone()));
+    charts
+}
+
 /// # Spawn Chart View
 ///
 /// Spawns the account charts of the selected bank under [p], two columns
@@ -869,7 +904,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
     match ui.state.tab {
         FinanceTab::Charts => {
             // Chart images must be created here; the deferred closure gets the handles.
-            let charts = render_chart_images(f, &ui.state, &mut ui.images);
+            let charts = cached_chart_images(f, &ui.state, &mut ui.images, &mut mem, ui.snapshot.day, ui.snapshot.commands_applied);
             let view = view_copy(&ui.state);
             for entity in ui.content.iter() {
                 let f2 = content.clone();
@@ -1073,9 +1108,17 @@ pub fn finance_tooltip(
     if y + height > w.height() - 8.0 {
         y = c.y - height - 14.0;
     }
-    node.left = px(x.max(8.0));
-    node.top = px(y.max(8.0));
-    node.display = Display::Flex;
+    let left = px(x.max(8.0));
+    let top = px(y.max(8.0));
+    if node.left != left {
+        node.left = left;
+    }
+    if node.top != top {
+        node.top = top;
+    }
+    if node.display != Display::Flex {
+        node.display = Display::Flex;
+    }
 }
 
 #[cfg(test)]

@@ -442,6 +442,7 @@ pub fn build_app() -> App {
     .insert_resource(ClearColor(hex(CREAM)))
     .init_state::<AppMode>()
     .init_resource::<View>()
+    .init_resource::<ButtonPressGuard>()
     .init_resource::<Selection>()
     .init_resource::<FlowVisible>()
     .init_resource::<CameraBlend>()
@@ -1083,12 +1084,31 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
 
 
 
+
+/// Remembers the last button press so one pointer press activates one button.
+#[derive(Resource, Default)]
+pub struct ButtonPressGuard {
+    last: Option<(bevy::picking::pointer::PointerId, u32)>,
+}
+
+impl ButtonPressGuard {
+    /// Returns true when this press should run its button action.
+    /// A second delivery of the same pointer in the same frame is ignored.
+    pub fn accept(&mut self, pointer: bevy::picking::pointer::PointerId, frame: u32) -> bool {
+        if self.last == Some((pointer, frame)) {
+            return false;
+        }
+        self.last = Some((pointer, frame));
+        true
+    }
+}
+
 /// # On Button
 ///
 /// Runs the action of the activated button.
 #[allow(clippy::too_many_arguments)]
 fn on_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     disabled: Query<(), With<InteractionDisabled>>,
@@ -1405,7 +1425,7 @@ fn handle_keys(
 /// Opens or closes the Hidden Goods pop-out and the help menu. Kept apart
 /// from [on_button], which is at the system parameter limit.
 fn on_popup_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut popout: ResMut<HiddenPopoutOpen>,
@@ -1556,7 +1576,7 @@ fn on_popup_button(
 /// Opens, closes, sorts, and selects on the Foreign Exchange screen.
 #[allow(clippy::too_many_arguments)]
 fn on_foreign_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     time: Res<Time>,
@@ -1644,7 +1664,7 @@ fn on_foreign_button(
 
 /// Handles Market Lens goods table controls, label toggle, and collapsible legend toggles.
 fn on_extra_ui_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut market_table: ResMut<frame::MarketGoodsTableState>,
@@ -2925,7 +2945,7 @@ mod view_lifecycle_tests {
 /// screen.
 #[allow(clippy::too_many_arguments)]
 fn on_stock_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mode: Res<State<AppMode>>,
@@ -3064,7 +3084,9 @@ fn on_stock_button(
 }
 
 fn on_finance_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
+    mut press_guard: ResMut<crate::ButtonPressGuard>,
+    frame: Res<bevy::diagnostic::FrameCount>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mode: Res<State<AppMode>>,
@@ -3098,6 +3120,9 @@ fn on_finance_button(
         }
     }
     let Ok(action) = actions.get(entity) else { return };
+    if !press_guard.accept(activate.pointer.id, frame.0) {
+        return;
+    }
     let chosen_bank = snapshot.finance.as_ref().and_then(|f| finance::selected_bank(f, &finance))
         .filter(|b| b.condition != finance_bank_data::BankStatus::Closed)
         .map(|b| b.firm);
@@ -3203,5 +3228,23 @@ fn on_finance_button(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod button_press_tests {
+    use super::*;
+
+    /// # Press Guard Accepts One Press Per Frame
+    ///
+    /// A second delivery of the same pointer press in the same frame is
+    /// ignored, and the next frame accepts a new press.
+    #[test]
+    fn press_guard_accepts_one_press_per_frame() {
+        let mut guard = ButtonPressGuard::default();
+        let pointer = bevy::picking::pointer::PointerId::Mouse;
+        assert!(guard.accept(pointer, 4));
+        assert!(!guard.accept(pointer, 4));
+        assert!(guard.accept(pointer, 5));
     }
 }
