@@ -607,3 +607,92 @@ fn run_on_fiduciary_checking_bank_triggers_when_shortfall_exceeds_tolerance() {
     let rem_bal = firms[0].checking_bank().unwrap().balance_of(Actor::Pop(1));
     assert!(rem_bal > 49.9 && rem_bal <= 50.0, "remaining unpaid deposit claim should be ~50 less daily fee, got {rem_bal}");
 }
+
+/// # Same Bank Checking Repayment Destroys Fiduciary Credit
+///
+/// Pops and firms repay a fiduciary loan from their checking account at the
+/// lending bank. The deposit falls by principal and interest, the bank's cash,
+/// all coin and fiduciary outstanding fall by the principal, and interest
+/// remains bank income.
+#[test]
+fn same_bank_checking_repayment_keeps_coin_deposits_and_fiduciary_credit_consistent() {
+    for use_pop in [false, true] {
+        let mut m = market();
+        let factuals = Factuals::new();
+        let mut bank = checking_firm(10, 200.0);
+        {
+            let cb = bank.checking_bank_mut().unwrap();
+            assert!(cb.set_fiduciary_enabled(true));
+            cb.reserve_floor = 0.40;
+            cb.target_reserve_ratio = 0.50;
+            cb.auto_reserve_target = false;
+            cb.auto_rates = false;
+            cb.account_fee = 0.0;
+            cb.deposit_rate = 0.0;
+        }
+        let mut pops = vec![Pop::new(1)];
+        let mut firms = vec![bank, Firm::new(20, "Borrower".into())];
+        let (actor, who, pop_id, firm_id) = if use_pop {
+            (Actor::Pop(1), PlayerBankActor::Pop, Some(1), None)
+        } else {
+            (Actor::Firm(20), PlayerBankActor::Firm, None, Some(20))
+        };
+        m.player_banking.manual = true;
+        m.player_banking.pop = pop_id;
+        m.player_banking.firm = firm_id;
+
+        // Book a fiduciary loan: 40 created coin for the borrower, plus 5 of the
+        // borrower's own coin to pay interest.
+        if use_pop {
+            pops[0].receive_payment(COIN, 45.0);
+        } else {
+            firms[1].receive_good(COIN, 45.0);
+        }
+        {
+            let cb = firms[0].checking_bank_mut().unwrap();
+            cb.fiduciary_outstanding = 40.0;
+            cb.loans.push(Loan::new(actor, 40.0, 0.025, 1));
+        }
+        assert_eq!(player_checking_deposit(who, 10, 1.0, COIN, &mut pops, &mut firms, pop_id, firm_id), 45.0);
+
+        let coin_of = |pops: &[Pop], firms: &[Firm]| total_coin(pops, firms, &HashMap::default(), &HashMap::default());
+        let borrower_cash = |pops: &[Pop], firms: &[Firm]| if use_pop { pops[0].holding(COIN) } else { firms[1].holding(COIN) };
+        let total_before = coin_of(&pops, &firms);
+        let bank_before = firms[0].holding(COIN);
+        let cb = firms[0].checking_bank().unwrap();
+        let deposit_before = cb.balance_of(actor);
+        let deposits_before = cb.total_deposits();
+        let outstanding_before = cb.get_fiduciary_outstanding();
+        let equity_before = cb.equity(bank_before);
+        assert_eq!(borrower_cash(&pops, &firms), 0.0);
+
+        let flows = super::checking_phase::run_checking_phase(&m, &factuals, &mut pops, &mut firms);
+
+        let principal = 40.0;
+        let interest = 1.0;
+        let n = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9, "{what} (pop={use_pop}): {a} != {b}");
+        let total_after = coin_of(&pops, &firms);
+        let bank_after = firms[0].holding(COIN);
+        let cb = firms[0].checking_bank().unwrap();
+        n(flows.created, 0.0, "no new credit");
+        n(flows.retired_by_repayment, principal, "principal retired");
+        n(flows.retired_by_bank, 0.0, "no voluntary retirement");
+        n(deposit_before - cb.balance_of(actor), principal + interest, "borrower deposit");
+        n(deposits_before - cb.total_deposits(), principal + interest, "total deposits");
+        n(bank_before - bank_after, principal, "bank cash");
+        n(total_before - total_after, principal, "coin in circulation");
+        n(outstanding_before - cb.get_fiduciary_outstanding(), principal, "fiduciary outstanding");
+        n(total_after - cb.get_fiduciary_outstanding(), total_before - outstanding_before, "base coin");
+        n(borrower_cash(&pops, &firms), 0.0, "borrower cash");
+        n(cb.total_loans(), 0.0, "loan cleared");
+        n(cb.stats.interest_income, interest, "interest income");
+        n(cb.equity(bank_after), equity_before + interest, "bank equity");
+
+        let mut day = crate::game::ledger::CoinFlows { opening: total_before, closing: total_after, ..Default::default() };
+        flows.apply_to(&mut day);
+        assert!(day.balances(), "ledger must balance, imbalance={}", day.imbalance());
+        n(day.net_fiduciary_flow(), -principal, "net fiduciary flow");
+        n(day.base_sources(), 0.0, "base sources");
+        n(day.base_sinks(), 0.0, "base sinks");
+    }
+}

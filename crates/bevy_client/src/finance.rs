@@ -1618,6 +1618,67 @@ mod closed_bank_tests {
     use simpler_economy::game::econ_module::{Bank, EconomicModule, ProductionLine, CLOSED_BANK_GRACE_DAYS};
     use simpler_economy::game::firm::Firm;
 
+    /// # Closed Fiduciary Banks Stay Visible In Finance
+    ///
+    /// Hosted, dropped and liquidated closed checking banks remain listed as
+    /// Closed with their outstanding fiduciary credit after the grace period.
+    /// Once that credit is zero, an expired hosted record leaves the list.
+    #[test]
+    fn closed_checking_banks_with_fiduciary_credit_remain_visible_after_grace() {
+        for mode in 0..3 {
+            let mut state = crate::scenario::load_example(0).expect("load example");
+            let coin = state.market.principal().expect("coin");
+            state.actors.firms.clear();
+            state.market.player_banking.preferred_bank = None;
+            let mut f = Firm::new(9001, "Test 9001".into());
+            f.receive_good(coin, 10.0);
+            let mut b = CheckingBank::new();
+            assert!(b.set_fiduciary_enabled(true));
+            b.fiduciary_outstanding = 50.0;
+            b.closing = true;
+            b.enabled = false;
+            b.drop_requested = mode == 1;
+            f.econ_modules.push(EconomicModule::CheckingBank(b));
+            if mode < 2 {
+                f.add_production_line(ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            }
+            state.actors.firms.insert(9001, f);
+            let mut history = FinanceHistory::default();
+            history.record(&state);
+
+            state.turn += 1;
+            simpler_economy::game::econ_module::run_bank_closure(
+                &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+            );
+            if mode == 2 {
+                let liquidated = state.actors.firms.remove(&9001).expect("dedicated bank");
+                state.market.keep_liquidated_checking_bank(&liquidated, state.turn);
+            }
+            history.record(&state);
+
+            state.turn += simpler_economy::game::econ_module::CLOSED_BANK_GRACE_DAYS + 5;
+            simpler_economy::game::econ_module::run_bank_closure(
+                &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+            );
+            history.record(&state);
+            let screen = history.screen(&state);
+            let rows: Vec<_> = screen.banks.iter().filter(|b| b.firm == 9001 && b.is_checking).collect();
+            assert_eq!(rows.len(), 1, "mode {mode}");
+            assert_eq!(rows[0].condition, BankStatus::Closed, "mode {mode}");
+            assert!(rows[0].status.starts_with("Closed"), "mode {mode}: {}", rows[0].status);
+            assert!((rows[0].fiduciary_outstanding - 40.0).abs() < 1e-9, "mode {mode}");
+            assert!((screen.fiduciary_created - 40.0).abs() < 1e-9, "mode {mode}");
+
+            if mode < 2 {
+                state.actors.firms.get_mut(&9001).unwrap().checking_bank_mut().unwrap().fiduciary_outstanding = 0.0;
+                let screen = history.screen(&state);
+                assert!(!screen.banks.iter().any(|b| b.firm == 9001 && b.is_checking), "expired row hidden at zero, mode {mode}");
+            }
+        }
+    }
+
     /// # Closed Banks Expire From Finance
     ///
     /// Hosted, dropped and liquidated banks remain visible as empty closed

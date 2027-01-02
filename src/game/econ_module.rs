@@ -79,6 +79,8 @@ mod bank_tests;
 #[cfg(test)]
 mod checking_tests;
 #[cfg(test)]
+mod checking_fiduciary_retention_tests;
+#[cfg(test)]
 mod checking_closure_cash_tests;
 #[cfg(test)]
 mod checking_pay_tests;
