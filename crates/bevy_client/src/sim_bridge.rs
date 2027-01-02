@@ -1587,6 +1587,11 @@ impl SimSnapshot {
     pub fn attach_firm(&mut self, state: &PlayState, watched_firm: Option<usize>) {
         self.player_firm_id = state.player_firm;
         self.firm_screen = watched_firm.and_then(|id| capture_firm_screen(state, id, &self.firm_history));
+        if let Some(screen) = self.firm_screen.as_mut()
+            && state.actors.firms.get(&screen.firm_id).and_then(|f| f.bank()).is_some()
+        {
+            screen.recent_bank_accounts = self.finance_history.bank_accounts(state, screen.firm_id);
+        }
     }
 
     /// # Attach Tech Details

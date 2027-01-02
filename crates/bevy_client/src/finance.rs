@@ -35,7 +35,7 @@ const M: (f32, f32, f32, f32) = (6.0, 6.0, 8.0, 8.0);
 pub const BANK_COLUMNS: [(&str, f32, bool, &str); 14] = [
     ("Bank", 180.0, false, "The savings bank. A bank run as a module of another firm is named after that firm. Click a row to select the bank for charts and banking actions."),
     ("Host firm", 112.0, false, "The firm whose books hold this bank module, with the firm's id."),
-    ("Status", 165.0, false, "Healthy, troubled with every reason, or closed. Automatic banking avoids troubled banks: closed to new business, queued withdrawals, cash below required reserves, or arrears at or above the configured share. Closed banks remain listed while their history is kept."),
+    ("Status", 165.0, false, "Healthy, troubled with every reason, or closed. Automatic banking avoids troubled banks: closed to new business, queued withdrawals, cash below required reserves, or arrears at or above the configured share. Closed banks remain listed for 30 days after closure and are then removed."),
     ("Reserve / req.", 108.0, true, "Cash held by the host firm as a share of deposits, followed by the reserve ratio the bank requires."),
     ("Dep. rate", 66.0, true, "Interest the bank pays on deposits, per day."),
     ("Loan rate", 66.0, true, "Base interest the bank charges on loans, per day."),
@@ -139,6 +139,7 @@ struct DrawnKey {
     commands: u64,
     banks: usize,
     view: (FinanceTab, String, bool, Option<BankStatus>, u8, usize, bool, Option<(usize, bool)>),
+    recent_sort: [(usize, bool); 2],
 }
 
 /// Marks the Finance screen root.
@@ -291,6 +292,20 @@ pub fn selected_bank<'a>(f: &'a FinanceScreenSnapshot, state: &FinanceState) -> 
         .or_else(|| f.banks.first())
 }
 
+/// # Forget Removed Selection
+///
+/// Clears a selection whose bank is no longer listed in [f]. An open chart
+/// view of that bank returns to the bank list.
+fn forget_removed_selection(state: &mut FinanceState, f: &FinanceScreenSnapshot) {
+    if state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id)) {
+        state.selected = None;
+        state.last_row_click = None;
+        if state.tab == FinanceTab::Charts {
+            state.tab = FinanceTab::Banks;
+        }
+    }
+}
+
 /// # Bank Cells
 ///
 /// Text of each bank list column for [row].
@@ -328,11 +343,11 @@ fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
 /// # Clean
 ///
 /// Returns 0 for a value too small to show, so no negative zero appears.
-fn clean(v: f64) -> f64 {
+pub(crate) fn clean(v: f64) -> f64 {
     if v.abs() < 1e-9 { 0.0 } else { v }
 }
 
-fn fmt_coin(v: f64) -> String {
+pub(crate) fn fmt_coin(v: f64) -> String {
     let v = clean(v);
     if v.abs() >= 100.0 { format!("{v:.0}") } else { format!("{v:.2}") }
 }
@@ -718,7 +733,7 @@ fn cached_chart_images(
 /// Spawns the account charts of the selected bank under [p], two columns
 /// of about half the screen width, followed by recent loans and the
 /// banking controls.
-fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState, charts: Vec<RenderedChart>) {
+fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState, charts: Vec<RenderedChart>, recent: crate::finance_recent::RecentTableState) {
     let Some(bank) = selected_bank(f, state) else {
         p.spawn(label("No savings bank to chart.", 13.0, MUTED));
         return;
@@ -730,18 +745,15 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
         _ => "No history recorded yet.".into(),
     };
     p.spawn(label(format!("Host firm: {}. {}. {span}", bank.host, bank.status), 12.0, MUTED));
-    let others = f.banks.iter().any(|b| b.firm != bank.firm && b.loan_count > 0);
-    let note = if bank.loan_count == 0 && others {
-        format!("This bank has no outstanding loans. The recent loans list below includes loans from other banks. Select a bank with loans in the Banks tab to chart those loans.")
-    } else {
-        format!("Outstanding loans at this bank: {} totaling {}.", bank.loan_count, fmt_coin(bank.loans))
-    };
+    let note = format!("Outstanding loans at this bank: {} totaling {}.", bank.loan_count, fmt_coin(bank.loans));
     p.spawn(label(note, 12.0, MUTED));
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
+    p.spawn(chart_grid(charts.len()))
         .with_children(|grid| {
-    for RenderedChart { title, lines, percent, image, bounds } in charts {
+    let chart_count = charts.len();
+    for (index, RenderedChart { title, lines, percent, image, bounds }) in charts.into_iter().enumerate() {
+        let full = chart_count % 2 == 1 && index + 1 == chart_count;
         let p = &mut *grid;
-        p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(49.0), ..default() })
+        p.spawn((FinanceChartPanel(index), Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(100.0), min_width: px(0), grid_column: if full { bevy::ui::GridPlacement::span(2) } else { bevy::ui::GridPlacement::auto() }, ..default() }))
             .insert(BorderColor::all(hex(INK)))
             .with_children(|chart| {
                 chart.spawn(toolbar()).with_children(|head| {
@@ -753,19 +765,19 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
                     }
                 });
                 chart.spawn(Node { column_gap: px(4), flex_shrink: 0.0, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                    row.spawn(Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() })
+                    row.spawn((FinanceChartPart::Axis, Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() }))
                         .with_children(|axis| {
                             for k in 0..5 {
-                                let top = M.2 + (CHART_H as f32 - M.2 - M.3) * k as f32 / 4.0 - 7.0;
                                 let v = bounds.1 - (bounds.1 - bounds.0) * k as f64 / 4.0;
                                 let text = if percent { format!("{:.2}%", v) } else if v == 0.0 { "0".into() } else { fmt_axis(v) };
-                                axis.spawn((label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(top), ..default() }));
+                                axis.spawn((FinanceChartPart::Tick(k), label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(tick_top(CHART_H as f32, k)), ..default() }));
                             }
                         });
                     row.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), ..default() }).with_children(|col| {
                         col.spawn((
-                            ImageNode::new(image),
-                            Node { width: Val::Percent(100.0), height: px(CHART_H as f32), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
+                            FinanceChartPart::Image(index),
+                            ImageNode { image_mode: bevy::ui::widget::NodeImageMode::Stretch, ..ImageNode::new(image) },
+                            Node { width: Val::Percent(100.0), height: px(CHART_H as f32), min_width: px(0), min_height: px(0), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
                             BorderColor::all(hex(INK)),
                         ));
                         if let (Some(a), Some(b)) = (series.first(), series.last()) {
@@ -784,7 +796,8 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
             });
     }
         });
-    spawn_recent_loans(p, f);
+    let empty = crate::finance_bank_data::RecentBankAccounts::default();
+    crate::finance_recent::spawn_tables(p, &bank.name, f.recent_accounts.get(&bank.firm).unwrap_or(&empty), &recent, 0);
     spawn_controls(p, f, state);
 }
 
@@ -858,11 +871,13 @@ fn spawn_market_charts(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, 
     let series = f.bank_history.market_series();
     p.spawn(label("Market-wide charts", 16.0, INK));
     p.spawn(label("Totals across every bank, over the kept history of at most 200 days.", 12.0, MUTED));
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
+    p.spawn(chart_grid(charts.len()))
         .with_children(|grid| {
-            for RenderedChart { title, lines, percent, image, bounds } in charts {
+            let chart_count = charts.len();
+            for (index, RenderedChart { title, lines, percent, image, bounds }) in charts.into_iter().enumerate() {
+                let full = chart_count % 2 == 1 && index + 1 == chart_count;
                 let p = &mut *grid;
-                p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(49.0), ..default() })
+                p.spawn((FinanceChartPanel(index), Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(100.0), min_width: px(0), grid_column: if full { bevy::ui::GridPlacement::span(2) } else { bevy::ui::GridPlacement::auto() }, ..default() }))
                     .insert(BorderColor::all(hex(INK)))
                     .with_children(|chart| {
                         chart.spawn(toolbar()).with_children(|head| {
@@ -874,19 +889,19 @@ fn spawn_market_charts(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, 
                             }
                         });
                         chart.spawn(Node { column_gap: px(4), flex_shrink: 0.0, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                            row.spawn(Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() })
+                            row.spawn((FinanceChartPart::Axis, Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() }))
                                 .with_children(|axis| {
                                     for k in 0..5 {
-                                        let top = M.2 + (CHART_H as f32 - M.2 - M.3) * k as f32 / 4.0 - 7.0;
                                         let v = bounds.1 - (bounds.1 - bounds.0) * k as f64 / 4.0;
                                         let text = if percent { format!("{:.2}%", v) } else if v == 0.0 { "0".into() } else { fmt_axis(v) };
-                                        axis.spawn((label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(top), ..default() }));
+                                        axis.spawn((FinanceChartPart::Tick(k), label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(tick_top(CHART_H as f32, k)), ..default() }));
                                     }
                                 });
                             row.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), ..default() }).with_children(|col| {
                                 col.spawn((
-                                    ImageNode::new(image),
-                                    Node { width: Val::Percent(100.0), height: px(CHART_H as f32), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
+                                    FinanceChartPart::Image(index),
+                                    ImageNode { image_mode: bevy::ui::widget::NodeImageMode::Stretch, ..ImageNode::new(image) },
+                                    Node { width: Val::Percent(100.0), height: px(CHART_H as f32), min_width: px(0), min_height: px(0), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
                                     BorderColor::all(hex(INK)),
                                 ));
                                 if let (Some(a), Some(b)) = (series.first(), series.last()) {
@@ -937,6 +952,8 @@ fn spawn_overview(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, chart
 pub fn setup_finance(mut commands: Commands) {
     commands.init_resource::<FinanceState>();
     commands.init_resource::<FinanceMemory>();
+    commands.init_resource::<crate::finance_recent::RecentTableState>();
+    commands.init_resource::<crate::finance_recent::FirmTableWheel>();
 }
 
 /// # Spawn Screen
@@ -999,6 +1016,7 @@ pub struct FinanceUi<'w, 's> {
     detail_bar: Query<'w, 's, &'static mut Visibility, With<crate::DetailBar>>,
     images: ResMut<'w, Assets<Image>>,
     tabs: Query<'w, 's, (&'static UiAction, &'static mut BackgroundColor)>,
+    recent: Res<'w, crate::finance_recent::RecentTableState>,
 }
 
 /// # Refresh Finance
@@ -1045,12 +1063,17 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
         return;
     }
     let Some(f) = ui.snapshot.finance.as_ref() else { return };
+    if ui.state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id)) {
+        forget_removed_selection(&mut ui.state, f);
+        mem.charts = None;
+    }
     let s = &*ui.state;
     let key = DrawnKey {
         day: ui.snapshot.day,
         commands: ui.snapshot.commands_applied,
         banks: f.banks.len(),
         view: (s.tab, s.search.clone(), s.search_focus, s.status, s.kind_filter, s.sort_col, s.sort_desc, s.selected.map(|id| (id, s.selected_checking))),
+        recent_sort: ui.recent.sort,
     };
     if mem.drawn.as_ref() == Some(&key) {
         return;
@@ -1078,8 +1101,9 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
                 let f2 = content.clone();
                 let v2 = view_copy(&view);
                 let c2 = charts.clone();
+                let recent = ui.recent.clone();
                 commands.entity(entity).with_children(move |p| {
-                    spawn_chart_view(p, &f2, &v2, c2);
+                    spawn_chart_view(p, &f2, &v2, c2, recent);
                 });
             }
         }
@@ -1141,8 +1165,10 @@ pub fn scroll_finance(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     state: Res<FinanceState>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut scrolls: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform, &mut ScrollPosition), With<FinanceRoot>>,
+    mut scrolls: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform, &mut ScrollPosition), (With<FinanceRoot>, Without<crate::finance_recent::RecentScroll>)>,
     mut last_tab: Local<Option<FinanceTab>>,
+    mut tables: Query<(&crate::finance_recent::RecentScroll, &ComputedNode, &bevy::ui::UiGlobalTransform, &mut ScrollPosition)>,
+    mut recent: ResMut<crate::finance_recent::RecentTableState>,
 ) {
     let mut dy = 0.0;
     for w in wheel.read() {
@@ -1170,10 +1196,167 @@ pub fn scroll_finance(
     for (node, tf, mut scroll) in scrolls.iter_mut() {
         let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { 1.0 };
         if cursor.is_some_and(|c| node.contains_point(*tf, c * scale)) {
+            if cursor.is_some_and(|c| crate::finance_recent::scroll_table(0, c, dy, &mut tables, &mut recent)) {
+                continue;
+            }
             let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0);
             scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
         }
     }
+}
+
+/// Grid holding the charts of the current Finance view.
+#[derive(Component)]
+pub(crate) struct FinanceChartGrid(usize);
+
+/// Panel containing one Finance chart, by its position in the grid.
+#[derive(Component)]
+pub(crate) struct FinanceChartPanel(usize);
+
+/// Part of a Finance chart that follows the panel's height.
+#[derive(Component, Clone, Copy)]
+pub(crate) enum FinanceChartPart {
+    Axis,
+    Tick(usize),
+    Image(usize),
+}
+
+/// # Chart Grid
+///
+/// Returns a two-column grid bundle for [count] charts that fills the
+/// width of the Finance screen.
+fn chart_grid(count: usize) -> impl Bundle {
+    (
+        FinanceChartGrid(count),
+        Node {
+            display: Display::Grid,
+            grid_template_columns: vec![bevy::ui::RepeatedGridTrack::flex(2, 1.0)],
+            column_gap: px(10),
+            row_gap: px(6),
+            width: Val::Percent(100.0),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
+}
+
+/// # Tick Top
+///
+/// Position of vertical-axis label [k] on a chart image [height] pixels
+/// tall, following the stretched image's gridlines.
+fn tick_top(height: f32, k: usize) -> f32 {
+    let inner = (height - 2.0).max(0.0);
+    let fraction = (M.2 + (CHART_H as f32 - M.2 - M.3) * k as f32 / 4.0) / CHART_H as f32;
+    1.0 + inner * fraction - 7.0
+}
+
+/// # Plot Height
+///
+/// Equal plot height that fits every row of charts into [available]
+/// logical pixels after the row [overheads] and gaps. Small windows keep
+/// a minimum readable height and scroll. The result stays within the
+/// chart texture limits.
+fn plot_height(available: f32, overheads: &[f32]) -> Option<f32> {
+    if overheads.is_empty() || !available.is_finite() {
+        return None;
+    }
+    let rows = overheads.len() as f32;
+    let h = (available - overheads.iter().sum::<f32>() - 6.0 * (rows - 1.0)) / rows;
+    if !h.is_finite() {
+        return None;
+    }
+    Some(h.floor().clamp(120.0, crate::good_details::MAX_CHART_SIDE as f32))
+}
+
+/// # Resize Charts
+///
+/// Sizes the Finance chart plots so the chart grid fills the visible
+/// Finance panel below its headings, and moves the axis labels with them.
+pub(crate) fn resize_finance_charts(
+    roots: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform, &ScrollPosition), With<FinanceRoot>>,
+    grids: Query<(&FinanceChartGrid, &ComputedNode, &bevy::ui::UiGlobalTransform)>,
+    panels: Query<(&FinanceChartPanel, &ComputedNode)>,
+    mut parts: Query<(&FinanceChartPart, &ComputedNode, &mut Node)>,
+    added: Query<(), Added<FinanceChartPart>>,
+    mut last: Local<std::collections::HashMap<usize, f32>>,
+) {
+    let Ok((root, root_tf, scroll)) = roots.single() else { return };
+    let Ok((grid, grid_node, grid_tf)) = grids.single() else { return };
+
+    let mut measured = None;
+    if !root.is_empty() && !grid_node.is_empty() {
+        measured = measured_plot_height(root, root_tf, scroll, grid, grid_node, grid_tf, &panels, &parts);
+    }
+    if let Some(h) = measured {
+        last.insert(grid.0, h);
+    }
+    // A redrawn screen starts at the previous height until its layout is measured.
+    let height = match measured {
+        Some(h) => h,
+        None if !added.is_empty() => match last.get(&grid.0) {
+            Some(h) => *h,
+            None => return,
+        },
+        None => return,
+    };
+    for (part, _, mut node) in parts.iter_mut() {
+        match *part {
+            FinanceChartPart::Axis | FinanceChartPart::Image(_) => {
+                let want = px(height);
+                if node.height != want {
+                    node.height = want;
+                }
+            }
+            FinanceChartPart::Tick(k) => {
+                let want = px(tick_top(height, k));
+                if node.top != want {
+                    node.top = want;
+                }
+            }
+        }
+    }
+}
+
+/// # Measured Plot Height
+///
+/// Returns the plot height that fits the laid-out chart grid into the
+/// Finance root, or None before the first layout.
+fn measured_plot_height(
+    root: &ComputedNode,
+    root_tf: &bevy::ui::UiGlobalTransform,
+    scroll: &ScrollPosition,
+    grid: &FinanceChartGrid,
+    grid_node: &ComputedNode,
+    grid_tf: &bevy::ui::UiGlobalTransform,
+    panels: &Query<(&FinanceChartPanel, &ComputedNode)>,
+    parts: &Query<(&FinanceChartPart, &ComputedNode, &mut Node)>,
+) -> Option<f32> {
+    let scale = root.inverse_scale_factor;
+    let root_top = root_tf.affine().translation.y - root.size().y / 2.0;
+    let grid_top = grid_tf.affine().translation.y - grid_node.size().y / 2.0;
+    let offset = (grid_top - root_top) * scale + scroll.0.y;
+    // Keep the root's bottom padding below the last row.
+    let available = root.size().y * scale - offset - 10.0;
+
+    let mut images: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
+    for (part, computed, _) in parts.iter() {
+        if let FinanceChartPart::Image(i) = part {
+            images.insert(*i, computed.size().y * scale);
+        }
+    }
+    let rows = grid.0.div_ceil(2);
+    let mut overheads = vec![0.0f32; rows];
+    for (panel, computed) in panels.iter() {
+        let image = *images.get(&panel.0)?;
+        if computed.is_empty() || image <= 0.0 {
+            return None;
+        }
+        let row = panel.0 / 2;
+        if let Some(o) = overheads.get_mut(row) {
+            *o = o.max((computed.size().y * scale - image).max(0.0));
+        }
+    }
+    plot_height(available, &overheads)
 }
 
 /// # Type Finance Search
@@ -1384,5 +1567,144 @@ mod tests {
         state.search = "checking".into();
         let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
         assert_eq!(ids, [2]);
+    }
+
+    /// # Plot Height Fills Available Space
+    ///
+    /// Checks that chart plots grow with the available panel height, keep
+    /// a readable minimum, and stay within the texture limit.
+    #[test]
+    fn plot_height_fills_available_space() {
+        assert_eq!(plot_height(706.0, &[50.0, 50.0]), Some(300.0));
+        assert_eq!(plot_height(906.0, &[50.0, 50.0]), Some(400.0));
+        assert_eq!(plot_height(100.0, &[50.0, 50.0]), Some(120.0));
+        assert_eq!(plot_height(100_000.0, &[50.0]), Some(crate::good_details::MAX_CHART_SIDE as f32));
+        assert_eq!(plot_height(500.0, &[]), None);
+        assert_eq!(plot_height(f32::NAN, &[50.0]), None);
+    }
+
+}
+
+#[cfg(test)]
+mod closed_bank_tests {
+    use super::*;
+    use crate::finance_data::FinanceHistory;
+    use simpler_economy::game::actor::Actor;
+    use simpler_economy::game::econ_module::{Bank, EconomicModule, ProductionLine, CLOSED_BANK_GRACE_DAYS};
+    use simpler_economy::game::firm::Firm;
+
+    /// # Closed Banks Expire From Finance
+    ///
+    /// Hosted, dropped and liquidated banks remain visible as empty closed
+    /// rows for 30 days. Market charts stop adding them after closure while
+    /// keeping earlier days, and a removed selected bank closes its chart view.
+    #[test]
+    fn closed_banks_expire_after_thirty_days_and_clear_chart_selection() {
+        for mode in 0..3 {
+            let mut state = crate::scenario::load_example(0).expect("load example");
+            let coin = state.market.principal().expect("coin");
+            let depositor = *state.actors.pops.keys().next().expect("pop");
+            state.actors.firms.clear();
+            state.market.player_banking.preferred_bank = None;
+            for (id, cash) in [(9001usize, 100.0), (9002, 30.0)] {
+                let mut f = Firm::new(id, format!("Test {id}"));
+                f.receive_good(coin, cash);
+                f.econ_modules.push(EconomicModule::Bank(Bank::new()));
+                if mode < 2 {
+                    f.add_production_line(ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+                }
+                state.actors.firms.insert(id, f);
+            }
+            let start = state.turn;
+            let mut history = FinanceHistory::default();
+            history.record(&state);
+            assert_eq!(history.screen(&state).bank_history.market_series().last().unwrap().cash, 130.0);
+
+            state.turn = start + 1;
+            let closed = state.turn;
+            {
+                let b = state.actors.firms.get_mut(&9001).unwrap().bank_mut().unwrap();
+                b.deposits.insert(Actor::Pop(depositor), 10.0);
+                b.closing = true;
+                b.enabled = false;
+                b.drop_requested = mode == 1;
+            }
+            simpler_economy::game::econ_module::run_bank_closure(
+                &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+            );
+            // Simulate removal of a dedicated firm by liquidation.
+            if mode == 2 {
+                assert!(state.actors.firms[&9001].is_dead());
+                state.actors.firms.remove(&9001);
+            }
+            let same_day = history.screen(&state);
+            let same = same_day.banks.iter().find(|b| b.firm == 9001);
+            if mode < 2 {
+                assert_eq!(same.expect("same-day closed row").condition, BankStatus::Closed);
+                assert_eq!(same.unwrap().cash, 0.0);
+            }
+
+            history.record(&state);
+            let screen = history.screen(&state);
+            let row = screen.banks.iter().find(|b| b.firm == 9001).expect("closed bank listed");
+            assert_eq!(row.condition, BankStatus::Closed);
+            assert_eq!((row.cash, row.deposits, row.loans, row.loan_count), (0.0, 0.0, 0.0, 0));
+            let market = screen.bank_history.market_series();
+            assert_eq!(market[0].cash, 130.0, "earlier market history is kept");
+            assert_eq!(market.last().unwrap().cash, 30.0, "closed bank no longer counts");
+
+            let mut ui = FinanceState::default();
+            ui.selected = Some(9001);
+            ui.tab = FinanceTab::Charts;
+            forget_removed_selection(&mut ui, &screen);
+            assert_eq!(ui.selected, Some(9001), "closed bank can still be viewed during grace");
+
+            state.turn = closed + CLOSED_BANK_GRACE_DAYS - 1;
+            history.record(&state);
+            assert!(history.screen(&state).banks.iter().any(|b| b.firm == 9001));
+
+            // Removing the list entry does not depend on a new daily capture.
+            state.turn = closed + CLOSED_BANK_GRACE_DAYS;
+            if mode == 0 {
+                simpler_economy::game::econ_module::run_bank_closure(
+                    &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                    &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+                );
+                assert!(state.actors.firms[&9001].bank().is_none());
+            }
+            history.record(&state);
+            let screen = history.screen(&state);
+            assert!(!screen.banks.iter().any(|b| b.firm == 9001));
+            assert!(!screen.recent_accounts.contains_key(&9001));
+            assert!(screen.banks.iter().any(|b| b.firm == 9002));
+            let market = screen.bank_history.market_series();
+            assert_eq!(market[0].cash, 130.0);
+            assert_eq!(market.last().unwrap().cash, 30.0);
+            assert_eq!(market.last().unwrap().closed_banks, 0);
+
+            forget_removed_selection(&mut ui, &screen);
+            assert_eq!(ui.selected, None);
+            assert_eq!(ui.tab, FinanceTab::Banks);
+
+            // Even a stale selection renders without panicking, with or without other banks.
+            let mut stale = FinanceState::default();
+            stale.selected = Some(9001);
+            stale.tab = FinanceTab::Charts;
+            let mut images = Assets::<Image>::default();
+            assert_eq!(selected_bank(&screen, &stale).unwrap().firm, 9002);
+            let _ = render_chart_images(&screen, &stale, &mut images);
+            state.actors.firms.clear();
+            state.turn += 1;
+            history.record(&state);
+            state.turn += CLOSED_BANK_GRACE_DAYS;
+            history.record(&state);
+            let empty = history.screen(&state);
+            assert!(empty.banks.is_empty());
+            assert!(render_chart_images(&empty, &stale, &mut images).is_empty());
+            forget_removed_selection(&mut stale, &empty);
+            assert_eq!(stale.selected, None);
+            assert_eq!(stale.tab, FinanceTab::Banks);
+        }
     }
 }

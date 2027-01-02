@@ -174,8 +174,7 @@ enum BodySig {
     BankEditor {
         firm_id: usize,
         module_index: usize,
-        deposits: usize,
-        loans: usize,
+        player_controlled: bool,
         rates_auto: bool,
     },
     CheckingBankEditor {
@@ -224,9 +223,6 @@ pub struct FirmBodyRoot;
 #[derive(Component)]
 pub struct FirmScroll;
 
-/// Marks a scrollable deposits or loans table on the bank card.
-#[derive(Component)]
-pub struct BankTableScroll;
 /// Marks the New Game warmup overlay banner.
 #[derive(Component)]
 pub struct WarmupBannerRoot;
@@ -308,10 +304,6 @@ pub enum FirmText {
     BankDepositInput,
     BankLoanInput,
     RegistrySummary,
-    BankDepositRow(usize),
-    BankLoanRow(usize),
-    BankDepositCell(usize, usize),
-    BankLoanCell(usize, usize),
     // Goods table
     GoodStock(usize),
     GoodMarket(usize),
@@ -648,6 +640,71 @@ fn card_constrained(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce
     ))
     .with_children(|c| {
         c.spawn(label(title, 15.0, INK));
+        body(c);
+    });
+}
+
+const DEV_BG: u32 = 0xF5BE82;
+const DEV_ACTIVE: u32 = 0xEE9E50;
+const DEV_DISABLED: u32 = 0xF8E2C9;
+const DEV_INK: u32 = 0x9C3D12;
+
+/// # Bank Button
+///
+/// Spawns a bank control button. When [dev] is true, the button is
+/// amber with a dark orange border and starts with a DEV label.
+fn bank_btn(p: &mut ChildSpawnerCommands, dev: bool, text: &str, action: FirmUiAction, width: f32, bg: u32) {
+    if !dev {
+        btn(p, text, action, width, bg);
+        return;
+    }
+    let color = if bg == ACTIVE_BG { DEV_ACTIVE } else { DEV_BG };
+    let text = if text.starts_with("DEV:") { text.to_string() } else { format!("DEV {text}") };
+    p.spawn((
+        Button,
+        action,
+        Node {
+            min_width: px(width),
+            height: px(26),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(8)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(DEV_INK)),
+        BackgroundColor(hex(color)),
+    ))
+    .with_child(label(text, 13.0, DEV_INK));
+}
+
+/// # Bank Control Card
+///
+/// Spawns the bank rates and reserves card, styled as a debug panel when
+/// [dev] is true.
+fn bank_control_card(p: &mut ChildSpawnerCommands, dev: bool, body: impl FnOnce(&mut ChildSpawnerCommands)) {
+    if !dev {
+        card(p, "Bank Rates & Reserves", body);
+        return;
+    }
+    p.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+            padding: UiRect::all(px(10)),
+            border: UiRect::all(px(2)),
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: px(0.0),
+            min_width: px(0.0),
+            ..default()
+        },
+        BorderColor::all(hex(DEV_INK)),
+        BackgroundColor(hex(0xFFF0DF)),
+    ))
+    .with_children(|c| {
+        c.spawn(label("DEV — Bank Rates & Reserves", 15.0, DEV_INK));
         body(c);
     });
 }
@@ -1203,7 +1260,7 @@ pub fn scroll_player_firm(
     state: Res<PlayerFirmState>,
     mut wheel: MessageReader<MouseWheel>,
     mut scrollables: Query<&mut ScrollPosition, With<FirmScroll>>,
-    mut tables: Query<&mut ScrollPosition, (With<BankTableScroll>, Without<FirmScroll>)>,
+    table_wheel: Res<crate::finance_recent::FirmTableWheel>,
     popouts: Query<Entity, With<FirmPopoutWindow>>,
     primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
 ) {
@@ -1219,13 +1276,10 @@ pub fn scroll_player_firm(
             bevy::input::mouse::MouseScrollUnit::Pixel => ev.y,
         })
         .sum();
-    if delta.abs() < 0.01 {
+    if delta.abs() < 0.01 || table_wheel.0 {
         return;
     }
     for mut sp in &mut scrollables {
-        sp.y = (sp.y - delta).max(0.0);
-    }
-    for mut sp in &mut tables {
         sp.y = (sp.y - delta).max(0.0);
     }
 }
@@ -1460,8 +1514,7 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
             Some(ModuleDetailSnapshot::Bank(b)) => BodySig::BankEditor {
                 firm_id: s.firm_id,
                 module_index: idx,
-                deposits: b.deposits_list.len(),
-                loans: b.loans_list.len(),
+                player_controlled: s.player_controlled,
                 rates_auto: b.rates_auto,
             },
             Some(ModuleDetailSnapshot::CheckingBank(cb)) => BodySig::CheckingBankEditor {
@@ -1740,7 +1793,8 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                         });
                     row.spawn(Node { column_gap: px(6), ..default() }).with_children(|acts| {
                         btn(acts, "Edit", FirmUiAction::EditModule(m.module_index), 58.0, ACTIVE_BG);
-                        btn(acts, "Remove", FirmUiAction::RemoveModule(m.module_index), 72.0, PAPER_SHADE);
+                        let dev_bank = !s.player_controlled && matches!(m.detail, ModuleDetailSnapshot::Bank(_));
+                        bank_btn(acts, dev_bank, if dev_bank { "DEV: Remove" } else { "Remove" }, FirmUiAction::RemoveModule(m.module_index), 72.0, PAPER_SHADE);
                     });
                 });
             }
@@ -1809,7 +1863,8 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
     })
     .with_children(|top| {
         btn(top, "<- Firm Home", FirmUiAction::SetTab(FirmTab::Home), 108.0, PAPER_SHADE);
-        btn(top, "Remove Module", FirmUiAction::RemoveModule(module_index), 120.0, PAPER_SHADE);
+        let dev_bank = !s.player_controlled && matches!(find_module(s, module_index).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_)));
+        bank_btn(top, dev_bank, if dev_bank { "DEV: Remove Module" } else { "Remove Module" }, FirmUiAction::RemoveModule(module_index), 120.0, PAPER_SHADE);
     });
 
     match find_module(s, module_index).map(|m| &m.detail) {
@@ -2208,7 +2263,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
             });
         }
         Some(ModuleDetailSnapshot::Bank(b)) => {
-            card(p, "Bank Rates & Reserves", |c| {
+            let dev = !s.player_controlled;
+            bank_control_card(p, dev, |c| {
+                if dev {
+                    c.spawn(label("DEV — debug controls. This bank is not yours; normal players cannot manage it.", 13.0, DEV_INK));
+                }
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Status:", 13.0, INK));
@@ -2225,15 +2284,15 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                                 padding: UiRect::horizontal(px(8)),
                                 ..default()
                             },
-                            BorderColor::all(hex(INK)),
-                            BackgroundColor(hex(ACTIVE_BG)),
+                            BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                            BackgroundColor(hex(if dev { DEV_ACTIVE } else { ACTIVE_BG })),
                         ))
                         .with_child((label("Open", 13.0, INK), FirmText::BankEnabledBtn));
                     });
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() }).with_children(|r| {
                     let mode = if b.rates_auto { "Auto" } else { "Manual" };
                     r.spawn(label(format!("Rate setting: {mode}"), 13.0, INK));
-                    btn(r, if b.rates_auto { "Switch to Manual" } else { "Switch to Auto" }, FirmUiAction::ToggleBankRatesAuto(module_index), 140.0, if b.rates_auto { ACTIVE_BG } else { PAPER_SHADE });
+                    bank_btn(r, dev, if b.rates_auto { "Switch to Manual" } else { "Switch to Auto" }, FirmUiAction::ToggleBankRatesAuto(module_index), 140.0, if b.rates_auto { ACTIVE_BG } else { PAPER_SHADE });
                 });
                 c.spawn(label(if b.rates_auto { "Auto sets deposit and loan rates each day with the same logic AI banks use. Manual rate controls are off." } else { "Rates are daily, in percent. Steps are percentage points (pp), added to the current rate." }, 12.0, MUTED));
                 for (loan, title) in [(false, "Deposit Rate:"), (true, "Loan Rate:")] {
@@ -2246,11 +2305,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                                 if b.rates_auto {
                                     r.spawn((
                                         Node { min_width: px(58), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), ..default() },
-                                        BorderColor::all(hex(INK)),
-                                        BackgroundColor(hex(0xD9D2C3)),
+                                        BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                        BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
                                     )).with_child(label(format!("{text}pp"), 12.0, MUTED));
                                 } else {
-                                    btn(r, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
+                                    bank_btn(r, dev, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
                                 }
                             }
                             r.spawn((label("", 13.0, INK), if loan { FirmText::BankLoanRate } else { FirmText::BankDepositRate }));
@@ -2260,11 +2319,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                                 if b.rates_auto {
                                     r.spawn((
                                         Node { min_width: px(58), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), ..default() },
-                                        BorderColor::all(hex(INK)),
-                                        BackgroundColor(hex(0xD9D2C3)),
+                                        BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                        BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
                                     )).with_child(label(format!("{text}pp"), 12.0, MUTED));
                                 } else {
-                                    btn(r, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
+                                    bank_btn(r, dev, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
                                 }
                             }
                             let focused = false;
@@ -2272,52 +2331,47 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                             if b.rates_auto {
                                 r.spawn((
                                     Node { min_width: px(72), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)), ..default() },
-                                    BorderColor::all(hex(INK)),
-                                    BackgroundColor(hex(0xD9D2C3)),
+                                    BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                    BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
                                 )).with_child((label("%", 13.0, MUTED), if loan { FirmText::BankLoanInput } else { FirmText::BankDepositInput }));
                             } else {
                             r.spawn((
                                 Button,
                                 FirmUiAction::FocusBankRateInput(module_index, loan),
                                 Node { min_width: px(72), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)), ..default() },
-                                BorderColor::all(hex(INK)),
-                                BackgroundColor(hex(PAPER_SHADE)),
+                                BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                BackgroundColor(hex(if dev { DEV_BG } else { PAPER_SHADE })),
                             )).with_child((label("%", 13.0, INK), if loan { FirmText::BankLoanInput } else { FirmText::BankDepositInput }));
                             }
                             if b.rates_auto {
                                 r.spawn((
                                     Node { min_width: px(40), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
-                                    BorderColor::all(hex(INK)),
-                                    BackgroundColor(hex(0xD9D2C3)),
+                                    BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                    BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
                                 )).with_child(label("Set", 12.0, MUTED));
                             } else {
-                                btn(r, "Set", FirmUiAction::ApplyBankRateInput(module_index, loan), 40.0, PAPER_SHADE);
+                                bank_btn(r, dev, "Set", FirmUiAction::ApplyBankRateInput(module_index, loan), 40.0, PAPER_SHADE);
                             }
                         });
                 }
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Reserve Ratio:", 13.0, INK));
-                        btn(r, "-5%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.05), 44.0, PAPER_SHADE);
-                        btn(r, "-1%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.01), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "-5%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.05), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "-1%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.01), 44.0, PAPER_SHADE);
                         r.spawn((label("", 13.0, INK), FirmText::BankReserveRatio));
-                        btn(r, "+1%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.01), 44.0, PAPER_SHADE);
-                        btn(r, "+5%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.05), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "+1%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.01), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "+5%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.05), 44.0, PAPER_SHADE);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::BankSummary));
                 c.spawn((label("", 12.0, INK), FirmText::BankModeNote));
                 btn(c, "Open Finance: bank list and charts", FirmUiAction::OpenFinanceBank, 250.0, PAPER_SHADE);
             });
 
-            p.spawn(Node { width: percent(100.0), column_gap: px(10), flex_shrink: 0.0, ..default() })
-                .with_children(|cols| {
-                    card(cols, "Active Deposits", |c| {
-                        spawn_bank_table(c, &["Depositor", "Amount", "Rate"], false, b.deposits_list.len(), b.deposit_rate);
-                    });
-                    card(cols, "Active Loans", |c| {
-                        spawn_bank_table(c, &["Borrower", "Amount", "Rate", "Term", "Remaining", "Days in arrears"], true, b.loans_list.len(), b.loan_rate);
-                    });
-                });
+            p.spawn((
+                crate::finance_recent::FirmRecentTables,
+                Node { width: percent(100.0), flex_direction: FlexDirection::Column, row_gap: px(5), flex_shrink: 0.0, ..default() },
+            ));
             card(p, "Deposits and Loans", |c| {
                 legend(c, &[("deposits", SAGE), ("loans", TERRACOTTA)]);
                 chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
@@ -2330,52 +2384,6 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
     }
 }
 
-
-/// # Spawn Bank Table
-///
-/// Spawns a headered, scrollable table of the bank's deposits or loans.
-fn spawn_bank_table(c: &mut ChildSpawnerCommands, headers: &[&str], loans: bool, rows: usize, _rate: f64) {
-    c.spawn((
-        BankTableScroll,
-        Node {
-            flex_direction: FlexDirection::Column,
-            width: Val::Percent(100.0),
-            max_height: px(180),
-            overflow: Overflow::scroll_y(),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        ScrollPosition::default(),
-    ))
-    .with_children(|table| {
-        table.spawn(Node { width: Val::Percent(100.0), border: UiRect::bottom(px(1)), flex_shrink: 0.0, ..default() })
-            .insert(BorderColor::all(hex(INK)))
-            .with_children(|hdr| {
-                for title in headers {
-                    hdr.spawn(Node { flex_grow: 1.0, flex_basis: px(0), padding: UiRect::horizontal(px(4)), ..default() })
-                        .with_child(label(*title, 11.0, INK));
-                }
-            });
-        if rows == 0 {
-            table.spawn(label(if loans { "No active loans." } else { "No deposits held." }, 12.0, MUTED));
-            return;
-        }
-        for i in 0..rows {
-            table.spawn((
-                Node { width: Val::Percent(100.0), flex_shrink: 0.0, padding: UiRect::vertical(px(2)), ..default() },
-                BackgroundColor(hex(if i % 2 == 0 { CREAM } else { 0xEFE8D8 })),
-            ))
-            .with_children(|row| {
-                let cols = headers.len();
-                for col in 0..cols {
-                    let tag = if loans { FirmText::BankLoanCell(i, col) } else { FirmText::BankDepositCell(i, col) };
-                    row.spawn(Node { flex_grow: 1.0, flex_basis: px(0), padding: UiRect::horizontal(px(4)), ..default() })
-                        .with_child((label("", 11.0, INK), tag));
-                }
-            });
-        }
-    });
-}
 
 fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts: &FirmCharts, selected: Option<usize>) {
     p.spawn(label(
@@ -3099,7 +3107,10 @@ pub fn sync_player_firm(
                 _ => true,
             },
         };
-        bg.0 = hex(if on { ACTIVE_BG } else { CREAM });
+        let dev_bank = !s.player_controlled && matches!(*chip, FirmChip::ModuleEnabled(idx) if matches!(find_module(s, idx).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_))));
+        bg.0 = hex(if dev_bank {
+            if on { DEV_ACTIVE } else { DEV_BG }
+        } else if on { ACTIVE_BG } else { CREAM });
     }
 
     let today_vals = flow_values(&s.budget.today);
@@ -3253,7 +3264,8 @@ pub fn sync_player_firm(
             },
             FirmText::BankEnabledBtn => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
                 Some(ModuleDetailSnapshot::Bank(b)) => {
-                    if b.enabled { "Open".into() } else { "Paused".into() }
+                    let status = if b.enabled { "Open" } else { "Paused" };
+                    if s.player_controlled { status.into() } else { format!("DEV {status}") }
                 }
                 _ => String::new(),
             },
@@ -3320,41 +3332,6 @@ pub fn sync_player_firm(
                 let text = if state.loan_rate_input.is_empty() { "type %".to_string() } else { state.loan_rate_input.clone() };
                 if state.rate_input_focus == Some(true) { format!("{text}|") } else { text }
             }
-            FirmText::BankDepositCell(i, col) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b.deposits_list.get(i).map(|(h, amt)| match col {
-                    0 => h.clone(),
-                    1 => fmt_coin(*amt),
-                    _ => fmt_rate_pct(b.deposit_rate),
-                }).unwrap_or_default(),
-                _ => String::new(),
-            },
-            FirmText::BankLoanCell(i, col) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b.loans_list.get(i).map(|(h, amt, rate, term, remaining, arrears)| match col {
-                    0 => h.clone(),
-                    1 => fmt_coin(*amt),
-                    2 => fmt_rate_pct(*rate),
-                    3 => format!("{term} days"),
-                    4 => format!("{remaining} days"),
-                    _ => format!("{arrears}"),
-                }).unwrap_or_default(),
-                _ => String::new(),
-            },
-            FirmText::BankDepositRow(i) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b
-                    .deposits_list
-                    .get(i)
-                    .map(|(h, amt)| format!("{h} - {}", fmt_coin(*amt)))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            },
-            FirmText::BankLoanRow(i) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b
-                    .loans_list
-                    .get(i)
-                    .map(|(h, amt, rate, _term, remaining, arrears)| format!("{h} - {} @ {} (remaining: {remaining}d, arrears: {arrears}d)", fmt_coin(*amt), fmt_rate_pct(*rate)))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            },
             FirmText::GoodStock(gid) => s
                 .goods
                 .iter()

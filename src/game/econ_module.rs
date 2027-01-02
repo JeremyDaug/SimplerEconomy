@@ -72,6 +72,8 @@ mod finance_adoption;
 #[cfg(test)]
 mod management_tests;
 #[cfg(test)]
+mod bank_closure_cash_tests;
+#[cfg(test)]
 mod bank_tests;
 #[cfg(test)]
 mod checking_tests;
@@ -91,7 +93,7 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
-pub use bank_closure::{bank_closure_pending, merge_bank_books, run_bank_closure};
+pub use bank_closure::{bank_closure_pending, finish_removed_bank, merge_bank_books, run_bank_closure, CLOSED_BANK_GRACE_DAYS};
 pub use checking_bank::{
     CheckingBank, CheckingBankStats, InterbankObligation, CHECKING_BANK_FEATURE,
     CHECKING_ACCOUNT_CLERICAL, CHECKING_BASE_CLERICAL, CHECKING_INTERBANK_SINGLE_LIMIT,
@@ -342,6 +344,9 @@ impl EconomicModule {
     /// stay open, see [`Self::should_close`]. A host stays alive while any of
     /// its modules is active.
     pub fn is_active(&self) -> bool {
+        if let Self::Bank(bank) = self && bank.is_closed() {
+            return false;
+        }
         !self.should_close()
     }
 
