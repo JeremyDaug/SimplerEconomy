@@ -279,9 +279,17 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
                 chance = chance.max(cfg.drop_base_chance);
             }
             let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
-            if roll < chance && settle_and_drop(actors, market, firm_id) {
-                changed += 1;
-                continue;
+            if roll < chance {
+                if settle_and_drop(actors, market, firm_id) {
+                    changed += 1;
+                    continue;
+                }
+                if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
+                    if bank.has_unsettled_obligations() {
+                        bank.closing = true;
+                        bank.enabled = false;
+                    }
+                }
             }
         }
         let firm = actors.firms.get(&firm_id).unwrap();

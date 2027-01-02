@@ -3157,7 +3157,8 @@ fn on_finance_button(
             finance.status = match i {
                 1 => Some(finance_bank_data::BankStatus::Healthy),
                 2 => Some(finance_bank_data::BankStatus::Troubled),
-                3 => Some(finance_bank_data::BankStatus::Closed),
+                3 => Some(finance_bank_data::BankStatus::Closing),
+                4 => Some(finance_bank_data::BankStatus::Closed),
                 _ => None,
             };
         }

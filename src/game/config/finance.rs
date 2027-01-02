@@ -52,6 +52,8 @@ pub const FINANCE_FUND_OWNERSHIP_LIMIT: f64 = 0.10;
 pub const FINANCE_PERFORMING_LOAN_SALE_RATIO: f64 = 0.90;
 /// Defaulted-loan sale price, as a share of carrying value, when a failed bank sells loans.
 pub const FINANCE_DEFAULTED_LOAN_SALE_RATIO: f64 = 0.50;
+/// Multiplier applied to loan sale prices after the first sale window.
+pub const FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO: f64 = 0.50;
 /// Minimum personality aggression at which a bank may move money between its own bank books.
 pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
 /// Arrears share at or above which automatic player banking treats a savings bank as troubled.
@@ -113,6 +115,8 @@ pub struct FinanceConfig {
     pub drop_tiny_days: u32,
     /// Book below this multiple of one day of upkeep counts as tiny.
     pub drop_tiny_upkeep_ratio: f64,
+    /// Multiplier applied to loan sale prices after the first sale window.
+    pub closing_deeper_discount_ratio: f64,
 }
 
 impl Default for FinanceConfig {
@@ -144,6 +148,7 @@ impl Default for FinanceConfig {
             adoption_saturation_banks: FINANCE_ADOPTION_SATURATION_BANKS,
             drop_tiny_days: FINANCE_DROP_TINY_DAYS,
             drop_tiny_upkeep_ratio: FINANCE_DROP_TINY_UPKEEP_RATIO,
+            closing_deeper_discount_ratio: FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO,
         }
     }
 }

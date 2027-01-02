@@ -161,8 +161,8 @@ impl FinanceHistory {
                 loan_rate: last.loan_rate,
                 reserve_ratio: if last.deposits > 0.0 { last.cash / last.deposits } else { 0.0 },
                 cash: last.cash,
-                deposits: last.deposits,
-                loans: last.loans,
+                deposits: 0.0,
+                loans: 0.0,
                 arrears_share: if last.loans > 0.0 { last.arrears / last.loans } else { 0.0 },
                 status: format!("Closed: {reason}"),
                 condition: crate::finance_bank_data::BankStatus::Closed,
@@ -223,7 +223,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
     let mut loan_weighted = 0.0;
     let mut arrears_principal = 0.0;
     let mut loan_defaults = 0.0;
-    let mut firms: Vec<_> = state.actors.firms.values().filter(|f| !f.is_dead() && f.bank().is_some()).collect();
+    let mut firms: Vec<_> = state.actors.firms.values().filter(|f| f.bank().is_some() && (!f.is_dead() || f.bank().is_some_and(|b| b.closing || !b.closure_note.is_empty()))).collect();
     firms.sort_by_key(|f| f.id);
     for firm in firms {
         let Some(bank) = firm.bank() else { continue };
@@ -253,11 +253,28 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             arrears_share: bank.arrears_share(),
             fulfillment: bank.fulfillment,
             status: {
-                let reasons = crate::finance_bank_data::trouble_reasons(bank, cash, factuals_arrears);
-                if reasons.is_empty() { "Healthy".into() } else { format!("Troubled: {}", reasons.join(", ")) }
+                if !bank.closing && !bank.closure_note.is_empty() && bank.loans.is_empty() && bank.total_deposits() < 1e-6 {
+                    format!("Closed: {}", bank.closure_note)
+                } else if bank.closing {
+                    format!(
+                        "Closing: day {}, loans sold {:.0}, deposits repaid {:.0}, haircut {:.1}%{}",
+                        bank.closing_days,
+                        bank.loans_sold,
+                        bank.deposits_repaid,
+                        bank.haircut * 100.0,
+                        if bank.closure_note.is_empty() { String::new() } else { format!(". {}", bank.closure_note) },
+                    )
+                } else {
+                    let reasons = crate::finance_bank_data::trouble_reasons(bank, cash, factuals_arrears);
+                    if reasons.is_empty() { "Healthy".into() } else { format!("Troubled: {}", reasons.join(", ")) }
+                }
             },
             host: crate::finance_bank_data::bank_names(firm).1,
-            condition: if crate::finance_bank_data::trouble_reasons(bank, cash, factuals_arrears).is_empty() {
+            condition: if !bank.closing && !bank.closure_note.is_empty() && bank.loans.is_empty() && bank.total_deposits() < 1e-6 {
+                crate::finance_bank_data::BankStatus::Closed
+            } else if bank.closing {
+                crate::finance_bank_data::BankStatus::Closing
+            } else if crate::finance_bank_data::trouble_reasons(bank, cash, factuals_arrears).is_empty() {
                 crate::finance_bank_data::BankStatus::Healthy
             } else {
                 crate::finance_bank_data::BankStatus::Troubled

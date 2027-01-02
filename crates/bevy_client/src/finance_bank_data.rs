@@ -18,6 +18,7 @@ pub enum BankStatus {
     #[default]
     Healthy,
     Troubled,
+    Closing,
     Closed,
 }
 
@@ -29,6 +30,7 @@ impl BankStatus {
         match self {
             Self::Healthy => "Healthy",
             Self::Troubled => "Troubled",
+            Self::Closing => "Closing",
             Self::Closed => "Closed",
         }
     }

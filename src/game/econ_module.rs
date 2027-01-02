@@ -54,6 +54,7 @@
 
 mod bank;
 mod bank_phase;
+mod bank_closure;
 mod border_merchant;
 mod constants;
 mod domestic_merchant;
@@ -85,6 +86,7 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
+pub use bank_closure::{bank_closure_pending, merge_bank_books, run_bank_closure};
 pub use finance_labor::allocate_finance_labor;
 pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
 pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};

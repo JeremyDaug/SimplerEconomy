@@ -345,6 +345,20 @@ pub struct Bank {
     /// When true, a player-controlled bank adjusts deposit and loan rates
     /// with the same daily logic AI banks use.
     pub rates_auto: bool,
+    /// True while this bank is winding down its accounts.
+    pub closing: bool,
+    /// Days spent closing.
+    pub closing_days: u32,
+    /// Turn on which closure last advanced, so later liquidations the same day do not advance it again.
+    pub closure_step_turn: u64,
+    /// Principal sold to other banks during closure.
+    pub loans_sold: f64,
+    /// Coin paid to depositors during closure.
+    pub deposits_repaid: f64,
+    /// Share of deposit claims written off at the end of closure, 0..=1.
+    pub haircut: f64,
+    /// Note for the player if their deposit was paid or their loan moved.
+    pub closure_note: String,
     /// Lifetime telemetry.
     pub stats: BankStats,
 }
@@ -376,6 +390,13 @@ impl Bank {
             clerical_credit: 0.0,
             fulfillment: 1.0,
             rates_auto: false,
+            closing: false,
+            closing_days: 0,
+            closure_step_turn: u64::MAX,
+            loans_sold: 0.0,
+            deposits_repaid: 0.0,
+            haircut: 0.0,
+            closure_note: String::new(),
             stats: BankStats::default(),
         }
     }

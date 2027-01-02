@@ -394,6 +394,15 @@ fn bank_closure_and_dying_borrower_settle_before_shareholders_with_exact_ledger(
     state.market.issue_ownership(OwnershipSubject::Firm(20), 1, 1.0);
 
     let mut day = state.open_ledger_day();
+    crate::game::econ_module::run_bank_closure(
+        &state.market,
+        state.turn,
+        &state.factuals,
+        &mut state.actors.pops,
+        &mut state.actors.firms,
+        &mut state.actors.institutions,
+        &mut state.actors.nations,
+    );
     state.liquidate_dead_firms(&mut day);
     state.close_ledger_day(&mut day);
 

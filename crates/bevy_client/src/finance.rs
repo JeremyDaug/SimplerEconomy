@@ -400,7 +400,7 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
         let search = crate::stock_market::search_text(&state.search, state.search_focus, "click to type a bank or host firm");
         button(bar, &search, UiAction::FinanceSearchFocus, state.search_focus);
         bar.spawn(label("Status:", 12.0, MUTED));
-        for (i, status) in [None, Some(BankStatus::Healthy), Some(BankStatus::Troubled), Some(BankStatus::Closed)].into_iter().enumerate() {
+        for (i, status) in [None, Some(BankStatus::Healthy), Some(BankStatus::Troubled), Some(BankStatus::Closing), Some(BankStatus::Closed)].into_iter().enumerate() {
             let count = f.banks.iter().filter(|b| status.is_none_or(|s| b.condition == s)).count();
             let name = status.map(BankStatus::label).unwrap_or("All");
             button(bar, &format!("{name} ({count})"), UiAction::FinanceStatus(i), state.status == status);
@@ -446,6 +446,7 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
                                 match row.condition {
                                     BankStatus::Healthy => SAGE,
                                     BankStatus::Troubled => TERRACOTTA,
+                                    BankStatus::Closing => TERRACOTTA,
                                     BankStatus::Closed => MUTED,
                                 }
                             } else {

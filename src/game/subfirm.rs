@@ -814,6 +814,7 @@ pub fn merge_firm_into_buyer(buyer: &mut Firm, target: &mut Firm) {
         buyer.pending_tax += target.pending_tax;
         target.pending_tax = 0.0;
     }
+    crate::game::econ_module::merge_bank_books(target, buyer);
     target.dead = true;
 }
 

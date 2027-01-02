@@ -2497,7 +2497,7 @@ impl PlayState {
                 }
             }
         }
-        self.liquidate_dead_firms(day);
+        self.run_closure_then_liquidate(day);
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
@@ -2850,7 +2850,30 @@ impl PlayState {
     /// Coin no one takes, from a firm listed on the market, adds to `day`'s
     /// pruned, so the ledger still balances. The firm then leaves the actors
     /// and the market.
+
+    fn run_closure_then_liquidate(&mut self, day: &mut LedgerDay) {
+        crate::game::econ_module::run_bank_closure(
+            &self.market,
+            self.turn,
+            &self.factuals,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+            &mut self.actors.institutions,
+            &mut self.actors.nations,
+        );
+        self.liquidate_dead_firms(day);
+    }
+
     pub(crate) fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
+        crate::game::econ_module::run_bank_closure(
+            &self.market,
+            self.turn,
+            &self.factuals,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+            &mut self.actors.institutions,
+            &mut self.actors.nations,
+        );
         // Loop because parent collapse loss-sharing can cascade into integrated children.
         loop {
             let mut dead: Vec<usize> = self.actors.firms.iter()
@@ -2858,6 +2881,10 @@ impl PlayState {
                 .map(|(id, _)| *id)
                 .collect();
             if dead.is_empty() {
+                break;
+            }
+            // Banks still settling stay dead but are not liquidated yet.
+            if dead.iter().all(|id| self.actors.firms.get(id).is_some_and(crate::game::econ_module::bank_closure_pending)) {
                 break;
             }
             dead.sort_unstable();
@@ -2894,6 +2921,9 @@ impl PlayState {
             let ordered = crate::game::subfirm::liquidation_order(&all_dead, &self.actors.firms);
             for id in ordered {
             let heir = largest_pop(&self.actors.pops, &self.market, 0);
+            if self.actors.firms.get(&id).is_some_and(crate::game::econ_module::bank_closure_pending) {
+                continue;
+            }
             if let Some(mut firm) = self.actors.firms.remove(&id) {
                 if let Some(coin) = self.market.principal() {
                     // 1. If this closing firm is a bank, pay depositors pro rata
