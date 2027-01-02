@@ -161,6 +161,8 @@ impl PlayState {
             if market_borrowed.from_foreign > 0.0 {
                 day.coins.entry(coin).or_default().border_in += market_borrowed.from_foreign;
             }
+            let fid_flows = self.market.take_fiduciary_flows();
+            fid_flows.apply_to(day.coins.entry(coin).or_default());
         }
         // Coin that crossed the border in the market day.
         if let Some(ext) = self.market.external.as_ref() {
@@ -300,6 +302,11 @@ impl PlayState {
                 day.turn,
                 flows.imbalance()
             );
+        }
+        if let Some(coin) = self.market.principal() {
+            let money_supply = day.coins.get(&coin).map(|f| f.closing).unwrap_or(0.0);
+            let trade_val: f64 = self.market.goods.iter().map(|(&id, g)| g.volume * self.market.price(id)).filter(|v| v.is_finite() && *v > 0.0).sum();
+            self.market.update_countercyclical_buffer(money_supply, trade_val, self.factuals.get_finance_config());
         }
         self.ledger.days.push(day);
     }
@@ -2852,7 +2859,7 @@ impl PlayState {
     /// and the market.
 
     fn run_closure_then_liquidate(&mut self, day: &mut LedgerDay) {
-        crate::game::econ_module::run_bank_closure(
+        let closure_flows = crate::game::econ_module::run_bank_closure(
             &self.market,
             self.turn,
             &self.factuals,
@@ -2861,11 +2868,14 @@ impl PlayState {
             &mut self.actors.institutions,
             &mut self.actors.nations,
         );
+        if let Some(coin) = self.market.principal() {
+            closure_flows.apply_to(day.coins.entry(coin).or_default());
+        }
         self.liquidate_dead_firms(day);
     }
 
     pub(crate) fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
-        crate::game::econ_module::run_bank_closure(
+        let closure_flows = crate::game::econ_module::run_bank_closure(
             &self.market,
             self.turn,
             &self.factuals,
@@ -2874,6 +2884,9 @@ impl PlayState {
             &mut self.actors.institutions,
             &mut self.actors.nations,
         );
+        if let Some(coin) = self.market.principal() {
+            closure_flows.apply_to(day.coins.entry(coin).or_default());
+        }
         // Loop because parent collapse loss-sharing can cascade into integrated children.
         loop {
             let mut dead: Vec<usize> = self.actors.firms.iter()
@@ -3077,7 +3090,9 @@ impl PlayState {
             self.market.amv.remove(&share_good);
             self.market.auction_records.remove(&share_good);
             self.market.relations.remove_actor(crate::game::actor::Actor::Firm(id));
-            self.actors.firms.remove(&id);
+            if let Some(firm) = self.actors.firms.remove(&id) {
+                self.market.keep_liquidated_checking_bank(&firm, self.turn);
+            }
             self.market.firms.remove(&id);
             }
         }

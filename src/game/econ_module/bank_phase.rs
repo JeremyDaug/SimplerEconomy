@@ -217,6 +217,27 @@ fn repay_savings_loan(
     checking + transfer_to_bank(bank_idx, payer, coin, rest, pops, firms, index)
 }
 
+/// # Retire Savings Fiduciary Credit
+///
+/// Destroys the share of transferred fiduciary credit associated with
+/// [paid_principal] collected on [loan] by the savings bank at [bank_idx].
+/// Interest does not retire fiduciary credit.
+fn retire_savings_fiduciary(bank_idx: usize, coin: usize, loan: &mut Loan, paid_principal: f64, firms: &mut [Firm]) {
+    let due = loan.transferred_fiduciary_due(paid_principal);
+    if due <= 0.0 {
+        return;
+    }
+    let firm = &mut firms[bank_idx];
+    let tracked = firm.bank().map(|b| b.get_fiduciary_outstanding()).unwrap_or(0.0);
+    let want = due.min(tracked).min(firm.holding(coin).max(0.0));
+    let destroyed = if want > 0.0 { firm.release_good(coin, want) } else { 0.0 };
+    if let Some(bank) = firm.bank_mut() {
+        bank.fiduciary_outstanding = (bank.fiduciary_outstanding - destroyed).max(0.0);
+        bank.fiduciary_unbooked += destroyed;
+    }
+    loan.transferred_fiduciary = (loan.transferred_fiduciary - destroyed).max(0.0);
+}
+
 /// Coin a depositor pulls today because the bank's `deposit_rate` is too low
 /// for it (zero when the rate is acceptable).
 ///
@@ -445,15 +466,25 @@ fn early_paydown(
                 continue;
             }
             budget -= paid;
+            let mut updated = None;
             if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
                 if let Some(loan) = bank.loans.get_mut(loan_idx) {
                     loan.principal = (loan.principal - paid).max(0.0);
                     if loan.principal <= BANK_MIN_AMOUNT {
                         loan.arrears = 0;
                     }
+                    if loan.transferred_fiduciary > 0.0 {
+                        updated = Some(loan.clone());
+                    }
                 }
                 bank.stats.loans_repaid += paid;
                 bank.stats.early_repayments += paid;
+            }
+            if let Some(mut loan) = updated {
+                retire_savings_fiduciary(bank_idx, coin, &mut loan, paid.min(principal), firms);
+                if let Some(saved) = firm_bank_mut(&mut firms[bank_idx]).and_then(|b| b.loans.get_mut(loan_idx)) {
+                    saved.transferred_fiduciary = loan.transferred_fiduciary;
+                }
             }
             touched.push(bank_idx);
         }
@@ -476,9 +507,16 @@ pub fn run_bank_phase(
     pops: &mut [Pop],
     firms: &mut [Firm],
     nation: Option<&Nation>,
-) {
+) -> crate::game::ledger::FiduciaryFlows {
     bank_day(market, factuals, pops, firms, nation);
+    let mut fid_flows = super::checking_phase::run_checking_phase_with_nation(market, factuals, pops, firms, nation);
+    for firm in firms.iter_mut() {
+        if let Some(bank) = firm.bank_mut() {
+            fid_flows.retired_by_repayment += std::mem::take(&mut bank.fiduciary_unbooked);
+        }
+    }
     refresh_pop_bank_deposits(pops, firms);
+    fid_flows
 }
 
 /// The banking day itself.
@@ -745,6 +783,7 @@ fn bank_day(
             let int_paid = paid.min(interest_due);
             let prin_paid = (paid - int_paid).max(0.0).min(loan.principal);
             loan.principal = (loan.principal - prin_paid).max(0.0);
+            retire_savings_fiduciary(bank_idx, coin, &mut loan, prin_paid, firms);
             interest_earned += int_paid;
             principal_repaid += prin_paid;
 
@@ -978,8 +1017,7 @@ fn bank_day(
         }
     }
 
-    // Checking banks: settlement, on-demand deposits, non-fiduciary lending.
-    super::checking_phase::run_checking_phase(market, factuals, pops, firms);
+    // Checking banks run right after bank_day in run_bank_phase.
 
     // -----------------------------------------------------------------------
     // 6. Rate adjustment and streak updates

@@ -1484,14 +1484,14 @@ impl Firm {
         for module in &mut self.econ_modules {
             match module {
                 crate::game::econ_module::EconomicModule::Bank(bank) => {
-                    if !bank.is_closed() && bank.should_close() && (bank.has_unsettled_obligations() || bank.closing) {
+                    if !bank.is_closed() && bank.should_close() && (bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.closing) {
                         bank.closing = true;
                         bank.drop_requested = true;
                         bank.enabled = false;
                     }
                 }
                 crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
-                    if !cb.is_closed() && cb.should_close() && (cb.has_unsettled_obligations() || cb.closing) {
+                    if !cb.is_closed() && cb.should_close() && (cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.closing) {
                         cb.closing = true;
                         cb.drop_requested = true;
                         cb.enabled = false;
@@ -1504,7 +1504,7 @@ impl Firm {
         for i in 0..self.econ_modules.len() {
             let should_close = self.econ_modules[i].should_close();
             let crate::game::econ_module::EconomicModule::Bank(bank) = &self.econ_modules[i] else { continue };
-            if !should_close || bank.closing || bank.is_closed() || bank.has_unsettled_obligations()
+            if !should_close || bank.closing || bank.is_closed() || bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0
                 || bank.total_pending_withdrawals() > crate::game::econ_module::BANK_MIN_AMOUNT {
                 continue;
             }
@@ -1524,7 +1524,7 @@ impl Firm {
         for i in 0..self.econ_modules.len() {
             let should_close = self.econ_modules[i].should_close();
             let crate::game::econ_module::EconomicModule::CheckingBank(cb) = &self.econ_modules[i] else { continue };
-            if !should_close || cb.closing || cb.is_closed() || cb.has_unsettled_obligations() {
+            if !should_close || cb.closing || cb.is_closed() || cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() {
                 continue;
             }
             let other_business = self.econ_modules.iter().any(|m| match m {
@@ -1548,10 +1548,10 @@ impl Firm {
             // liquidate_dead_firms can pay depositors pro rata before shareholders.
             self.econ_modules.retain(|module| match module {
                 crate::game::econ_module::EconomicModule::Bank(bank) => {
-                    module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations()
+                    module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0
                 }
                 crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
-                    module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations()
+                    module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary()
                 }
                 _ => module.is_active() || module.has_unsettled_obligations(),
             });
@@ -1560,10 +1560,10 @@ impl Firm {
         }
         self.econ_modules.retain(|module| match module {
             crate::game::econ_module::EconomicModule::Bank(bank) => {
-                module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations() || bank.is_closed()
+                module.is_active() || bank.closing || bank.drop_requested || bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.is_closed()
             }
             crate::game::econ_module::EconomicModule::CheckingBank(cb) => {
-                module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations() || cb.is_closed()
+                module.is_active() || cb.closing || cb.drop_requested || cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.is_closed()
             }
             _ => module.is_active() || module.has_unsettled_obligations(),
         });

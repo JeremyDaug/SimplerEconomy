@@ -304,3 +304,27 @@ enabled = true
 # Share of checking required reserves that may be missing before automatic
 # depositors leave the bank. A smaller shortfall does not start a run.
 # checking_trouble_shortfall_ratio = 0.01
+
+# Fiduciary checking bank adoption, reserve targets, lending limits, and pricing.
+# fiduciary_adoption_base_chance = 0.06
+# fiduciary_adoption_max_chance = 0.25
+# reserve_target_review_days = 10
+# reserve_target_max_step = 0.05
+# reserve_margin_aggressive = 0.05
+# reserve_margin_neutral = 0.18
+# reserve_margin_cautious = 0.35
+# fiduciary_daily_equity_growth_ratio = 0.25
+# fiduciary_daily_liability_growth_ratio = 0.10
+# fiduciary_single_borrower_equity_ratio = 0.25
+# countercyclical_buffer_max = 0.05
+# countercyclical_buffer_step = 0.001
+# fiduciary_capital_payout_buffer = 0.03
+# fiduciary_operating_spread = 0.0006
+# fiduciary_min_loan_spread = 0.0004
+# fiduciary_outflow_premium_max = 0.0008
+# fiduciary_base_risk_premium = 0.0004
+# fiduciary_default_risk_mult = 2.0
+# fiduciary_default_risk_cap = 0.002
+# fiduciary_capital_risk_premium_max = 0.0008
+# fiduciary_floor_watch_days = 10
+# fiduciary_voluntary_retire_share = 0.25

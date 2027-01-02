@@ -1280,6 +1280,7 @@ fn build_module(path: &Path, row: &ModuleRow) -> Result<simpler_economy::game::e
                     age: l.age,
                     arrears: l.arrears,
                     daily_payment: l.daily_payment,
+                    transferred_fiduciary: 0.0,
                     kind: if l.kind.as_deref() == Some("investment") {
                         simpler_economy::game::econ_module::LoanKind::Investment
                     } else {

@@ -1,5 +1,9 @@
 //! Orderly savings-bank closure: sell loans, repay deposits, then close.
 
+mod fiduciary;
+#[cfg(test)]
+mod fiduciary_tests;
+
 use crate::game::util::HashMap;
 
 use crate::game::actor::Actor;
@@ -21,8 +25,9 @@ pub fn run_bank_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
-    let Some(coin) = market.principal() else { return };
+) -> crate::game::ledger::FiduciaryFlows {
+    let mut flows = crate::game::ledger::FiduciaryFlows::default();
+    let Some(coin) = market.principal() else { return flows };
     let mut ids: Vec<usize> = firms.keys().copied().collect();
     ids.sort_unstable();
     for id in &ids {
@@ -44,7 +49,7 @@ pub fn run_bank_closure(
             }
         }
         let expired = firm.bank().is_some_and(|b| {
-            b.is_closed() && b.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+            b.is_closed() && b.get_fiduciary_outstanding() <= 0.0 && b.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
         });
         if expired {
             firm.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
@@ -57,7 +62,7 @@ pub fn run_bank_closure(
         if bank.closing || bank.is_closed() {
             continue;
         }
-        let books = bank.total_deposits() >= BANK_MIN_AMOUNT || !bank.loans.is_empty() || bank.total_pending_withdrawals() > BANK_MIN_AMOUNT;
+        let books = bank.total_deposits() >= BANK_MIN_AMOUNT || !bank.loans.is_empty() || bank.total_pending_withdrawals() > BANK_MIN_AMOUNT || bank.get_fiduciary_outstanding() > 0.0;
         if books && (bank.should_close() || dead || bank.drop_requested) {
             bank.closing = true;
             bank.enabled = false;
@@ -82,7 +87,10 @@ pub fn run_bank_closure(
             }
         }
         let expired = firm.checking_bank().is_some_and(|cb| {
-            cb.is_closed() && cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+            cb.is_closed() && !cb.has_outstanding_fiduciary() && (
+                (cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS))
+                || (cb.drop_requested && host_survives_checking(firm))
+            )
         });
         if expired {
             firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
@@ -95,7 +103,7 @@ pub fn run_bank_closure(
         if cb.closing || cb.is_closed() {
             continue;
         }
-        if cb.has_unsettled_obligations() && (cb.should_close() || dead || cb.drop_requested) {
+        if (cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary()) && (cb.should_close() || dead || cb.drop_requested) {
             cb.closing = true;
             cb.enabled = false;
             cb.closing_days = 0;
@@ -104,15 +112,18 @@ pub fn run_bank_closure(
     for id in ids {
         if firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| b.closing) {
             if !transfer_to_group_bank(coin, id, market, firms) {
-                step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                let s_loss = step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations, &mut flows);
+                flows.savings_deposit_losses += s_loss;
             }
         }
         if firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| cb.closing) {
             if !transfer_to_group_checking_bank(coin, id, market, firms) {
-                step_checking_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                let cb_flows = step_checking_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+                flows.add(cb_flows);
             }
         }
     }
+    flows
 }
 
 fn step_closure(
@@ -125,12 +136,14 @@ fn step_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
+    flows: &mut crate::game::ledger::FiduciaryFlows,
+) -> f64 {
+    let deposit_loss = 0.0;
     let cfg = &factuals.config.finance;
     let window = cfg.failed_bank_loan_sale_days.max(1);
     if let Some(bank) = firms.get_mut(&id).and_then(|f| f.bank_mut()) {
         if bank.closure_step_turn == turn {
-            return;
+            return deposit_loss;
         }
         bank.closure_step_turn = turn;
         bank.closing_days = bank.closing_days.saturating_add(1);
@@ -141,7 +154,7 @@ fn step_closure(
     let forgive = days > window.saturating_mul(2);
 
     // Sell loans, defaulted and arrears first.
-    sell_loans(coin, id, deeper, market, factuals, firms);
+    sell_loans(coin, id, deeper, market, factuals, firms, &mut flows.transferred_with_loans);
 
     if forgive {
         if let Some(bank) = firms.get_mut(&id).and_then(|f| f.bank_mut()) {
@@ -153,14 +166,25 @@ fn step_closure(
     }
 
     let loans_left = firms.get(&id).and_then(|f| f.bank()).map(|b| !b.loans.is_empty()).unwrap_or(false);
-    repay_deposits(coin, id, !loans_left || forgive, pops, firms, institutions, nations);
+    let fid = firms.get(&id).and_then(|f| f.bank()).map(|b| b.get_fiduciary_outstanding()).unwrap_or(0.0);
+    if fid > 0.0 && !loans_left {
+        // Retire acquired fiduciary credit before depositors, owners or the host are paid.
+        let deposits = firms.get(&id).and_then(|f| f.bank()).map(|b| b.total_deposits()).unwrap_or(0.0);
+        fiduciary::destroy_from_bank(coin, id, true, deposits, firms, &mut *flows);
+        fiduciary::destroy_scattered(coin, turn, id, true, market, pops, firms, &mut *flows);
+    }
+    let fid_left = firms.get(&id).and_then(|f| f.bank()).map(|b| b.get_fiduciary_outstanding()).unwrap_or(0.0);
+    if fid <= 0.0 || !loans_left {
+        repay_deposits(coin, id, !loans_left || forgive, pops, firms, institutions, nations);
+    }
 
-    let done = firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| {
+    let done = fid_left <= 0.0 && firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| {
         b.loans.is_empty() && b.total_deposits() < BANK_MIN_AMOUNT && b.total_pending_withdrawals() <= BANK_MIN_AMOUNT
     });
     if done {
         finalize_closure(coin, turn, id, market, factuals, firms);
     }
+    deposit_loss
 }
 
 /// Days a finalized closed bank stays on the bank list before it is removed.
@@ -198,10 +222,13 @@ fn host_survives_checking(firm: &Firm) -> bool {
 /// and shareholders pro rata.
 fn finalize_checking_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
     let Some(firm) = firms.get_mut(&id) else { return };
+    if firm.checking_bank().is_some_and(|cb| cb.has_outstanding_fiduciary()) {
+        return;
+    }
     let survives = host_survives_checking(firm);
     let cash = firm.holding(coin);
     let shield = firm.checking_bank().map(|cb| cb.former_reserve_need(cash)).unwrap_or(0.0);
-    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested);
+    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested && !cb.has_outstanding_fiduciary());
     if drop {
         firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
     } else if let Some(cb) = firm.checking_bank_mut() {
@@ -255,6 +282,9 @@ pub(crate) fn free_bank_reserve(firm: &mut Firm, coin: usize, shield: f64) {
 /// its owner and shareholders pro rata.
 fn finalize_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
     let Some(firm) = firms.get_mut(&id) else { return };
+    if firm.bank().is_some_and(|b| b.get_fiduciary_outstanding() > 0.0) {
+        return;
+    }
     let survives = host_survives(firm);
     let cash = firm.holding(coin);
     let shield = firm.bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0);
@@ -300,6 +330,7 @@ fn sell_loans(
     _market: &Market,
     factuals: &Factuals,
     firms: &mut HashMap<usize, Firm>,
+    transferred: &mut f64,
 ) {
     let cfg = &factuals.config.finance;
     let mut order: Vec<usize> = {
@@ -311,7 +342,7 @@ fn sell_loans(
     // Sell from the end so indices stay valid when removing.
     let mut sold_positions = Vec::new();
     for i in order.drain(..) {
-        let Some(loan) = firms.get(&seller_id).and_then(|f| f.bank()).and_then(|b| b.loans.get(i)).cloned() else { continue };
+        let Some(mut loan) = firms.get(&seller_id).and_then(|f| f.bank()).and_then(|b| b.loans.get(i)).cloned() else { continue };
         if loan.principal <= BANK_MIN_AMOUNT {
             sold_positions.push(i);
             continue;
@@ -351,7 +382,21 @@ fn sell_loans(
                 s.receive_good(coin, paid);
             }
         }
+        let carried = firms.get(&seller_id).and_then(|f| f.bank()).map(|b| {
+            let total: f64 = b.loans.iter().enumerate()
+                .filter(|(j, _)| !sold_positions.contains(j))
+                .map(|(_, l)| l.principal.max(0.0)).sum();
+            fiduciary::transfer_share(b.get_fiduciary_outstanding(), loan.principal.max(0.0), total)
+        }).unwrap_or(0.0);
+        if let Some(seller) = firms.get_mut(&seller_id).and_then(|f| f.bank_mut()) {
+            seller.fiduciary_outstanding = (seller.fiduciary_outstanding - carried).max(0.0);
+        }
+        if carried > 0.0 || loan.transferred_fiduciary > 0.0 {
+            loan.transferred_fiduciary = carried;
+        }
+        *transferred += carried;
         if let Some(buyer) = firms.get_mut(&buyer_id).and_then(|f| f.bank_mut()) {
+            buyer.fiduciary_outstanding += carried;
             buyer.loans.push(loan.clone());
         }
         sold_positions.push(i);
@@ -563,12 +608,13 @@ fn step_checking_closure(
     firms: &mut HashMap<usize, Firm>,
     institutions: &mut HashMap<usize, Institution>,
     nations: &mut HashMap<usize, Nation>,
-) {
+) -> crate::game::ledger::FiduciaryFlows {
+    let mut flows = crate::game::ledger::FiduciaryFlows::default();
     let cfg = &factuals.config.finance;
     let window = cfg.failed_bank_loan_sale_days.max(1);
     if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
         if cb.closure_step_turn == turn {
-            return;
+            return flows;
         }
         cb.closure_step_turn = turn;
         cb.closing_days = cb.closing_days.saturating_add(1);
@@ -622,14 +668,14 @@ fn step_checking_closure(
 
     // Sell checking bank loans to open savings or checking banks with spare cash.
     let order: Vec<usize> = {
-        let Some(cb) = firms.get(&id).and_then(|f| f.checking_bank()) else { return };
+        let Some(cb) = firms.get(&id).and_then(|f| f.checking_bank()) else { return flows };
         let mut idx: Vec<usize> = (0..cb.loans.len()).collect();
         idx.sort_by(|&a, &b| cb.loans[b].arrears.cmp(&cb.loans[a].arrears).then(a.cmp(&b)));
         idx
     };
     let mut sold_positions = Vec::new();
     for i in order {
-        let Some(loan) = firms.get(&id).and_then(|f| f.checking_bank()).and_then(|cb| cb.loans.get(i)).cloned() else { continue };
+        let Some(mut loan) = firms.get(&id).and_then(|f| f.checking_bank()).and_then(|cb| cb.loans.get(i)).cloned() else { continue };
         if loan.principal <= BANK_MIN_AMOUNT {
             sold_positions.push(i);
             continue;
@@ -669,15 +715,30 @@ fn step_checking_closure(
                 cb.loans_sold += paid;
             }
         }
+        // A sold loan carries its pro-rata share of the seller's created coin
+        // to the buyer, even when the buyer does not create fiduciary coin.
+        let carried = firms.get(&id).and_then(|f| f.checking_bank()).map(|cb| {
+            let total: f64 = cb.loans.iter().enumerate()
+                .filter(|(j, _)| !sold_positions.contains(j))
+                .map(|(_, l)| l.principal.max(0.0)).sum();
+            fiduciary::transfer_share(cb.get_fiduciary_outstanding(), loan.principal.max(0.0), total)
+        }).unwrap_or(0.0);
+        if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+            cb.fiduciary_outstanding = (cb.fiduciary_outstanding - carried).max(0.0);
+        }
+        loan.transferred_fiduciary = carried;
         if let Some(buyer) = firms.get_mut(&buyer_id) {
             if is_checking_buyer {
                 if let Some(cb) = buyer.checking_bank_mut() {
+                    cb.fiduciary_outstanding += carried;
                     cb.loans.push(loan);
                 }
             } else if let Some(sb) = buyer.bank_mut() {
+                sb.fiduciary_outstanding += carried;
                 sb.loans.push(loan);
             }
         }
+        flows.transferred_with_loans += carried;
         sold_positions.push(i);
     }
     sold_positions.sort_unstable();
@@ -707,6 +768,9 @@ fn step_checking_closure(
             .map(|cb| cb.deposits.iter().map(|(&a, &v)| (a, v.max(0.0))).collect())
             .unwrap_or_default();
         let total: f64 = deposits.iter().map(|(_, v)| *v).sum();
+        // Destroy remaining created coin before paying depositors, owners or the host.
+        fiduciary::destroy_from_bank(coin, id, false, total, firms, &mut flows);
+        fiduciary::destroy_scattered(coin, turn, id, false, market, pops, firms, &mut flows);
         if total >= BANK_MIN_AMOUNT {
             let cash = firms.get(&id).map(|f| f.holding(coin).max(0.0)).unwrap_or(0.0);
             let ratio = (cash / total).clamp(0.0, 1.0);
@@ -750,6 +814,7 @@ fn step_checking_closure(
                 cb.deposits_repaid += repaid_total;
                 let shortfall = (total - repaid_total).max(0.0);
                 cb.haircut += shortfall;
+                flows.checking_deposit_losses += shortfall;
                 if cb.closure_note.is_empty() {
                     cb.closure_note = if shortfall < BANK_MIN_AMOUNT {
                         "Checking deposits repaid in full.".into()
@@ -763,8 +828,15 @@ fn step_checking_closure(
 
     let done = firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| !cb.has_unsettled_obligations());
     if done {
-        finalize_checking_closure(coin, turn, id, market, factuals, firms);
+        // Also covers a closing bank that had no deposits to pay out.
+        fiduciary::destroy_from_bank(coin, id, false, 0.0, firms, &mut flows);
+        fiduciary::destroy_scattered(coin, turn, id, false, market, pops, firms, &mut flows);
+        // Only a bank whose created coin is fully destroyed may finalize.
+        if firms.get(&id).is_some_and(|f| !f.checking_bank().is_some_and(|cb| cb.has_outstanding_fiduciary())) {
+            finalize_checking_closure(coin, turn, id, market, factuals, firms);
+        }
     }
+    flows
 }
 
 /// # Merge Checking Books
@@ -772,9 +844,11 @@ fn step_checking_closure(
 /// Moves a checking bank's books from [from] into [to] at par with no discount.
 /// If [to] has no checking bank, it inherits the module.
 pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
-    let Some(src) = from.checking_bank().cloned() else { return };
+    let Some(mut src) = from.checking_bank().cloned() else { return };
     // A closed record must not absorb or block an operating checking bank.
     if !src.is_closed() && to.checking_bank().is_some_and(|cb| cb.is_closed()) {
+        // Carry the replaced closed record's unretired fiduciary credit forward.
+        src.fiduciary_outstanding += to.checking_bank().map(|cb| cb.get_fiduciary_outstanding()).unwrap_or(0.0);
         to.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
     }
     if to.checking_bank().is_none() {
@@ -793,7 +867,9 @@ pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
             }
         }
         dst.interbank_loans.extend(src.interbank_loans.into_iter().filter(|o| o.creditor_bank != to_id));
+        let src_fid = src.fiduciary_outstanding.max(0.0);
         dst.loans.extend(src.loans);
+        dst.fiduciary_outstanding += src_fid;
     }
     from.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
 }
@@ -820,11 +896,45 @@ pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
                     *dst.pending_withdrawals.entry(actor).or_insert(0.0) += amount;
                 }
                 dst.loans.extend(src.loans);
+                dst.fiduciary_outstanding += src.fiduciary_outstanding.max(0.0);
+                dst.fiduciary_unbooked += src.fiduciary_unbooked.max(0.0);
             }
             from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
         }
     }
     merge_checking_books(from, to);
+}
+
+/// # Retained Closed Checking Bank
+///
+/// Closed checking bank record kept after its host firm was liquidated,
+/// because created fiduciary coin of that bank had not been retired.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedClosedCheckingBank {
+    /// Former host firm id.
+    pub firm: usize,
+    /// Former host firm name.
+    pub host_name: String,
+    /// The closed checking bank and its remaining fiduciary outstanding.
+    pub bank: super::CheckingBank,
+}
+
+/// # Retain Liquidated Checking Bank
+///
+/// Returns the closed checking bank record to keep when [firm] is liquidated
+/// on [turn], or None if its checking bank has no outstanding fiduciary credit.
+/// This neither writes off nor destroys any fiduciary credit.
+pub fn retain_liquidated_checking_bank(firm: &Firm, turn: u64) -> Option<RetainedClosedCheckingBank> {
+    let mut bank = firm.checking_bank()?.clone();
+    if !bank.has_outstanding_fiduciary() {
+        return None;
+    }
+    bank.enabled = false;
+    bank.closing = false;
+    if bank.closed_on.is_none() || bank.closed_on == Some(u64::MAX) {
+        bank.closed_on = Some(turn);
+    }
+    Some(RetainedClosedCheckingBank { firm: firm.id, host_name: firm.name.clone(), bank })
 }
 
 /// # Bank Closure Pending
@@ -834,8 +944,11 @@ pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
 pub fn bank_closure_pending(firm: &Firm) -> bool {
     let sb = firm.bank().is_some_and(|b| {
         b.total_deposits() >= BANK_MIN_AMOUNT || !b.loans.is_empty() || b.total_pending_withdrawals() > BANK_MIN_AMOUNT
+            || b.get_fiduciary_outstanding() > 0.0
     });
-    let cb = firm.checking_bank().is_some_and(|cb| cb.has_unsettled_obligations());
+    let cb = firm.checking_bank().is_some_and(|cb| {
+        cb.has_unsettled_obligations() || (cb.closing && cb.has_outstanding_fiduciary())
+    });
     sb || cb
 }
 

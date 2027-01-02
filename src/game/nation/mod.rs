@@ -69,6 +69,9 @@ pub struct Nation {
     pub foreign_borrow_open: bool,
     /// Dynamic daily interest rate charged by foreign lenders; moves like a price.
     pub foreign_rate: f64,
+    /// Optional statutory minimum reserve ratio enforced on fiduciary checking
+    /// banks (0..=1). None means no government reserve law is active.
+    pub min_reserve_ratio: Option<f64>,
     /// Daily interest rate. 5% per 50 days ≈ 0.001 per day.
     pub interest_rate: f64,
     /// True when debt > GDP. Either crisis flag triggers Budgetary Crisis; both trigger Full Default.
@@ -155,6 +158,7 @@ impl Nation {
             foreign_debt: 0.0,
             foreign_borrow_open: true,
             foreign_rate: BASE_INTEREST_RATE,
+            min_reserve_ratio: None,
             interest_rate: BASE_INTEREST_RATE,
             debt_crisis: false,
             interest_crisis: false,
@@ -180,5 +184,20 @@ impl Nation {
             decree_lockouts: BTreeMap::new(),
             pending_by_module: HashMap::default(),
         }
+    }
+
+    /// # Get Min Reserve Ratio
+    ///
+    /// Returns the government's statutory minimum reserve ratio for fiduciary
+    /// checking banks, or None when no reserve law is set.
+    pub fn get_min_reserve_ratio(&self) -> Option<f64> {
+        self.min_reserve_ratio.filter(|r| r.is_finite()).map(|r| r.clamp(0.0, 1.0))
+    }
+
+    /// # Set Min Reserve Ratio
+    ///
+    /// Sets or clears the government's statutory minimum reserve ratio (0..=1).
+    pub fn set_min_reserve_ratio(&mut self, ratio: Option<f64>) {
+        self.min_reserve_ratio = ratio.filter(|r| r.is_finite()).map(|r| r.clamp(0.0, 1.0));
     }
 }

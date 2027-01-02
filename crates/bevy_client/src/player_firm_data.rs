@@ -116,6 +116,9 @@ pub enum PlayerAction {
     ChooseCheckingBank { bank_id: usize },
     SetCheckingBank { firm_id: usize, module_index: usize, enabled: bool, loan_rate: f64, transfer_fee: f64, account_fee: f64 },
     SetCheckingBankRatesAuto { firm_id: usize, module_index: usize, auto: bool },
+    SetCheckingBankFiduciary { firm_id: usize, module_index: usize, enabled: bool },
+    SetCheckingBankReserveTarget { firm_id: usize, module_index: usize, target: f64 },
+    SetCheckingBankReserveAuto { firm_id: usize, module_index: usize, auto: bool },
     PlayerCheckingDeposit { firm_actor: bool, bank_id: usize, share: f64 },
     PlayerCheckingWithdraw { firm_actor: bool, bank_id: usize, share: f64 },
     PlayerCheckingBorrow { firm_actor: bool, bank_id: usize, share: f64 },
@@ -530,6 +533,14 @@ pub struct CheckingBankModuleSnapshot {
     pub transfer_fee: f64,
     pub account_fee: f64,
     pub fiduciary_enabled: bool,
+    pub fiduciary_unlocked: bool,
+    pub fiduciary_outstanding: f64,
+    pub reserve_floor: f64,
+    pub target_reserve_ratio: f64,
+    pub actual_reserve_ratio: f64,
+    pub auto_reserve_target: bool,
+    pub days_below_floor: u32,
+    pub watched: bool,
     pub total_deposits: f64,
     pub depositor_count: usize,
     pub total_loans: f64,
@@ -1049,6 +1060,14 @@ pub fn capture_firm_screen(
                         transfer_fee: cb.transfer_fee,
                         account_fee: cb.account_fee,
                         fiduciary_enabled: cb.fiduciary_enabled,
+                    fiduciary_unlocked: simpler_economy::game::econ_module::is_fiduciary_unlocked(&state.factuals, &state.market, firm),
+                    fiduciary_outstanding: cb.get_fiduciary_outstanding(),
+                    reserve_floor: cb.get_reserve_floor(),
+                    target_reserve_ratio: cb.get_target_reserve_ratio(),
+                    actual_reserve_ratio: cb.actual_reserve_ratio(cash),
+                    auto_reserve_target: cb.get_auto_reserve_target(),
+                    days_below_floor: cb.days_below_floor,
+                    watched: cb.watched,
                         total_deposits: cb.total_deposits(),
                         depositor_count: cb.deposits.len(),
                         total_loans: cb.total_loans(),
@@ -1407,7 +1426,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             }
             match &mut firm.econ_modules[*module_index] {
                 EconomicModule::Bank(bank) => {
-                    if bank.has_unsettled_obligations() || bank.closing {
+                    if bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.closing {
                         bank.closing = true;
                         bank.drop_requested = true;
                         bank.enabled = false;
@@ -1415,7 +1434,12 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     }
                 }
                 EconomicModule::CheckingBank(cb) => {
-                    if cb.has_unsettled_obligations() || cb.closing {
+                    if cb.is_closed() && cb.has_outstanding_fiduciary() {
+                        // Keep the closed record until its fiduciary credit is retired.
+                        cb.drop_requested = true;
+                        return true;
+                    }
+                    if cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.closing {
                         cb.closing = true;
                         cb.drop_requested = true;
                         cb.enabled = false;
@@ -1585,6 +1609,30 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
             let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
             cb.auto_rates = *auto;
+            true
+        }
+        PlayerAction::SetCheckingBankFiduciary { firm_id, module_index, enabled } => {
+            let unlocked = state.actors.firms.get(firm_id).is_some_and(|f| {
+                simpler_economy::game::econ_module::is_fiduciary_unlocked(&state.factuals, &state.market, f)
+            });
+            if *enabled && !unlocked {
+                return false;
+            }
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            cb.set_fiduciary_enabled(*enabled)
+        }
+        PlayerAction::SetCheckingBankReserveTarget { firm_id, module_index, target } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            cb.set_auto_reserve_target(false);
+            cb.set_target_reserve_ratio(*target);
+            true
+        }
+        PlayerAction::SetCheckingBankReserveAuto { firm_id, module_index, auto } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            cb.set_auto_reserve_target(*auto);
             true
         }
         PlayerAction::ChooseCheckingBank { bank_id } => {

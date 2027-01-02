@@ -460,7 +460,12 @@ pub fn player_checking_withdraw(
     let bal = firms[bank_idx].checking_bank().map(|cb| cb.balance_of(actor)).unwrap_or(0.0);
     let want = bal * share;
     let have = firms[bank_idx].holding(coin).max(0.0);
-    let take = want.min(have);
+    // A closing bank keeps coin needed to destroy its created money.
+    let protected = firms[bank_idx].checking_bank()
+        .filter(|cb| cb.closing)
+        .map(|cb| cb.get_fiduciary_outstanding())
+        .unwrap_or(0.0);
+    let take = want.min((have - protected).max(0.0));
     if take <= BANK_MIN_AMOUNT {
         return 0.0;
     }

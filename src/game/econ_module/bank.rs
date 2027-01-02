@@ -212,6 +212,8 @@ pub struct Loan {
     pub daily_payment: f64,
     /// What the loan was lent for.
     pub kind: LoanKind,
+    /// Fiduciary credit this loan carried when sold by a closing bank, not yet retired.
+    pub transferred_fiduciary: f64,
 }
 
 impl Loan {
@@ -228,7 +230,24 @@ impl Loan {
             arrears: 0,
             daily_payment,
             kind: LoanKind::WorkingCapital,
+            transferred_fiduciary: 0.0,
         }
+    }
+
+    /// # Transferred Fiduciary Due
+    ///
+    /// Fiduciary credit to retire after [paid_principal] was collected on
+    /// this loan, whose current principal already excludes that payment.
+    /// The whole remainder is due when the loan is fully repaid.
+    pub fn transferred_fiduciary_due(&self, paid_principal: f64) -> f64 {
+        let before = self.principal.max(0.0) + paid_principal.max(0.0);
+        if self.transferred_fiduciary <= 0.0 || paid_principal <= 0.0 || before <= 0.0 {
+            return 0.0;
+        }
+        if self.principal <= BANK_MIN_AMOUNT {
+            return self.transferred_fiduciary;
+        }
+        (self.transferred_fiduciary * paid_principal / before).min(self.transferred_fiduciary)
     }
 
     /// Creates an investment loan, see [`LoanKind::Investment`].
@@ -365,6 +384,10 @@ pub struct Bank {
     pub closure_note: String,
     /// Lifetime telemetry.
     pub stats: BankStats,
+    /// Fiduciary credit carried by loans bought from closing fiduciary banks.
+    pub fiduciary_outstanding: f64,
+    /// Fiduciary coin destroyed by this savings bank's collections, not yet booked to the ledger.
+    pub fiduciary_unbooked: f64,
 }
 
 impl Default for Bank {
@@ -374,6 +397,14 @@ impl Default for Bank {
 }
 
 impl Bank {
+    /// # Get Fiduciary Outstanding
+    ///
+    /// Returns fiduciary credit this savings bank acquired with purchased
+    /// loans and has not retired.
+    pub fn get_fiduciary_outstanding(&self) -> f64 {
+        self.fiduciary_outstanding.max(0.0)
+    }
+
     /// # Get Deposits
     ///
     /// Returns this savings bank's deposit balances by actor.
@@ -411,6 +442,8 @@ impl Bank {
             haircut: 0.0,
             closure_note: String::new(),
             stats: BankStats::default(),
+            fiduciary_outstanding: 0.0,
+            fiduciary_unbooked: 0.0,
         }
     }
 

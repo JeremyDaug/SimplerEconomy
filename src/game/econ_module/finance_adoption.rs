@@ -12,6 +12,8 @@ pub const FINANCE_DECISION_ADOPT: u64 = 1;
 pub const FINANCE_DECISION_DROP: u64 = 2;
 /// Decision kind mixed into the candidate pick.
 pub const FINANCE_DECISION_PICK: u64 = 3;
+/// Decision kind for AI checking-bank fiduciary toggle adoption.
+pub const FINANCE_DECISION_FIDUCIARY: u64 = 4;
 
 /// Normalized adoption factors, each in 0..=1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +55,18 @@ pub fn adoption_chance(scores: &[f64], held: usize, cfg: &FinanceConfig) -> f64 
     let sum: f64 = scores.iter().map(|s| s.max(0.0)).sum();
     let decay = cfg.adoption_module_decay.clamp(0.0, 1.0).powi(held as i32);
     (cfg.adoption_base_chance * sum * decay).clamp(0.0, cfg.adoption_max_chance.max(0.0))
+}
+
+/// # Fiduciary Adoption Chance
+///
+/// Weighted probability an AI checking bank enables fiduciary credit on an
+/// evaluation day, scaled by demand, profit, aggression, and capital fit.
+pub fn fiduciary_adoption_chance(factors: AdoptionFactors, cfg: &FinanceConfig) -> f64 {
+    let score = adoption_score(factors, cfg);
+    if score <= 0.0 {
+        return 0.0;
+    }
+    (cfg.fiduciary_adoption_base_chance * score).clamp(0.0, cfg.fiduciary_adoption_max_chance)
 }
 
 /// # Drop Chance
@@ -314,7 +328,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
             if roll < chance {
                 if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
-                    if bank.has_unsettled_obligations() || bank.closing {
+                    if bank.has_unsettled_obligations() || bank.get_fiduciary_outstanding() > 0.0 || bank.closing {
                         bank.closing = true;
                         bank.drop_requested = true;
                         bank.enabled = false;
@@ -328,13 +342,68 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
                 }
             }
         }
-        // Checking bank drop evaluation (routes unsettled books through Closing).
+        // AI checking bank fiduciary toggle evaluation (weighted choice, not a threshold).
+        let can_try_fiduciary = actors.firms.get(&firm_id).is_some_and(|f| {
+            let Some(cb) = f.checking_bank() else { return false };
+            cb.is_open_for_accounts()
+                && !cb.fiduciary_enabled
+                && super::checking_bank::is_fiduciary_unlocked(factuals, market, f)
+        });
+        if can_try_fiduciary {
+            let factors = {
+                let f = actors.firms.get(&firm_id).unwrap();
+                let cb = f.checking_bank().unwrap();
+                let coin = market.principal().unwrap_or(0);
+                let cash = f.holding(coin).max(0.0);
+                let eq = cb.equity(cash).max(0.0);
+                let mut borrow_demand = 0.0;
+                let mut lending_cap = 0.0;
+                for other in &snapshot {
+                    if other.is_dead() {
+                        continue;
+                    }
+                    if let Some(ocb) = other.checking_bank() {
+                        lending_cap += ocb.lendable_cash(other.holding(coin)) + ocb.total_loans();
+                    } else if other.bank().is_none() {
+                        let dc = other.day_cost().unwrap_or(0.0);
+                        let target = other.reserve_target.max(dc * 2.0);
+                        borrow_demand += (target - other.holding(coin) - other.checking_balance()).max(0.0);
+                    }
+                }
+                let demand = (borrow_demand / (borrow_demand + lending_cap + 1.0)).clamp(0.0, 1.0);
+                let profit = if cb.loan_rate > 1e-9 {
+                    (1.0 - cb.deposit_rate / cb.loan_rate).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let personality = ((f.personality.aggression + 1.0) * 0.5).clamp(0.0, 1.0);
+                let fit = (eq / (eq + super::BANK_VIABLE_CAPITAL.max(1.0))).clamp(0.0, 1.0);
+                AdoptionFactors { demand, profit, personality, fit }
+            };
+            let chance = fiduciary_adoption_chance(factors, cfg);
+            let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_FIDUCIARY);
+            if roll < chance {
+                if let Some(f) = actors.firms.get_mut(&firm_id) {
+                    let agg = f.personality.aggression;
+                    let coin = market.principal().unwrap_or(0);
+                    let cash = f.holding(coin);
+                    if let Some(cb) = f.checking_bank_mut() {
+                        if cb.set_fiduciary_enabled(true) {
+                            cb.target_reserve_ratio = cb.desired_reserve_target(agg, cash, cfg);
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+                // Checking bank drop evaluation (routes unsettled books through Closing).
         let drop_checking = actors.firms.get(&firm_id).is_some_and(|f| {
             let Some(cb) = f.checking_bank() else { return false };
             if cb.is_closed() {
                 return false;
             }
-            let empty = !cb.has_unsettled_obligations();
+            let empty = !cb.has_unsettled_obligations() && !cb.has_outstanding_fiduciary();
             let tiny = cb.loans.is_empty() && cb.tiny_days >= cfg.drop_tiny_days;
             f.age >= cfg.drop_min_age_days && (empty || tiny)
         });
@@ -354,7 +423,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             if roll < chance {
                 if let Some(f) = actors.firms.get_mut(&firm_id) {
                     if let Some(cb) = f.checking_bank_mut() {
-                        if cb.has_unsettled_obligations() || cb.closing {
+                        if cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.closing {
                             cb.closing = true;
                             cb.drop_requested = true;
                             cb.enabled = false;
@@ -441,7 +510,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
 fn settle_and_drop(actors: &mut crate::game::actors::Actors, market: &Market, firm_id: usize) -> bool {
     let Some(coin) = market.principal() else { return false };
     let Some(bank) = actors.firms.get(&firm_id).and_then(|f| f.bank()) else { return false };
-    if !bank.loans.is_empty() {
+    if !bank.loans.is_empty() || bank.get_fiduciary_outstanding() > 0.0 {
         return false;
     }
     let deposits: Vec<(crate::game::actor::Actor, f64)> = bank.deposits.iter().map(|(a, v)| (*a, v.max(0.0))).collect();
