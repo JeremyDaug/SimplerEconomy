@@ -325,6 +325,8 @@ pub struct Bank {
     pub ema_profit: f64,
     /// Consecutive days with no deposits and no loans.
     pub idle_days: u32,
+    /// Consecutive days deposits plus loans stayed tiny relative to upkeep.
+    pub tiny_days: u32,
     /// Consecutive days with negative `day_net`.
     pub loss_days: u32,
     /// Consecutive days with own equity below [`BANK_VIABLE_CAPITAL`].
@@ -340,6 +342,27 @@ pub struct Bank {
     /// at today given the clerical work it got. Throttles new
     /// loan origination, not deposits.
     pub fulfillment: f64,
+    /// When true, a player-controlled bank adjusts deposit and loan rates
+    /// with the same daily logic AI banks use.
+    pub rates_auto: bool,
+    /// True while this bank is winding down its accounts.
+    pub closing: bool,
+    /// Day an orderly closure finished, while the closed bank is kept for its grace period.
+    pub closed_on: Option<u64>,
+    /// True when the module itself was dropped and should be removed once its books are zero.
+    pub drop_requested: bool,
+    /// Days spent closing.
+    pub closing_days: u32,
+    /// Turn on which closure last advanced, so later liquidations the same day do not advance it again.
+    pub closure_step_turn: u64,
+    /// Principal sold to other banks during closure.
+    pub loans_sold: f64,
+    /// Coin paid to depositors during closure.
+    pub deposits_repaid: f64,
+    /// Share of deposit claims written off at the end of closure, 0..=1.
+    pub haircut: f64,
+    /// Note for the player if their deposit was paid or their loan moved.
+    pub closure_note: String,
     /// Lifetime telemetry.
     pub stats: BankStats,
 }
@@ -364,11 +387,22 @@ impl Bank {
             day_net: 0.0,
             ema_profit: 0.0,
             idle_days: 0,
+            tiny_days: 0,
             loss_days: 0,
             low_capital_days: 0,
             overhead_paid_today: 0.0,
             clerical_credit: 0.0,
             fulfillment: 1.0,
+            rates_auto: false,
+            closing: false,
+            closed_on: None,
+            drop_requested: false,
+            closing_days: 0,
+            closure_step_turn: u64::MAX,
+            loans_sold: 0.0,
+            deposits_repaid: 0.0,
+            haircut: 0.0,
+            closure_note: String::new(),
             stats: BankStats::default(),
         }
     }
@@ -505,7 +539,19 @@ impl Bank {
 
     /// Deposits this bank can still accept today (zero when full).
     pub fn deposit_room(&self, cash: f64, bonds_held: f64) -> f64 {
-        (self.deposit_capacity(cash, bonds_held) - self.total_deposits()).max(0.0)
+        let deposits = self.total_deposits();
+        if self.closing || !self.enabled {
+            return 0.0;
+        }
+        // Do not take deposits the bank cannot use: no earning assets and the
+        // seed pool is already filled, or the host no longer holds the deposits.
+        if self.total_loans() <= BANK_MIN_AMOUNT && bonds_held <= BANK_MIN_AMOUNT && deposits >= BANK_SEED_DEPOSIT_MIN {
+            return 0.0;
+        }
+        if deposits > BANK_MIN_AMOUNT && cash + 1e-9 < deposits {
+            return 0.0;
+        }
+        (self.deposit_capacity(cash, bonds_held) - deposits).max(0.0)
     }
 
     /// Daily interest rate this bank requires to buy sovereign bonds.
@@ -525,12 +571,22 @@ impl Bank {
     /// Coin the host firm must hold back from `Market::pay_owners` so
     /// depositor funds are never paid out as shareholder dividends.
     pub fn reserve_need(&self, cash: f64) -> f64 {
-        if !cash.is_finite() || cash <= 0.0 {
+        if !cash.is_finite() || cash <= 0.0 || self.is_closed() {
             return 0.0;
         }
         let dep_shield = self.total_deposits() * (1.0 + BANK_RESERVE_BUFFER);
         let floor = dep_shield.max(BANK_VIABLE_CAPITAL);
         floor.min(cash)
+    }
+
+    /// # Is Closed
+    ///
+    /// Whether this bank finished an orderly closure and holds no accounts.
+    /// Its former reserve belongs to the host firm's general cash.
+    pub fn is_closed(&self) -> bool {
+        self.closed_on.is_some() && !self.enabled && !self.closing
+            && !self.has_unsettled_obligations()
+            && self.total_pending_withdrawals() <= BANK_MIN_AMOUNT
     }
 
     /// Whether this bank still has unsettled deposits or loans on its books.
@@ -573,12 +629,14 @@ impl Bank {
         let full = deposits > BANK_MIN_AMOUNT && deposits >= capacity * BANK_DEPOSIT_FULL_SHARE;
         let bleeding = self.day_net < -BANK_MIN_AMOUNT;
 
-        if pending > BANK_MIN_AMOUNT || (deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10)) {
-            // Tight liquidity: attract deposits and ration credit.
-            // Queued withdrawals raise the loan rate a full step, mere thin
-            // reserves only half a step, so brief squeezes do not ratchet it.
+        if pending > BANK_MIN_AMOUNT {
+            // Rate increases are only for liquidity shortfalls from withdrawals.
             self.deposit_rate += BANK_RATE_STEP;
-            self.loan_rate += if pending > BANK_MIN_AMOUNT { BANK_RATE_STEP } else { BANK_RATE_STEP * 0.5 };
+            self.loan_rate += BANK_RATE_STEP;
+        } else if deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10) {
+            // Thin reserves without queued withdrawals ration credit, but do not
+            // raise the deposit rate.
+            self.loan_rate += BANK_RATE_STEP * 0.5;
         } else if full {
             // Too many deposits for the book to carry: signal depositors to
             // leave (down to zero, where every actor's minimum rate trips).
@@ -621,6 +679,18 @@ impl Bank {
             self.loan_rate = BANK_INITIAL_LOAN_RATE;
         }
         self.deposit_rate = self.deposit_rate.max(BANK_MIN_DEPOSIT_RATE);
+        let income = self.total_loans().max(0.0) * self.loan_rate.max(0.0) + bonds_held.max(0.0) * self.bond_rate();
+        let supported = if deposits > BANK_MIN_AMOUNT && income > 0.0 {
+            (income * BANK_INTEREST_COVER / deposits).min(BANK_INITIAL_DEPOSIT_RATE)
+        } else if income > 0.0 {
+            BANK_INITIAL_DEPOSIT_RATE
+        } else {
+            0.0
+        };
+        if self.deposit_rate > supported {
+            self.deposit_rate = supported.max(0.0);
+        }
+        self.deposit_rate = self.deposit_rate.min(BANK_INITIAL_DEPOSIT_RATE.max(supported));
         self.loan_rate = self
             .loan_rate
             .max(self.deposit_rate + BANK_MIN_SPREAD)

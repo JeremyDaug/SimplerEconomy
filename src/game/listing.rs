@@ -508,7 +508,7 @@ pub fn build_share_registry(state: &mut PlayState, firm_id: usize, stage: Regist
     let delist_cd = state.factuals.config.market.listing_cooldown_days;
     let registry = ShareRegistry::new(stage, day, day + stage_cd, treasury, holders, setup_rem);
     if let Some(firm) = state.actors.firms.get_mut(&firm_id) {
-        firm.econ_modules.push(EconomicModule::new_share_registry(registry));
+        let _ = crate::game::econ_module::try_add_module(firm, EconomicModule::new_share_registry(registry));
         firm.listing_cooldown_until = day + delist_cd;
     }
     refresh_outstanding(state, firm_id);

@@ -14,6 +14,8 @@ pub mod stock_market;
 pub mod stock_overview_data;
 pub mod finance_data;
 pub mod finance;
+pub mod finance_bank_data;
+pub mod finance_recent;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -345,6 +347,32 @@ pub enum UiAction {
     ToggleFinance,
     /// Leave the Finance screen.
     CloseFinance,
+    /// Switch automatic and manual player banking.
+    FinanceToggleMode,
+    /// Select the bank row of a firm.
+    FinanceSelect(usize),
+    /// Sort the Finance bank list by column.
+    FinanceSort(usize),
+    /// Filter the Finance bank list by status; 0 shows all.
+    FinanceStatus(usize),
+    /// Focus the Finance bank search box.
+    FinanceSearchFocus,
+    /// Clear the Finance bank search and status filter.
+    FinanceClear,
+    /// Show a Finance view: banks (0), charts (1), or overview (2).
+    FinanceTab(usize),
+    /// Deposit half the player pop's coin at the chosen savings bank.
+    FinanceDepositPop,
+    /// Deposit half the player firm's coin at the chosen savings bank.
+    FinanceDepositFirm,
+    /// Withdraw half the player pop's deposit at the chosen savings bank.
+    FinanceWithdrawPop,
+    /// Withdraw half the player firm's deposit at the chosen savings bank.
+    FinanceWithdrawFirm,
+    /// Borrow a quarter of the chosen savings bank's lendable cash for the player pop.
+    FinanceBorrowPop,
+    /// Repay half the player pop's loan at the chosen savings bank.
+    FinanceRepayPop,
     /// A pooled holders table row before it is bound to a holder.
     StockHolderSlot(usize),
     /// Open the details of a holder of the selected firm's shares.
@@ -415,6 +443,7 @@ pub fn build_app() -> App {
     .insert_resource(ClearColor(hex(CREAM)))
     .init_state::<AppMode>()
     .init_resource::<View>()
+    .init_resource::<ButtonPressGuard>()
     .init_resource::<Selection>()
     .init_resource::<FlowVisible>()
     .init_resource::<CameraBlend>()
@@ -454,10 +483,11 @@ pub fn build_app() -> App {
     .add_observer(on_stock_button)
     .add_observer(on_finance_button)
     .add_observer(player_firm::on_firm_button)
+    .add_observer(finance_recent::on_sort)
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_process_search, stock_market::type_search, stock_market::leave_search, stock_market::scroll_stock_market, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_bank_rate, player_firm::type_process_search, stock_market::type_search, stock_market::leave_search, stock_market::scroll_stock_market, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -481,10 +511,14 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, finance::scroll_finance, finance::resize_finance_charts, finance::type_finance_search, finance::finance_tooltip, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
-    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
+    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window, finance_recent::sync_firm_tables).chain())
+    .add_systems(Update, finance_recent::scroll_firm_tables.before(player_firm::scroll_player_firm))
+    .init_resource::<DismissedSimError>()
+    .add_systems(Update, sync_sim_error_banner.after(poll_sim))
+    .add_observer(dismiss_sim_error_banner)
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
@@ -1056,12 +1090,31 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
 
 
 
+
+/// Remembers the last button press so one pointer press activates one button.
+#[derive(Resource, Default)]
+pub struct ButtonPressGuard {
+    last: Option<(bevy::picking::pointer::PointerId, u32)>,
+}
+
+impl ButtonPressGuard {
+    /// Returns true when this press should run its button action.
+    /// A second delivery of the same pointer in the same frame is ignored.
+    pub fn accept(&mut self, pointer: bevy::picking::pointer::PointerId, frame: u32) -> bool {
+        if self.last == Some((pointer, frame)) {
+            return false;
+        }
+        self.last = Some((pointer, frame));
+        true
+    }
+}
+
 /// # On Button
 ///
 /// Runs the action of the activated button.
 #[allow(clippy::too_many_arguments)]
 fn on_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     disabled: Query<(), With<InteractionDisabled>>,
@@ -1191,6 +1244,19 @@ fn on_button(
         | UiAction::CloseStock
         | UiAction::ToggleFinance
         | UiAction::CloseFinance
+        | UiAction::FinanceToggleMode
+        | UiAction::FinanceSelect(_)
+        | UiAction::FinanceSort(_)
+        | UiAction::FinanceStatus(_)
+        | UiAction::FinanceSearchFocus
+        | UiAction::FinanceClear
+        | UiAction::FinanceTab(_)
+        | UiAction::FinanceDepositPop
+        | UiAction::FinanceDepositFirm
+        | UiAction::FinanceWithdrawPop
+        | UiAction::FinanceWithdrawFirm
+        | UiAction::FinanceBorrowPop
+        | UiAction::FinanceRepayPop
         | UiAction::StockSort(_)
         | UiAction::StockRow(_)
         | UiAction::StockFirm(_)
@@ -1273,7 +1339,7 @@ fn handle_keys(
     } else {
         primary_windows.iter().any(|w| w.focused)
     };
-    let typing = (player_firm.search_typing() && firm_focused) || search_focus.0 != stock_market::SearchTarget::None;
+    let typing = (player_firm.search_typing() && firm_focused) || player_firm.rate_input_focus.is_some() || search_focus.0 != stock_market::SearchTarget::None || (screens.finance.open && screens.finance.search_focus);
     // View shortcuts apply only while a game is running.
     if !playing {
         return;
@@ -1318,6 +1384,11 @@ fn handle_keys(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && screens.finance.open {
+        // Escape first leaves the Finance search box, then the screen.
+        if screens.finance.search_focus {
+            screens.finance.search_focus = false;
+            return;
+        }
         // Then the Finance screen returns to the view under it.
         screens.finance.close();
         return;
@@ -1360,7 +1431,7 @@ fn handle_keys(
 /// Opens or closes the Hidden Goods pop-out and the help menu. Kept apart
 /// from [on_button], which is at the system parameter limit.
 fn on_popup_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut popout: ResMut<HiddenPopoutOpen>,
@@ -1511,7 +1582,7 @@ fn on_popup_button(
 /// Opens, closes, sorts, and selects on the Foreign Exchange screen.
 #[allow(clippy::too_many_arguments)]
 fn on_foreign_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     time: Res<Time>,
@@ -1599,7 +1670,7 @@ fn on_foreign_button(
 
 /// Handles Market Lens goods table controls, label toggle, and collapsible legend toggles.
 fn on_extra_ui_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut market_table: ResMut<frame::MarketGoodsTableState>,
@@ -2880,7 +2951,7 @@ mod view_lifecycle_tests {
 /// screen.
 #[allow(clippy::too_many_arguments)]
 fn on_stock_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mode: Res<State<AppMode>>,
@@ -3019,7 +3090,9 @@ fn on_stock_button(
 }
 
 fn on_finance_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
+    mut press_guard: ResMut<crate::ButtonPressGuard>,
+    frame: Res<bevy::diagnostic::FrameCount>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mode: Res<State<AppMode>>,
@@ -3031,6 +3104,8 @@ fn on_finance_button(
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut bridge: ResMut<ThreadedSim>,
+    snapshot: Res<SimSnapshot>,
+    time: Res<Time>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -3052,7 +3127,89 @@ fn on_finance_button(
         }
     }
     let Ok(action) = actions.get(entity) else { return };
+    if !press_guard.accept(activate.pointer.id, frame.0) {
+        return;
+    }
+    let chosen_bank = snapshot.finance.as_ref().and_then(|f| finance::selected_bank(f, &finance))
+        .filter(|b| b.condition != finance_bank_data::BankStatus::Closed)
+        .map(|b| b.firm);
+    if !matches!(*action, UiAction::FinanceSearchFocus) && finance.search_focus {
+        finance.search_focus = false;
+    }
+    let chosen_bank = || chosen_bank;
     match *action {
+        UiAction::FinanceToggleMode => {
+            let manual = !snapshot.finance.as_ref().is_some_and(|f| f.manual);
+            bridge.send(SimCommand::Player(player_firm_data::PlayerAction::SetPlayerBankingMode { manual }));
+        }
+        UiAction::FinanceSelect(bank_id) => {
+            if let Some(row) = snapshot.finance.as_ref().and_then(|f| f.banks.iter().find(|b| b.firm == bank_id)) {
+                finance.selected = Some(bank_id);
+                if row.condition != finance_bank_data::BankStatus::Closed {
+                    bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id }));
+                }
+                let now = time.elapsed_secs_f64();
+                let double = finance.last_row_click.is_some_and(|(id, at)| id == bank_id && now - at <= finance::BANK_DOUBLE_CLICK_SECS);
+                if double {
+                    finance.tab = finance::FinanceTab::Charts;
+                    finance.last_row_click = None;
+                } else {
+                    finance.last_row_click = Some((bank_id, now));
+                }
+            }
+        }
+        UiAction::FinanceSort(col) => finance.toggle_sort(col),
+        UiAction::FinanceStatus(i) => {
+            finance.status = match i {
+                1 => Some(finance_bank_data::BankStatus::Healthy),
+                2 => Some(finance_bank_data::BankStatus::Troubled),
+                3 => Some(finance_bank_data::BankStatus::Closing),
+                4 => Some(finance_bank_data::BankStatus::Closed),
+                _ => None,
+            };
+        }
+        UiAction::FinanceSearchFocus => finance.search_focus = true,
+        UiAction::FinanceClear => {
+            finance.search.clear();
+            finance.status = None;
+        }
+        UiAction::FinanceTab(i) => {
+            finance.tab = match i {
+                1 => finance::FinanceTab::Charts,
+                2 => finance::FinanceTab::Overview,
+                _ => finance::FinanceTab::Banks,
+            };
+        }
+        UiAction::FinanceDepositPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceDepositFirm => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerDeposit { firm_actor: true, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceWithdrawPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceWithdrawFirm => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerWithdraw { firm_actor: true, bank_id, share: 0.5 }));
+            }
+        }
+        UiAction::FinanceBorrowPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerBorrow { firm_actor: false, bank_id, share: 0.25 }));
+            }
+        }
+        UiAction::FinanceRepayPop => {
+            if let Some(bank_id) = chosen_bank() {
+                bridge.send(SimCommand::Player(player_firm_data::PlayerAction::PlayerRepay { firm_actor: false, bank_id, share: 0.5 }));
+            }
+        }
         UiAction::ToggleFinance => {
             if finance.open {
                 finance.close();
@@ -3087,5 +3244,140 @@ fn on_finance_button(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod button_press_tests {
+    use super::*;
+
+    /// # Press Guard Accepts One Press Per Frame
+    ///
+    /// A second delivery of the same pointer press in the same frame is
+    /// ignored, and the next frame accepts a new press.
+    #[test]
+    fn press_guard_accepts_one_press_per_frame() {
+        let mut guard = ButtonPressGuard::default();
+        let pointer = bevy::picking::pointer::PointerId::Mouse;
+        assert!(guard.accept(pointer, 4));
+        assert!(!guard.accept(pointer, 4));
+        assert!(guard.accept(pointer, 5));
+    }
+}
+
+/// Dismissible banner for a simulation error that paused the clock.
+#[derive(Component)]
+struct SimErrorBanner(String);
+
+/// Error text the player has dismissed, so the same error stays hidden.
+#[derive(Resource, Default)]
+struct DismissedSimError(Option<String>);
+
+#[derive(Component)]
+struct DismissSimError;
+
+/// Shows `last_error` on the hub. The clock stays paused until the player resumes.
+fn sync_sim_error_banner(
+    mut commands: Commands,
+    bridge: Res<sim_bridge::ThreadedSim>,
+    snapshot: Res<sim_bridge::SimSnapshot>,
+    mut dismissed: ResMut<DismissedSimError>,
+    roots: Query<(Entity, &SimErrorBanner)>,
+    cameras: Query<Entity, With<MainCamera>>,
+    mode: Res<State<AppMode>>,
+) {
+    let error = bridge.last_error.as_ref().map(|text| {
+        if text.starts_with("Day ") && text.contains(" error: ") {
+            text.clone()
+        } else {
+            format!("Day {} error: {text}", snapshot.day)
+        }
+    });
+    if error.is_none() && dismissed.0.is_some() {
+        dismissed.0 = None;
+    }
+    let visible = error.filter(|text| *mode.get() == AppMode::Playing && dismissed.0.as_ref() != Some(text));
+    let mut kept = false;
+    for (root, banner) in &roots {
+        if visible.as_ref() == Some(&banner.0) && !kept {
+            kept = true;
+        } else {
+            commands.entity(root).despawn();
+        }
+    }
+    if kept {
+        return;
+    }
+    let (Some(text), Ok(camera)) = (visible, cameras.single()) else { return };
+    commands
+        .spawn((
+            SimErrorBanner(text.clone()),
+            bevy::ui::UiTargetCamera(camera),
+            GlobalZIndex(50),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(24),
+                top: px(96),
+                width: px(560),
+                max_width: percent(70),
+                padding: UiRect::all(px(12)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                border: UiRect::all(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(0xF8DCD2)),
+            BorderColor::all(hex(0x9E2F22)),
+        ))
+        .with_children(|p| {
+            p.spawn(crate::report::label(text, 17.0, INK));
+            p.spawn(crate::report::label(
+                "The simulation paused because of this error. The day may be incomplete; starting a new game is the safest way to continue. Use Report to send this error.",
+                14.0,
+                INK,
+            ));
+            p.spawn((
+                Button,
+                DismissSimError,
+                Node {
+                    height: px(30),
+                    align_self: AlignSelf::FlexStart,
+                    padding: UiRect::horizontal(px(10)),
+                    border: UiRect::all(px(1)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BorderColor::all(hex(INK)),
+                BackgroundColor(hex(CREAM)),
+            ))
+            .with_child(crate::report::label("Dismiss", 14.0, INK));
+        });
+}
+
+fn dismiss_sim_error_banner(
+    press: On<bevy::picking::events::PointerPress>,
+    buttons: Query<(), With<DismissSimError>>,
+    parents: Query<&ChildOf>,
+    banners: Query<&SimErrorBanner>,
+    mut dismissed: ResMut<DismissedSimError>,
+) {
+    if press.original_event_target() != press.entity
+        || press.button != bevy::picking::pointer::PointerButton::Primary
+    {
+        return;
+    }
+    let mut entity = press.entity;
+    loop {
+        if buttons.get(entity).is_ok() {
+            if let Some(banner) = banners.iter().next() {
+                dismissed.0 = Some(banner.0.clone());
+            }
+            return;
+        }
+        match parents.get(entity) {
+            Ok(parent) => entity = parent.parent(),
+            Err(_) => return,
+        }
     }
 }

@@ -54,6 +54,8 @@
 
 mod bank;
 mod bank_phase;
+mod bank_closure;
+mod module_rules;
 mod border_merchant;
 mod constants;
 mod domestic_merchant;
@@ -64,8 +66,11 @@ mod market_phase;
 mod production;
 mod share_registry;
 mod finance_labor;
+mod finance_adoption;
 #[cfg(test)]
 mod management_tests;
+#[cfg(test)]
+mod bank_closure_cash_tests;
 #[cfg(test)]
 mod bank_tests;
 #[cfg(test)]
@@ -84,7 +89,10 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
+pub use bank_closure::{bank_closure_pending, finish_removed_bank, merge_bank_books, run_bank_closure, CLOSED_BANK_GRACE_DAYS};
+pub use module_rules::{can_add_module, try_add_module};
 pub use finance_labor::allocate_finance_labor;
+pub use finance_adoption::{adoption_chance, adoption_score, decision_roll, drop_chance, finance_startup_capital, pick_candidate, run_finance_adoption, AdoptionFactors};
 pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};
 pub use production::ProductionLine;
 pub use share_registry::{
@@ -305,6 +313,9 @@ impl EconomicModule {
     /// stay open, see [`Self::should_close`]. A host stays alive while any of
     /// its modules is active.
     pub fn is_active(&self) -> bool {
+        if let Self::Bank(bank) = self && bank.is_closed() {
+            return false;
+        }
         !self.should_close()
     }
 

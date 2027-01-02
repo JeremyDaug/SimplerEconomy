@@ -76,6 +76,12 @@ pub struct PlayerFirmState {
     pub detached: bool,
     /// Good whose stock and price chart is shown on Goods & Pricing.
     pub selected_good: Option<usize>,
+    /// Typed deposit rate text, in percent per day.
+    pub deposit_rate_input: String,
+    /// Typed loan rate text, in percent per day.
+    pub loan_rate_input: String,
+    /// Which rate box has keyboard focus: None, Some(false) deposit, Some(true) loan.
+    pub rate_input_focus: Option<bool>,
 }
 
 impl PlayerFirmState {
@@ -168,8 +174,8 @@ enum BodySig {
     BankEditor {
         firm_id: usize,
         module_index: usize,
-        deposits: usize,
-        loans: usize,
+        player_controlled: bool,
+        rates_auto: bool,
     },
     ShareRegistryEditor {
         firm_id: usize,
@@ -199,7 +205,7 @@ pub struct FirmMemory {
     watching: Option<usize>,
     shell_open: bool,
     body_sig: Option<BodySig>,
-    drawn_key: Option<(u64, u64, FirmTab, Option<usize>, bool)>,
+    drawn_key: Option<(u64, u64, FirmTab, Option<usize>, bool, String, String, Option<bool>)>,
 }
 
 /// Marks the full-screen Player Firm root node.
@@ -211,6 +217,7 @@ pub struct FirmBodyRoot;
 /// Marks a scrollable pane inside the Player Firm screen.
 #[derive(Component)]
 pub struct FirmScroll;
+
 /// Marks the New Game warmup overlay banner.
 #[derive(Component)]
 pub struct WarmupBannerRoot;
@@ -288,9 +295,10 @@ pub enum FirmText {
     BankLoanRate,
     BankReserveRatio,
     BankSummary,
+    BankModeNote,
+    BankDepositInput,
+    BankLoanInput,
     RegistrySummary,
-    BankDepositRow(usize),
-    BankLoanRow(usize),
     // Goods table
     GoodStock(usize),
     GoodMarket(usize),
@@ -359,6 +367,14 @@ pub enum FirmUiAction {
     ToggleBankEnabled(usize),
     AdjustBankDepositRate(usize, f64),
     AdjustBankLoanRate(usize, f64),
+    /// Focus the numeric rate box. The bool is true for the loan rate.
+    FocusBankRateInput(usize, bool),
+    /// Apply the typed rate, in percent per day.
+    ApplyBankRateInput(usize, bool),
+    /// Open the Finance screen with this firm's bank selected.
+    OpenFinanceBank,
+    /// Toggle automatic deposit and loan rates on the player's bank.
+    ToggleBankRatesAuto(usize),
     AdjustBankReserveRatio(usize, f64),
     SetRegistryStage(RegistryStage),
     DropShareRegistry,
@@ -430,6 +446,20 @@ pub fn fmt_signed(v: f64) -> String {
 /// # Format Percent
 ///
 /// Formats a `0.0..=1.0` fraction as a percentage string.
+
+/// # Format Daily Rate
+///
+/// Formats a daily rate fraction as a percent with two decimals, or more
+/// decimals when two would round a nonzero rate to zero.
+fn fmt_rate_pct(v: f64) -> String {
+    let pct = v * 100.0;
+    if pct != 0.0 && pct.abs() < 0.005 {
+        format!("{pct:.4}%")
+    } else {
+        format!("{pct:.2}%")
+    }
+}
+
 pub fn fmt_pct(v: f64) -> String {
     format!("{:.1}%", v * 100.0)
 }
@@ -607,6 +637,71 @@ fn card_constrained(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce
     });
 }
 
+const DEV_BG: u32 = 0xF5BE82;
+const DEV_ACTIVE: u32 = 0xEE9E50;
+const DEV_DISABLED: u32 = 0xF8E2C9;
+const DEV_INK: u32 = 0x9C3D12;
+
+/// # Bank Button
+///
+/// Spawns a bank control button. When [dev] is true, the button is
+/// amber with a dark orange border and starts with a DEV label.
+fn bank_btn(p: &mut ChildSpawnerCommands, dev: bool, text: &str, action: FirmUiAction, width: f32, bg: u32) {
+    if !dev {
+        btn(p, text, action, width, bg);
+        return;
+    }
+    let color = if bg == ACTIVE_BG { DEV_ACTIVE } else { DEV_BG };
+    let text = if text.starts_with("DEV:") { text.to_string() } else { format!("DEV {text}") };
+    p.spawn((
+        Button,
+        action,
+        Node {
+            min_width: px(width),
+            height: px(26),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(8)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(DEV_INK)),
+        BackgroundColor(hex(color)),
+    ))
+    .with_child(label(text, 13.0, DEV_INK));
+}
+
+/// # Bank Control Card
+///
+/// Spawns the bank rates and reserves card, styled as a debug panel when
+/// [dev] is true.
+fn bank_control_card(p: &mut ChildSpawnerCommands, dev: bool, body: impl FnOnce(&mut ChildSpawnerCommands)) {
+    if !dev {
+        card(p, "Bank Rates & Reserves", body);
+        return;
+    }
+    p.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+            padding: UiRect::all(px(10)),
+            border: UiRect::all(px(2)),
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: px(0.0),
+            min_width: px(0.0),
+            ..default()
+        },
+        BorderColor::all(hex(DEV_INK)),
+        BackgroundColor(hex(0xFFF0DF)),
+    ))
+    .with_children(|c| {
+        c.spawn(label("DEV — Bank Rates & Reserves", 15.0, DEV_INK));
+        body(c);
+    });
+}
+
 fn card(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce(&mut ChildSpawnerCommands)) {
     p.spawn((
         Node {
@@ -640,12 +735,13 @@ fn set_text(t: &mut Text, value: &str) {
 ///
 /// Handles clicks on any `FirmUiAction` button inside the Player Firm screen.
 pub fn on_firm_button(
-    activate: On<bevy::picking::events::PointerClick>,
+    activate: On<bevy::picking::events::PointerPress>,
     actions: Query<&FirmUiAction>,
     parents: Query<&ChildOf>,
     mut state: ResMut<PlayerFirmState>,
     snapshot: Res<SimSnapshot>,
     mut sim: ResMut<ThreadedSim>,
+    mut finance: ResMut<crate::finance::FinanceState>,
 ) {
     if activate.original_event_target() != activate.entity {
         return;
@@ -663,7 +759,6 @@ pub fn on_firm_button(
             Err(_) => return,
         }
     };
-
     let Some(firm_id) = state.target_firm(&snapshot) else {
         if matches!(action, FirmUiAction::Close) {
             state.close();
@@ -907,10 +1002,65 @@ pub fn on_firm_button(
                 }));
             }
         }
+        FirmUiAction::FocusBankRateInput(_, loan) => {
+            state.rate_input_focus = Some(loan);
+            state.proc_search_focus = false;
+        }
+        FirmUiAction::ApplyBankRateInput(module_index, loan) => {
+            let typed = if loan { state.loan_rate_input.clone() } else { state.deposit_rate_input.clone() };
+            if let (Ok(percent), Some(ModuleDetailSnapshot::Bank(b))) = (
+                typed.trim().parse::<f64>(),
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail),
+            ) {
+                if b.rates_auto {
+                    return;
+                }
+                if percent.is_finite() {
+                    let rate = percent / 100.0;
+                    let (deposit_rate, loan_rate) = if loan {
+                        (b.deposit_rate, rate.clamp(0.0, 0.10))
+                    } else {
+                        (rate.clamp(0.0, 0.05), b.loan_rate)
+                    };
+                    sim.send(SimCommand::Player(PlayerAction::SetBank {
+                        firm_id,
+                        module_index,
+                        enabled: b.enabled,
+                        deposit_rate,
+                        loan_rate,
+                        reserve_ratio: b.reserve_ratio,
+                    }));
+                }
+            }
+            state.rate_input_focus = None;
+        }
+        FirmUiAction::OpenFinanceBank => {
+            finance.open_screen();
+            finance.selected = Some(firm_id);
+            finance.tab = crate::finance::FinanceTab::Charts;
+            // A popped-out bank window stays open; Finance opens in the hub.
+            if !state.detached {
+                state.close();
+            }
+        }
+        FirmUiAction::ToggleBankRatesAuto(module_index) => {
+            if let Some(ModuleDetailSnapshot::Bank(b)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetBankRatesAuto {
+                    firm_id,
+                    module_index,
+                    auto: !b.rates_auto,
+                }));
+            }
+        }
         FirmUiAction::AdjustBankDepositRate(module_index, delta) => {
             if let Some(ModuleDetailSnapshot::Bank(b)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
             {
+                if b.rates_auto {
+                    return;
+                }
                 sim.send(SimCommand::Player(PlayerAction::SetBank {
                     firm_id,
                     module_index,
@@ -925,6 +1075,9 @@ pub fn on_firm_button(
             if let Some(ModuleDetailSnapshot::Bank(b)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
             {
+                if b.rates_auto {
+                    return;
+                }
                 sim.send(SimCommand::Player(PlayerAction::SetBank {
                     firm_id,
                     module_index,
@@ -1075,6 +1228,7 @@ pub fn scroll_player_firm(
     state: Res<PlayerFirmState>,
     mut wheel: MessageReader<MouseWheel>,
     mut scrollables: Query<&mut ScrollPosition, With<FirmScroll>>,
+    table_wheel: Res<crate::finance_recent::FirmTableWheel>,
     popouts: Query<Entity, With<FirmPopoutWindow>>,
     primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
 ) {
@@ -1090,7 +1244,7 @@ pub fn scroll_player_firm(
             bevy::input::mouse::MouseScrollUnit::Pixel => ev.y,
         })
         .sum();
-    if delta.abs() < 0.01 {
+    if delta.abs() < 0.01 || table_wheel.0 {
         return;
     }
     for mut sp in &mut scrollables {
@@ -1328,8 +1482,8 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
             Some(ModuleDetailSnapshot::Bank(b)) => BodySig::BankEditor {
                 firm_id: s.firm_id,
                 module_index: idx,
-                deposits: b.deposits_list.len().min(8),
-                loans: b.loans_list.len().min(8),
+                player_controlled: s.player_controlled,
+                rates_auto: b.rates_auto,
             },
             Some(ModuleDetailSnapshot::ShareRegistry(reg)) => BodySig::ShareRegistryEditor {
                 firm_id: s.firm_id,
@@ -1602,7 +1756,8 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                         });
                     row.spawn(Node { column_gap: px(6), ..default() }).with_children(|acts| {
                         btn(acts, "Edit", FirmUiAction::EditModule(m.module_index), 58.0, ACTIVE_BG);
-                        btn(acts, "Remove", FirmUiAction::RemoveModule(m.module_index), 72.0, PAPER_SHADE);
+                        let dev_bank = !s.player_controlled && matches!(m.detail, ModuleDetailSnapshot::Bank(_));
+                        bank_btn(acts, dev_bank, if dev_bank { "DEV: Remove" } else { "Remove" }, FirmUiAction::RemoveModule(m.module_index), 72.0, PAPER_SHADE);
                     });
                 });
             }
@@ -1670,7 +1825,8 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
     })
     .with_children(|top| {
         btn(top, "<- Firm Home", FirmUiAction::SetTab(FirmTab::Home), 108.0, PAPER_SHADE);
-        btn(top, "Remove Module", FirmUiAction::RemoveModule(module_index), 120.0, PAPER_SHADE);
+        let dev_bank = !s.player_controlled && matches!(find_module(s, module_index).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_)));
+        bank_btn(top, dev_bank, if dev_bank { "DEV: Remove Module" } else { "Remove Module" }, FirmUiAction::RemoveModule(module_index), 120.0, PAPER_SHADE);
     });
 
     match find_module(s, module_index).map(|m| &m.detail) {
@@ -1830,7 +1986,7 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
             card(p, "Domestic Merchant Controls", |c| {
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() })
                     .with_children(|r| {
-                        r.spawn(label("Status:", 13.0, INK));
+                        r.spawn(label("Bank open to new business:", 13.0, INK));
                         r.spawn((
                             Button,
                             FirmUiAction::ToggleDomesticEnabled(module_index),
@@ -2012,7 +2168,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
             });
         }
         Some(ModuleDetailSnapshot::Bank(b)) => {
-            card(p, "Bank Rates & Reserves", |c| {
+            let dev = !s.player_controlled;
+            bank_control_card(p, dev, |c| {
+                if dev {
+                    c.spawn(label("DEV — debug controls. This bank is not yours; normal players cannot manage it.", 13.0, DEV_INK));
+                }
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Status:", 13.0, INK));
@@ -2029,62 +2189,94 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                                 padding: UiRect::horizontal(px(8)),
                                 ..default()
                             },
-                            BorderColor::all(hex(INK)),
-                            BackgroundColor(hex(ACTIVE_BG)),
+                            BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                            BackgroundColor(hex(if dev { DEV_ACTIVE } else { ACTIVE_BG })),
                         ))
-                        .with_child((label("Active", 13.0, INK), FirmText::BankEnabledBtn));
+                        .with_child((label("Open", 13.0, INK), FirmText::BankEnabledBtn));
                     });
-                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
-                    .with_children(|r| {
-                        r.spawn(label("Deposit Rate:", 13.0, INK));
-                        btn(r, "-0.5%", FirmUiAction::AdjustBankDepositRate(module_index, -0.005), 52.0, PAPER_SHADE);
-                        btn(r, "-0.1%", FirmUiAction::AdjustBankDepositRate(module_index, -0.001), 52.0, PAPER_SHADE);
-                        r.spawn((label("", 13.0, INK), FirmText::BankDepositRate));
-                        btn(r, "+0.1%", FirmUiAction::AdjustBankDepositRate(module_index, 0.001), 52.0, PAPER_SHADE);
-                        btn(r, "+0.5%", FirmUiAction::AdjustBankDepositRate(module_index, 0.005), 52.0, PAPER_SHADE);
-                    });
-                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
-                    .with_children(|r| {
-                        r.spawn(label("Loan Rate:   ", 13.0, INK));
-                        btn(r, "-0.5%", FirmUiAction::AdjustBankLoanRate(module_index, -0.005), 52.0, PAPER_SHADE);
-                        btn(r, "-0.1%", FirmUiAction::AdjustBankLoanRate(module_index, -0.001), 52.0, PAPER_SHADE);
-                        r.spawn((label("", 13.0, INK), FirmText::BankLoanRate));
-                        btn(r, "+0.1%", FirmUiAction::AdjustBankLoanRate(module_index, 0.001), 52.0, PAPER_SHADE);
-                        btn(r, "+0.5%", FirmUiAction::AdjustBankLoanRate(module_index, 0.005), 52.0, PAPER_SHADE);
-                    });
+                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(8), ..default() }).with_children(|r| {
+                    let mode = if b.rates_auto { "Auto" } else { "Manual" };
+                    r.spawn(label(format!("Rate setting: {mode}"), 13.0, INK));
+                    bank_btn(r, dev, if b.rates_auto { "Switch to Manual" } else { "Switch to Auto" }, FirmUiAction::ToggleBankRatesAuto(module_index), 140.0, if b.rates_auto { ACTIVE_BG } else { PAPER_SHADE });
+                });
+                c.spawn(label(if b.rates_auto { "Auto sets deposit and loan rates each day with the same logic AI banks use. Manual rate controls are off." } else { "Rates are daily, in percent. Steps are percentage points (pp), added to the current rate." }, 12.0, MUTED));
+                for (loan, title) in [(false, "Deposit Rate:"), (true, "Loan Rate:")] {
+                    c.spawn(Node { align_items: AlignItems::Center, column_gap: px(4), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() })
+                        .with_children(|r| {
+                            r.spawn(label(title, 13.0, INK));
+                            for (text, pp) in [("-1", -1.0), ("-0.5", -0.5), ("-0.1", -0.1), ("-0.01", -0.01)] {
+                                let delta = pp / 100.0;
+                                let action = if loan { FirmUiAction::AdjustBankLoanRate(module_index, delta) } else { FirmUiAction::AdjustBankDepositRate(module_index, delta) };
+                                if b.rates_auto {
+                                    r.spawn((
+                                        Node { min_width: px(58), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), ..default() },
+                                        BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                        BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
+                                    )).with_child(label(format!("{text}pp"), 12.0, MUTED));
+                                } else {
+                                    bank_btn(r, dev, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
+                                }
+                            }
+                            r.spawn((label("", 13.0, INK), if loan { FirmText::BankLoanRate } else { FirmText::BankDepositRate }));
+                            for (text, pp) in [("+0.01", 0.01), ("+0.1", 0.1), ("+0.5", 0.5), ("+1", 1.0)] {
+                                let delta = pp / 100.0;
+                                let action = if loan { FirmUiAction::AdjustBankLoanRate(module_index, delta) } else { FirmUiAction::AdjustBankDepositRate(module_index, delta) };
+                                if b.rates_auto {
+                                    r.spawn((
+                                        Node { min_width: px(58), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), ..default() },
+                                        BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                        BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
+                                    )).with_child(label(format!("{text}pp"), 12.0, MUTED));
+                                } else {
+                                    bank_btn(r, dev, &format!("{text}pp"), action, 58.0, PAPER_SHADE);
+                                }
+                            }
+                            let focused = false;
+                            let _ = focused;
+                            if b.rates_auto {
+                                r.spawn((
+                                    Node { min_width: px(72), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)), ..default() },
+                                    BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                    BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
+                                )).with_child((label("%", 13.0, MUTED), if loan { FirmText::BankLoanInput } else { FirmText::BankDepositInput }));
+                            } else {
+                            r.spawn((
+                                Button,
+                                FirmUiAction::FocusBankRateInput(module_index, loan),
+                                Node { min_width: px(72), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)), ..default() },
+                                BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                BackgroundColor(hex(if dev { DEV_BG } else { PAPER_SHADE })),
+                            )).with_child((label("%", 13.0, INK), if loan { FirmText::BankLoanInput } else { FirmText::BankDepositInput }));
+                            }
+                            if b.rates_auto {
+                                r.spawn((
+                                    Node { min_width: px(40), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                                    BorderColor::all(hex(if dev { DEV_INK } else { INK })),
+                                    BackgroundColor(hex(if dev { DEV_DISABLED } else { 0xD9D2C3 })),
+                                )).with_child(label("Set", 12.0, MUTED));
+                            } else {
+                                bank_btn(r, dev, "Set", FirmUiAction::ApplyBankRateInput(module_index, loan), 40.0, PAPER_SHADE);
+                            }
+                        });
+                }
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Reserve Ratio:", 13.0, INK));
-                        btn(r, "-5%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.05), 44.0, PAPER_SHADE);
-                        btn(r, "-1%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.01), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "-5%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.05), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "-1%", FirmUiAction::AdjustBankReserveRatio(module_index, -0.01), 44.0, PAPER_SHADE);
                         r.spawn((label("", 13.0, INK), FirmText::BankReserveRatio));
-                        btn(r, "+1%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.01), 44.0, PAPER_SHADE);
-                        btn(r, "+5%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.05), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "+1%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.01), 44.0, PAPER_SHADE);
+                        bank_btn(r, dev, "+5%", FirmUiAction::AdjustBankReserveRatio(module_index, 0.05), 44.0, PAPER_SHADE);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::BankSummary));
+                c.spawn((label("", 12.0, INK), FirmText::BankModeNote));
+                btn(c, "Open Finance: bank list and charts", FirmUiAction::OpenFinanceBank, 250.0, PAPER_SHADE);
             });
 
-            p.spawn(Node { width: percent(100.0), column_gap: px(10), flex_shrink: 0.0, ..default() })
-                .with_children(|cols| {
-                    card(cols, "Active Deposits", |c| {
-                        if b.deposits_list.is_empty() {
-                            c.spawn(label("No deposits held.", 12.0, MUTED));
-                        } else {
-                            for i in 0..b.deposits_list.len().min(8) {
-                                c.spawn((label("", 12.0, INK), FirmText::BankDepositRow(i)));
-                            }
-                        }
-                    });
-                    card(cols, "Active Loans", |c| {
-                        if b.loans_list.is_empty() {
-                            c.spawn(label("No active loans.", 12.0, MUTED));
-                        } else {
-                            for i in 0..b.loans_list.len().min(8) {
-                                c.spawn((label("", 12.0, INK), FirmText::BankLoanRow(i)));
-                            }
-                        }
-                    });
-                });
+            p.spawn((
+                crate::finance_recent::FirmRecentTables,
+                Node { width: percent(100.0), flex_direction: FlexDirection::Column, row_gap: px(5), flex_shrink: 0.0, ..default() },
+            ));
             card(p, "Deposits and Loans", |c| {
                 legend(c, &[("deposits", SAGE), ("loans", TERRACOTTA)]);
                 chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
@@ -2096,6 +2288,7 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
         }
     }
 }
+
 
 fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts: &FirmCharts, selected: Option<usize>) {
     p.spawn(label(
@@ -2669,8 +2862,8 @@ pub fn sync_player_firm(
         return;
     }
 
-    let key = (snapshot.day, snapshot.commands_applied, state.tab, target, state.detached);
-    if mem.drawn_key == Some(key) {
+    let key = (snapshot.day, snapshot.commands_applied, state.tab, target, state.detached, state.deposit_rate_input.clone(), state.loan_rate_input.clone(), state.rate_input_focus);
+    if mem.drawn_key.as_ref() == Some(&key) {
         return;
     }
     mem.drawn_key = Some(key);
@@ -2819,7 +3012,10 @@ pub fn sync_player_firm(
                 _ => true,
             },
         };
-        bg.0 = hex(if on { ACTIVE_BG } else { CREAM });
+        let dev_bank = !s.player_controlled && matches!(*chip, FirmChip::ModuleEnabled(idx) if matches!(find_module(s, idx).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_))));
+        bg.0 = hex(if dev_bank {
+            if on { DEV_ACTIVE } else { DEV_BG }
+        } else if on { ACTIVE_BG } else { CREAM });
     }
 
     let today_vals = flow_values(&s.budget.today);
@@ -2973,16 +3169,17 @@ pub fn sync_player_firm(
             },
             FirmText::BankEnabledBtn => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
                 Some(ModuleDetailSnapshot::Bank(b)) => {
-                    if b.enabled { "Active".into() } else { "Paused".into() }
+                    let status = if b.enabled { "Open" } else { "Paused" };
+                    if s.player_controlled { status.into() } else { format!("DEV {status}") }
                 }
                 _ => String::new(),
             },
             FirmText::BankDepositRate => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => fmt_pct(b.deposit_rate),
+                Some(ModuleDetailSnapshot::Bank(b)) => fmt_rate_pct(b.deposit_rate),
                 _ => String::new(),
             },
             FirmText::BankLoanRate => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => fmt_pct(b.loan_rate),
+                Some(ModuleDetailSnapshot::Bank(b)) => fmt_rate_pct(b.loan_rate),
                 _ => String::new(),
             },
             FirmText::BankReserveRatio => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
@@ -3002,33 +3199,44 @@ pub fn sync_player_firm(
                 _ => String::new(),
             },
             FirmText::BankSummary => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => format!(
-                    "Deposits: {} ({})  |  Loans: {} ({})  |  Day Net: {}  |  Arrears: {}",
-                    fmt_coin(b.total_deposits),
-                    b.depositor_count,
-                    fmt_coin(b.total_loans),
-                    b.loan_count,
-                    fmt_signed(b.day_net),
-                    fmt_pct(b.arrears_share)
-                ),
+                Some(ModuleDetailSnapshot::Bank(b)) => {
+                    let status = if !b.enabled {
+                        "Paused: closed to new business".to_string()
+                    } else if b.reasons.is_empty() {
+                        "Healthy".to_string()
+                    } else {
+                        format!("Troubled: {}", b.reasons.join(", "))
+                    };
+                    let reserve = if b.total_deposits > 0.0 {
+                        format!("{} / {}", fmt_pct(b.reserve_held), fmt_pct(b.reserve_ratio))
+                    } else {
+                        format!("- / {}", fmt_pct(b.reserve_ratio))
+                    };
+                    format!(
+                        "Status: {status}. Deposits: {} ({}). Loans: {} ({}). Cash: {}. Reserve held / required: {reserve}. Arrears: {}. Day net: {}.",
+                        fmt_coin(b.total_deposits),
+                        b.depositor_count,
+                        fmt_coin(b.total_loans),
+                        b.loan_count,
+                        fmt_coin(b.cash),
+                        fmt_pct(b.arrears_share),
+                        fmt_signed(b.day_net),
+                    )
+                }
                 _ => String::new(),
             },
-            FirmText::BankDepositRow(i) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b
-                    .deposits_list
-                    .get(i)
-                    .map(|(h, amt)| format!("{h} - {}", fmt_coin(*amt)))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            },
-            FirmText::BankLoanRow(i) => match active_idx.and_then(|idx| find_module(s, idx)).map(|m| &m.detail) {
-                Some(ModuleDetailSnapshot::Bank(b)) => b
-                    .loans_list
-                    .get(i)
-                    .map(|(h, amt, rate, arr)| format!("{h} - {} @ {} (arrears: {arr}d)", fmt_coin(*amt), fmt_pct(*rate)))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            },
+            FirmText::BankModeNote => {
+                let mode = if s.banking_manual { "Manual" } else { "Automatic (avoids troubled banks)" };
+                format!("Your banking mode as a depositor and borrower: {mode}. That mode decides how you place deposits and take loans. It does not switch this bank module on or off. Open Finance to see every bank, its status, and its charts.")
+            }
+            FirmText::BankDepositInput => {
+                let text = if state.deposit_rate_input.is_empty() { "type %".to_string() } else { state.deposit_rate_input.clone() };
+                if state.rate_input_focus == Some(false) { format!("{text}|") } else { text }
+            }
+            FirmText::BankLoanInput => {
+                let text = if state.loan_rate_input.is_empty() { "type %".to_string() } else { state.loan_rate_input.clone() };
+                if state.rate_input_focus == Some(true) { format!("{text}|") } else { text }
+            }
             FirmText::GoodStock(gid) => s
                 .goods
                 .iter()
@@ -3471,5 +3679,47 @@ mod firm_window_should {
         st.detached = dock_after_window_close(st.detached);
         assert_eq!(firm_window_place(st.open, st.detached), FirmWindowPlace::Docked);
         assert!(st.open, "docking keeps the firm screen open");
+    }
+}
+
+
+/// # Type Bank Rate
+///
+/// Types a daily rate in percent into the focused bank rate box.
+/// Enter applies nothing by itself; the Set button applies the text.
+pub fn type_bank_rate(
+    mut state: ResMut<PlayerFirmState>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+) {
+    let Some(loan) = state.rate_input_focus else {
+        return;
+    };
+    if !state.open {
+        state.rate_input_focus = None;
+        return;
+    }
+    for ev in typed.read() {
+        if ev.state != bevy::input::ButtonState::Pressed {
+            continue;
+        }
+        if matches!(ev.key_code, KeyCode::Backspace | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
+            continue;
+        }
+        if let Some(text) = ev.text.as_ref() {
+            let buf = if loan { &mut state.loan_rate_input } else { &mut state.deposit_rate_input };
+            for ch in text.chars() {
+                if (ch.is_ascii_digit() || ch == '.') && buf.len() < 8 {
+                    buf.push(ch);
+                }
+            }
+        }
+    }
+    if keys.just_pressed(KeyCode::Backspace) {
+        let buf = if loan { &mut state.loan_rate_input } else { &mut state.deposit_rate_input };
+        buf.pop();
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        state.rate_input_focus = None;
     }
 }

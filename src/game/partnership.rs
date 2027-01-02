@@ -236,13 +236,8 @@ pub fn run_partnership_support(
 /// Whether `firm_id` has an active bank with open loans/deposits or holds open
 /// deposits/loans at any live bank (guards against losing bank state during merge).
 fn is_bank_busy(firm_id: usize, firms: &HashMap<usize, Firm>) -> bool {
-    if let Some(f) = firms.get(&firm_id) {
-        if let Some(b) = f.bank() {
-            if b.total_deposits() > 1e-9 || !b.loans.is_empty() {
-                return true;
-            }
-        }
-    }
+    // Own bank books move with the module. Accounts this firm holds at
+    // another bank are keyed by firm id, so those still block a merge.
     let actor = Actor::Firm(firm_id);
     firms.values().any(|f| {
         !f.is_dead()
@@ -337,6 +332,11 @@ pub fn merge_partnership(
             if let Some(loss) = absorbed.line_loss_days.remove(&proc_id) {
                 survivor.line_loss_days.insert(proc_id, loss);
             }
+        } else if let Some(existing) = survivor.production_lines_mut().find(|l| l.process == proc_id) {
+            match (existing.target, line.target) {
+                (Some(a), Some(b)) => existing.target = Some(a + b),
+                (None, _) | (_, None) => existing.target = None,
+            }
         }
     }
 
@@ -352,9 +352,13 @@ pub fn merge_partnership(
             EconomicModule::DomesticMerchant(_) if !has_dom => survivor.econ_modules.push(module),
             EconomicModule::BorderMerchant(_) if !has_bor => survivor.econ_modules.push(module),
             EconomicModule::Bank(_) if !has_bank => survivor.econ_modules.push(module),
+            EconomicModule::Bank(bank) => {
+                absorbed.econ_modules.push(EconomicModule::Bank(bank));
+            }
             _ => {}
         }
     }
+    crate::game::econ_module::merge_bank_books(&mut absorbed, &mut survivor);
 
     // 3. Cancel cross-held shares properly.
     //    a) Survivor's shares held by absorbed -> return to survivor treasury & drop outstanding.

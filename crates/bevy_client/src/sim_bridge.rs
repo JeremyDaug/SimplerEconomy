@@ -1556,14 +1556,21 @@ impl SimSnapshot {
             foreign: None,
             stock_history: std::sync::Arc::new(stock_history),
             stock: None,
-            finance_history: std::sync::Arc::new({
-                let mut history = previous.map(|p| (*p.finance_history).clone()).unwrap_or_default();
-                if previous.is_some_and(|p| state.turn < p.day) {
-                    history = crate::finance_data::FinanceHistory::default();
-                }
-                history.record(state);
-                history
-            }),
+            finance_history: previous
+                .filter(|p| state.turn == p.day && p.finance_history.last_day() == Some(state.turn))
+                .map(|p| {
+                    let mut history = (*p.finance_history).clone();
+                    history.refresh_loans(state);
+                    std::sync::Arc::new(history)
+                })
+                .unwrap_or_else(|| {
+                    let mut history = previous
+                        .filter(|p| state.turn >= p.day)
+                        .map(|p| (*p.finance_history).clone())
+                        .unwrap_or_default();
+                    history.record(state);
+                    std::sync::Arc::new(history)
+                }),
             finance: None,
             player_firm_id: state.player_firm,
             warmup: None,
@@ -1580,6 +1587,11 @@ impl SimSnapshot {
     pub fn attach_firm(&mut self, state: &PlayState, watched_firm: Option<usize>) {
         self.player_firm_id = state.player_firm;
         self.firm_screen = watched_firm.and_then(|id| capture_firm_screen(state, id, &self.firm_history));
+        if let Some(screen) = self.firm_screen.as_mut()
+            && state.actors.firms.get(&screen.firm_id).and_then(|f| f.bank()).is_some()
+        {
+            screen.recent_bank_accounts = self.finance_history.bank_accounts(state, screen.firm_id);
+        }
     }
 
     /// # Attach Tech Details
@@ -2202,7 +2214,9 @@ impl SimBridge {
                 };
                 self.paused = true;
                 self.accumulator = 0.0;
-                self.last_error = Some(format!("Day {} error: {msg}", self.state.turn));
+                let text = format!("Day {} error: {msg}", self.state.turn);
+                eprintln!("{text}");
+                self.last_error = Some(text);
                 false
             }
         }
@@ -2322,6 +2336,9 @@ pub struct ThreadedSim {
     pub example: usize,
     /// Last error reported by loading an example, if any.
     pub last_error: Option<String>,
+    /// Day of the newest snapshot the UI has taken, so the sim thread can
+    /// stay at most one day ahead of what is displayed.
+    displayed_day: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ThreadedSim {
@@ -2336,9 +2353,11 @@ impl ThreadedSim {
         let last_error = bridge.last_error.clone();
         let completed: SharedRead = Default::default();
         let worker_completed = completed.clone();
+        let displayed_day = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let worker_displayed = displayed_day.clone();
         let handle = std::thread::Builder::new()
             .name("simpler-economy-sim".into())
-            .spawn(move || run_worker(bridge, cmd_rx, snap_tx, worker_completed))
+            .spawn(move || run_worker(bridge, cmd_rx, snap_tx, worker_completed, worker_displayed))
             .expect("spawn the simulation thread");
         ThreadedSim {
             tx,
@@ -2353,6 +2372,7 @@ impl ThreadedSim {
             speed: 1.0,
             example,
             last_error,
+            displayed_day,
         }
     }
 
@@ -2414,6 +2434,7 @@ impl ThreadedSim {
             newest = Some(snapshot);
         }
         if let Some(s) = &newest {
+            self.displayed_day.store(s.day, std::sync::atomic::Ordering::Relaxed);
             if s.commands_applied >= self.commands_sent {
                 self.paused = s.paused;
                 self.speed = s.speed;
@@ -2421,9 +2442,15 @@ impl ThreadedSim {
             }
             self.last_error = s.last_error.clone();
             self.latest = Some(s.clone());
-        } else if !self.is_running() && self.last_error.is_none() {
+        } else if !self.is_running() {
             self.paused = true;
-            self.last_error = Some("Simulation worker stopped unexpectedly".into());
+            let day = self.latest.as_ref().map(|s| s.day).unwrap_or(0);
+            let stopped = "Simulation worker stopped unexpectedly";
+            if !self.last_error.as_deref().is_some_and(|e| e.ends_with(stopped)) {
+                let text = format!("Day {day} error: {stopped}");
+                eprintln!("{text}");
+                self.last_error = Some(text);
+            }
         }
 
         let Some(request) = self.pending_detail.as_ref() else { return newest };
@@ -2478,7 +2505,7 @@ impl Drop for ThreadedSim {
 /// # Run Worker
 ///
 /// The simulation thread body.
-fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, tx: std::sync::mpsc::Sender<SimSnapshot>, completed: SharedRead) {
+fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, tx: std::sync::mpsc::Sender<SimSnapshot>, completed: SharedRead, displayed_day: std::sync::Arc<std::sync::atomic::AtomicU64>) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
 
@@ -2502,8 +2529,18 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
         return;
     }
     let mut last = Instant::now();
+    let mut pending: Vec<SimCommand> = Vec::new();
     loop {
-        let wait = if bridge.warmup_remaining > 0 {
+        let shown = displayed_day.load(std::sync::atomic::Ordering::Relaxed);
+        // At 1x the sim may compute one day while the previous day is displayed.
+        // Faster speeds may run up to 2 days ahead of the displayed day.
+        let lead = if bridge.speed > 1.0 { 1 } else { 0 };
+        let ahead = bridge.state.turn > shown.saturating_add(lead);
+        let wait = if !pending.is_empty() {
+            Duration::from_millis(0)
+        } else if ahead && !bridge.paused {
+            Duration::from_millis(4)
+        } else if bridge.warmup_remaining > 0 {
             Duration::from_millis(1)
         } else {
             match bridge.seconds_until_next_day() {
@@ -2512,13 +2549,15 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 None => Duration::from_millis(250),
             }
         };
-        let mut commands = Vec::new();
+        let mut commands = std::mem::take(&mut pending);
         let mut stop = false;
-        match rx.recv_timeout(wait) {
-            Ok(WorkerMsg::Shutdown) => break,
-            Ok(WorkerMsg::Command(c)) => commands.push(c),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        if commands.is_empty() {
+            match rx.recv_timeout(wait) {
+                Ok(WorkerMsg::Shutdown) => break,
+                Ok(WorkerMsg::Command(c)) => commands.push(c),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
         loop {
             match rx.try_recv() {
@@ -2658,6 +2697,11 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             bridge.accumulator += dt * bridge.base_days_per_second * bridge.speed;
             let mut days = 0;
             while bridge.accumulator >= 1.0 && days < 8 {
+                let shown = displayed_day.load(std::sync::atomic::Ordering::Relaxed);
+                let lead = if bridge.speed > 1.0 { 1 } else { 0 };
+                if bridge.state.turn > shown.saturating_add(lead) {
+                    break;
+                }
                 bridge.accumulator -= 1.0;
                 let ok = bridge.advance_day_checked();
                 days += 1;
@@ -2675,6 +2719,24 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 }
                 changed = false;
                 if !ok {
+                    break;
+                }
+                let mut interrupted = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(WorkerMsg::Shutdown) => {
+                            stop = true;
+                            interrupted = true;
+                            break;
+                        }
+                        Ok(WorkerMsg::Command(c)) => {
+                            pending.push(c);
+                            interrupted = true;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if interrupted || bridge.paused {
                     break;
                 }
             }
@@ -2761,6 +2823,23 @@ mod threaded_tests {
         assert_eq!(s.day, 0);
         assert_eq!(sim.example, 2);
         assert!(sim.is_running());
+    }
+
+    #[test]
+    fn dead_simulation_worker_always_pauses_and_reports_the_day() {
+        let mut sim = ThreadedSim::new(0, true);
+        wait_for(&mut sim, |_| true);
+        sim.tx.send(WorkerMsg::Shutdown).unwrap();
+        sim.handle.take().unwrap().join().unwrap();
+        sim.poll();
+        for previous in [None, Some("Day 0 error: earlier failure".to_string())] {
+            sim.last_error = previous;
+            sim.paused = false;
+            sim.poll();
+            assert!(sim.paused);
+            let error = sim.last_error.clone().unwrap();
+            assert!(error.starts_with("Day ") && error.ends_with("error: Simulation worker stopped unexpectedly"), "{error}");
+        }
     }
 
     #[test]

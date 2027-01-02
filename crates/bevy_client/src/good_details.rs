@@ -295,8 +295,21 @@ fn rgb(c: u32) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
+/// Largest chart texture side. Common GPU limits are 8192 or higher.
+pub const MAX_CHART_SIDE: usize = 8192;
+
+/// # Chart Side
+///
+/// Clamps a chart texture side to 1..=MAX_CHART_SIDE so a zero or huge
+/// size cannot allocate an empty or oversized image.
+pub fn chart_side(side: usize) -> usize {
+    side.clamp(1, MAX_CHART_SIDE)
+}
+
 impl Canvas {
     pub fn new(w: usize, h: usize, bg: u32) -> Self {
+        let w = chart_side(w);
+        let h = chart_side(h);
         let [r, g, b] = rgb(bg);
         let mut px = vec![0u8; w * h * 4];
         for p in px.chunks_exact_mut(4) {
@@ -372,10 +385,17 @@ impl Canvas {
     }
 
     pub fn image(&self) -> Image {
+        let w = chart_side(self.w);
+        let h = chart_side(self.h);
+        let mut px = self.px.clone();
+        let expected = w * h * 4;
+        if px.len() != expected {
+            px.resize(expected, 255);
+        }
         Image::new(
-            Extent3d { width: self.w as u32, height: self.h as u32, depth_or_array_layers: 1 },
+            Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
             TextureDimension::D2,
-            self.px.clone(),
+            px,
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::default(),
         )
@@ -1786,5 +1806,35 @@ mod in_place_tests {
         refresh(&mut world);
         refresh(&mut world);
         assert!(texts(&mut world).iter().any(|s| s == "Price History"));
+    }
+}
+
+#[cfg(test)]
+mod chart_size_tests {
+    use super::*;
+
+    #[test]
+    fn chart_side_clamps_zero_and_huge_sizes() {
+        assert_eq!(chart_side(0), 1);
+        assert_eq!(chart_side(1), 1);
+        assert_eq!(chart_side(1100), 1100);
+        assert_eq!(chart_side(MAX_CHART_SIDE), MAX_CHART_SIDE);
+        assert_eq!(chart_side(MAX_CHART_SIDE + 1), MAX_CHART_SIDE);
+        assert_eq!(chart_side(usize::MAX), MAX_CHART_SIDE);
+    }
+
+    #[test]
+    fn canvas_image_uses_clamped_nonzero_size() {
+        let zero = Canvas::new(0, 0, CREAM);
+        assert_eq!((zero.w, zero.h), (1, 1));
+        assert_eq!(zero.px.len(), 4);
+        let image = zero.image();
+        assert_eq!(image.texture_descriptor.size.width, 1);
+        assert_eq!(image.texture_descriptor.size.height, 1);
+
+        let huge = Canvas::new(usize::MAX, 4, CREAM);
+        assert_eq!(huge.w, MAX_CHART_SIDE);
+        assert_eq!(huge.h, 4);
+        assert_eq!(huge.px.len(), MAX_CHART_SIDE * 4 * 4);
     }
 }

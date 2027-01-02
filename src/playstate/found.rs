@@ -511,7 +511,7 @@ impl PlayState {
     pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
         let idle_limit = self.market.external.as_ref().map_or(0, |ext| ext.merchant_idle_days);
         self.open_trader(founder, owner, capital, owner_split, "merchants", |firm| {
-            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_border_merchant(idle_limit));
+            let _ = crate::game::econ_module::try_add_module(firm, crate::game::econ_module::EconomicModule::new_border_merchant(idle_limit));
         })
     }
 
@@ -526,7 +526,7 @@ impl PlayState {
     /// the module is active. See [`Self::open_trader`]. Returns the firm id.
     pub(crate) fn open_domestic_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
         self.open_trader(founder, owner, capital, owner_split, "domestic merchants", |firm| {
-            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_domestic_merchant());
+            let _ = crate::game::econ_module::try_add_module(firm, crate::game::econ_module::EconomicModule::new_domestic_merchant());
         })
     }
 
@@ -559,7 +559,7 @@ impl PlayState {
     /// [`crate::game::econ_module::Bank`] module.
     pub(crate) fn open_bank(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
         self.open_trader(founder, owner, capital, owner_split, "bank", |firm| {
-            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_bank());
+            let _ = crate::game::econ_module::try_add_module(firm, crate::game::econ_module::EconomicModule::new_bank());
         })
     }
 

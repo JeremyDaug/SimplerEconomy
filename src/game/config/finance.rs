@@ -17,7 +17,7 @@ pub const FINANCE_ADOPTION_PERSONALITY_WEIGHT: f64 = 0.8;
 /// Weight of fit in a finance-module adoption score.
 pub const FINANCE_ADOPTION_FIT_WEIGHT: f64 = 0.5;
 /// Base chance an AI firm adds a finance module on an evaluation day.
-pub const FINANCE_ADOPTION_BASE_CHANCE: f64 = 0.08;
+pub const FINANCE_ADOPTION_BASE_CHANCE: f64 = 0.012;
 /// Highest chance an AI firm adds a finance module on an evaluation day.
 pub const FINANCE_ADOPTION_MAX_CHANCE: f64 = 0.30;
 /// Factor applied to the adoption chance for each finance module the firm already holds.
@@ -36,14 +36,28 @@ pub const FINANCE_DROP_MIN_AGE_DAYS: u32 = 90;
 pub const FINANCE_STARTUP_LABOR_DAYS: f64 = 15.0;
 /// Clerical work needed to set up a new finance module.
 pub const FINANCE_SETUP_CLERICAL: f64 = 2.0;
+/// Firm coin must be at least this multiple of the median live firm's coin.
+pub const FINANCE_ADOPTION_MIN_WEALTH_RATIO: f64 = 1.25;
+/// Days of the module's daily upkeep the firm must hold as spare capital.
+pub const FINANCE_ADOPTION_CAPITAL_DAYS: f64 = 60.0;
+/// Bank-count scale in the saturation term. More banks lower the chance.
+pub const FINANCE_ADOPTION_SATURATION_BANKS: f64 = 4.0;
+/// Consecutive days a module's book may stay tiny before it may be dropped.
+pub const FINANCE_DROP_TINY_DAYS: u32 = 30;
+/// Book below this multiple of one day of upkeep counts as tiny.
+pub const FINANCE_DROP_TINY_UPKEEP_RATIO: f64 = 20.0;
 /// Share of an issuer's outstanding shares a neutral mutual fund may own.
 pub const FINANCE_FUND_OWNERSHIP_LIMIT: f64 = 0.10;
 /// Performing-loan sale price, as a share of principal, when a failed bank sells loans.
 pub const FINANCE_PERFORMING_LOAN_SALE_RATIO: f64 = 0.90;
 /// Defaulted-loan sale price, as a share of carrying value, when a failed bank sells loans.
 pub const FINANCE_DEFAULTED_LOAN_SALE_RATIO: f64 = 0.50;
+/// Multiplier applied to loan sale prices after the first sale window.
+pub const FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO: f64 = 0.50;
 /// Minimum personality aggression at which a bank may move money between its own bank books.
 pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
+/// Arrears share at or above which automatic player banking treats a savings bank as troubled.
+pub const FINANCE_TROUBLED_ARREARS_RATIO: f64 = 0.5;
 
 /// Tunables for banking and the finance modules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,6 +103,20 @@ pub struct FinanceConfig {
     pub defaulted_loan_sale_ratio: f64,
     /// Minimum personality aggression, in 0..=1, at which a bank may move money between its own bank books.
     pub book_transfer_aggression: f64,
+    /// Arrears share at or above which automatic player banking treats a savings bank as troubled.
+    pub troubled_arrears_ratio: f64,
+    /// Firm coin must be at least this multiple of the median live firm's coin to add a bank.
+    pub adoption_min_wealth_ratio: f64,
+    /// Days of daily upkeep the firm must hold as spare capital to add a bank.
+    pub adoption_capital_days: f64,
+    /// Bank-count scale in the saturation term.
+    pub adoption_saturation_banks: f64,
+    /// Consecutive days deposits and loans may stay tiny before a drop is considered.
+    pub drop_tiny_days: u32,
+    /// Book below this multiple of one day of upkeep counts as tiny.
+    pub drop_tiny_upkeep_ratio: f64,
+    /// Multiplier applied to loan sale prices after the first sale window.
+    pub closing_deeper_discount_ratio: f64,
 }
 
 impl Default for FinanceConfig {
@@ -114,6 +142,13 @@ impl Default for FinanceConfig {
             performing_loan_sale_ratio: FINANCE_PERFORMING_LOAN_SALE_RATIO,
             defaulted_loan_sale_ratio: FINANCE_DEFAULTED_LOAN_SALE_RATIO,
             book_transfer_aggression: FINANCE_BOOK_TRANSFER_AGGRESSION,
+            troubled_arrears_ratio: FINANCE_TROUBLED_ARREARS_RATIO,
+            adoption_min_wealth_ratio: FINANCE_ADOPTION_MIN_WEALTH_RATIO,
+            adoption_capital_days: FINANCE_ADOPTION_CAPITAL_DAYS,
+            adoption_saturation_banks: FINANCE_ADOPTION_SATURATION_BANKS,
+            drop_tiny_days: FINANCE_DROP_TINY_DAYS,
+            drop_tiny_upkeep_ratio: FINANCE_DROP_TINY_UPKEEP_RATIO,
+            closing_deeper_discount_ratio: FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO,
         }
     }
 }
@@ -131,6 +166,19 @@ impl FinanceConfig {
         if self.history_days == 0 || self.history_days > FINANCE_HISTORY_DAYS_MAX {
             problems.push("finance.history_days must be in 1..=200".into());
         }
+        if self.drop_tiny_days == 0 {
+            problems.push("finance.drop_tiny_days must be at least 1".into());
+        }
+        for (name, val) in [
+            ("finance.adoption_min_wealth_ratio", self.adoption_min_wealth_ratio),
+            ("finance.adoption_capital_days", self.adoption_capital_days),
+            ("finance.adoption_saturation_banks", self.adoption_saturation_banks),
+            ("finance.drop_tiny_upkeep_ratio", self.drop_tiny_upkeep_ratio),
+        ] {
+            if !val.is_finite() || val < 0.0 {
+                problems.push(format!("{name} must be finite and >= 0"));
+            }
+        }
         if self.evaluation_days == 0 {
             problems.push("finance.evaluation_days must be at least 1".into());
         }
@@ -144,6 +192,7 @@ impl FinanceConfig {
             ("finance.performing_loan_sale_ratio", self.performing_loan_sale_ratio),
             ("finance.defaulted_loan_sale_ratio", self.defaulted_loan_sale_ratio),
             ("finance.book_transfer_aggression", self.book_transfer_aggression),
+            ("finance.troubled_arrears_ratio", self.troubled_arrears_ratio),
         ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 problems.push(format!("{name} must be in 0..=1"));
