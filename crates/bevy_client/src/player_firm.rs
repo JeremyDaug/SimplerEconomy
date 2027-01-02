@@ -2169,7 +2169,9 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
         }
         Some(ModuleDetailSnapshot::CheckingBank(cb)) => {
             let dev = !s.player_controlled;
-            bank_control_card_titled(p, dev, "Checking Bank", |c| {
+            // Keep the card to its content height above the recent account tables.
+            p.spawn(Node { width: percent(100.0), flex_shrink: 0.0, ..default() }).with_children(|wrapper| {
+            bank_control_card_titled(wrapper, dev, "Checking Bank", |c| {
                 if dev {
                     c.spawn(label("DEV — debug controls. This bank is not yours; normal players cannot manage it.", 13.0, DEV_INK));
                 }
@@ -2228,6 +2230,7 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                     );
                     bank_btn(row, dev, "Remove checking bank", FirmUiAction::RemoveModule(module_index), 156.0, PAPER_SHADE);
                 });
+            });
             });
             p.spawn((
                 crate::finance_recent::FirmRecentTables,
