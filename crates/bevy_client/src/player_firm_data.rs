@@ -1798,17 +1798,27 @@ mod tests {
     /// # Repeat Fingerprint
     ///
     /// Loads example 0, runs it for `days` days, seeds the starter player
-    /// firm halfway through, and returns [`state_fingerprint`] of the result.
+    /// firm halfway through, records Finance history daily, and returns the
+    /// simulation fingerprint together with the Finance snapshot.
     fn repeat_fingerprint(days: u32) -> String {
         let mut state = load_example(0).expect("load market_town");
+        let mut finance = crate::finance_data::FinanceHistory::default();
         for day in 0..days {
             state.advance_turn_with_player_seed(false);
             // Seed the starter player firm halfway, as a new game does after warmup.
             if day == days / 2 {
                 state.seed_player_starter(STARTER_COIN_DAYS);
             }
+            // The Finance screen reads the same run as the game client does.
+            finance.record(&state);
         }
-        state_fingerprint(&state)
+        let screen = finance.screen(&state);
+        assert!(!screen.banks.is_empty(), "finance bank list should include the example's banks");
+        assert!(screen.history.len() <= 200);
+        for bank in &screen.banks {
+            assert!(screen.bank_history.series(bank.firm).len() <= 200);
+        }
+        format!("{}\nfinance {:?}", state_fingerprint(&state), screen)
     }
 
     /// # Same Setup Repeats Across Processes

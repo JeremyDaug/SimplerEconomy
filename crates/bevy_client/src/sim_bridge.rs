@@ -1556,14 +1556,17 @@ impl SimSnapshot {
             foreign: None,
             stock_history: std::sync::Arc::new(stock_history),
             stock: None,
-            finance_history: std::sync::Arc::new({
-                let mut history = previous.map(|p| (*p.finance_history).clone()).unwrap_or_default();
-                if previous.is_some_and(|p| state.turn < p.day) {
-                    history = crate::finance_data::FinanceHistory::default();
-                }
-                history.record(state);
-                history
-            }),
+            finance_history: previous
+                .filter(|p| state.turn == p.day && p.finance_history.last_day() == Some(state.turn))
+                .map(|p| std::sync::Arc::clone(&p.finance_history))
+                .unwrap_or_else(|| {
+                    let mut history = previous
+                        .filter(|p| state.turn >= p.day)
+                        .map(|p| (*p.finance_history).clone())
+                        .unwrap_or_default();
+                    history.record(state);
+                    std::sync::Arc::new(history)
+                }),
             finance: None,
             player_firm_id: state.player_firm,
             warmup: None,

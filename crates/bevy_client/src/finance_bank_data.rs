@@ -1,0 +1,259 @@
+//! # Finance Bank History
+//!
+//! Read-only daily samples for each savings bank. Each day is one shared
+//! immutable record, so carrying a day forward copies only the day's new
+//! samples and at most 200 record handles.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+use simpler_economy::game::actor::Actor;
+use simpler_economy::game::econ_module::{Bank, EconomicModule, BANK_MIN_AMOUNT};
+use simpler_economy::game::firm::Firm;
+use simpler_economy::playstate::PlayState;
+
+/// Condition of a bank as shown in the bank list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BankStatus {
+    #[default]
+    Healthy,
+    Troubled,
+    Closed,
+}
+
+impl BankStatus {
+    /// # Label
+    ///
+    /// Returns the display name of this status.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Healthy => "Healthy",
+            Self::Troubled => "Troubled",
+            Self::Closed => "Closed",
+        }
+    }
+}
+
+/// One bank's books on one day.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BankDaySample {
+    pub firm: usize,
+    pub day: u64,
+    pub deposits: f64,
+    pub loans: f64,
+    pub cash: f64,
+    pub required_reserves: f64,
+    pub arrears: f64,
+    pub deposit_rate: f64,
+    pub loan_rate: f64,
+    pub player_deposits: f64,
+    pub player_loans: f64,
+}
+
+/// All banks' samples for one day, sorted by firm id.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct BankDay {
+    day: u64,
+    samples: Vec<BankDaySample>,
+}
+
+/// Last known identity of a bank, kept while it is in the history window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KnownBank {
+    pub firm_name: String,
+    pub hosted: bool,
+    pub name: String,
+    pub host: String,
+    /// The day the bank was found closed, with its last recorded books and age.
+    pub closed: Option<(u64, BankDaySample, u32)>,
+}
+
+/// Bounded history of every bank.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BankHistory {
+    days: VecDeque<Arc<BankDay>>,
+    known: Arc<BTreeMap<usize, KnownBank>>,
+}
+
+/// # Is Hosted
+///
+/// Whether [firm] runs business modules other than its bank. A share
+/// registry alone does not make a dedicated bank a hosted one.
+pub fn is_hosted(firm: &Firm) -> bool {
+    firm.econ_modules.iter().any(|m| !matches!(m, EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_)))
+}
+
+/// # Bank Names
+///
+/// Returns the bank name and the host firm label for [firm]. A firm that
+/// runs other modules hosts the bank as an additional module.
+pub fn bank_names(firm: &Firm) -> (String, String) {
+    let host = format!("{} (#{})", firm.name, firm.id);
+    let name = if is_hosted(firm) { format!("{} Savings Bank", firm.name) } else { host.clone() };
+    (name, host)
+}
+
+/// # Sample Bank
+///
+/// Reads the books of [bank], hosted by [firm], into a day sample.
+pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample {
+    let cash = state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0);
+    let pop = state.player_pop.map(Actor::Pop);
+    let player_firm = state.player_firm.map(Actor::Firm);
+    let mut player_deposits = 0.0;
+    for actor in [pop, player_firm].into_iter().flatten() {
+        player_deposits += bank.deposits.get(&actor).copied().unwrap_or(0.0).max(0.0);
+    }
+    let mut loans = 0.0;
+    let mut arrears = 0.0;
+    let mut player_loans = 0.0;
+    for loan in &bank.loans {
+        let principal = loan.principal.max(0.0);
+        loans += principal;
+        if loan.arrears > 0 {
+            arrears += principal;
+        }
+        if Some(loan.borrower) == pop || Some(loan.borrower) == player_firm {
+            player_loans += principal;
+        }
+    }
+    BankDaySample {
+        firm: firm.id,
+        day: state.turn,
+        deposits: bank.total_deposits(),
+        loans,
+        cash,
+        required_reserves: bank.required_reserves(),
+        arrears,
+        deposit_rate: bank.deposit_rate,
+        loan_rate: bank.loan_rate,
+        player_deposits,
+        player_loans,
+    }
+}
+
+/// # Trouble Reasons
+///
+/// Every reason automatic player banking treats [bank] as troubled, using
+/// the same tests as the player banking policy.
+/// Returns an empty list for a healthy bank.
+pub fn trouble_reasons(bank: &Bank, cash: f64, arrears_ratio: f64) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !bank.enabled {
+        reasons.push("closed to new business".to_string());
+    }
+    if bank.total_pending_withdrawals() > BANK_MIN_AMOUNT {
+        reasons.push("queued withdrawals".to_string());
+    }
+    if cash + BANK_MIN_AMOUNT < bank.required_reserves() {
+        reasons.push("below required reserves".to_string());
+    }
+    let arrears = bank.arrears_share();
+    if arrears + 1e-12 >= arrears_ratio.max(0.0) && arrears > 0.0 {
+        reasons.push(format!("arrears at or above {:.1}%", arrears_ratio.max(0.0) * 100.0));
+    }
+    reasons
+}
+
+impl BankDay {
+    /// # Get
+    ///
+    /// Returns the sample of bank [firm] on this day, if recorded.
+    fn get(&self, firm: usize) -> Option<&BankDaySample> {
+        self.samples.binary_search_by_key(&firm, |s| s.firm).ok().map(|i| &self.samples[i])
+    }
+}
+
+/// # Identity Changed
+///
+/// Whether [known] differs from the current identity of [firm], or the
+/// bank had closed and is open again.
+fn identity_changed(known: Option<&KnownBank>, firm: &Firm) -> bool {
+    match known {
+        Some(k) => k.closed.is_some() || k.firm_name != firm.name || k.hosted != is_hosted(firm),
+        None => true,
+    }
+}
+
+impl BankHistory {
+    /// # Record
+    ///
+    /// Records one sample per live bank in [state] for today and drops days
+    /// beyond [keep]. Scans firms once and each bank's loans once. Banks
+    /// that have closed stay known until their closure leaves the window.
+    pub fn record(&mut self, state: &PlayState, keep: usize) {
+        let day = state.turn;
+        let mut samples = Vec::with_capacity(self.known.len());
+        let mut changed = false;
+        for firm in state.actors.firms.values() {
+            if firm.is_dead() {
+                continue;
+            }
+            let Some(bank) = firm.bank() else { continue };
+            samples.push(sample_bank(state, firm, bank));
+            if !changed && identity_changed(self.known.get(&firm.id), firm) {
+                changed = true;
+            }
+        }
+        samples.sort_unstable_by_key(|s| s.firm);
+        let today = BankDay { day, samples };
+        // The identity map is copied only when a bank opens, closes, or changes name.
+        let gone: Vec<usize> = self
+            .known
+            .iter()
+            .filter(|(id, k)| k.closed.is_none() && today.get(**id).is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if changed || !gone.is_empty() {
+            let previous = self.days.back().cloned();
+            let known = Arc::make_mut(&mut self.known);
+            if changed {
+                for sample in &today.samples {
+                    let Some(firm) = state.actors.firms.get(&sample.firm) else { continue };
+                    if identity_changed(known.get(&sample.firm), firm) {
+                        let (name, host) = bank_names(firm);
+                        known.insert(sample.firm, KnownBank {
+                            firm_name: firm.name.clone(),
+                            hosted: is_hosted(firm),
+                            name,
+                            host,
+                            closed: None,
+                        });
+                    }
+                }
+            }
+            for id in gone {
+                let last = previous.as_ref()
+                    .and_then(|d| d.get(id).copied())
+                    .unwrap_or(BankDaySample { firm: id, day, ..Default::default() });
+                let age = state.actors.firms.get(&id).map(|f| f.age).unwrap_or(0);
+                if let Some(k) = known.get_mut(&id) {
+                    k.closed = Some((day, last, age));
+                }
+            }
+        }
+        self.days.push_back(Arc::new(today));
+        while self.days.len() > keep.max(1) {
+            self.days.pop_front();
+        }
+        let first = self.days.front().map(|d| d.day).unwrap_or(day);
+        if self.known.values().any(|k| k.closed.is_some_and(|(d, _, _)| d < first)) {
+            Arc::make_mut(&mut self.known).retain(|_, k| k.closed.is_none_or(|(d, _, _)| d >= first));
+        }
+    }
+
+    /// # Series
+    ///
+    /// Returns the recorded samples of bank [firm], oldest first, at most
+    /// the history window long.
+    pub fn series(&self, firm: usize) -> Vec<BankDaySample> {
+        self.days.iter().filter_map(|d| d.get(firm).copied()).collect()
+    }
+
+    /// # Known
+    ///
+    /// Returns every bank still in the history window, by firm id.
+    pub fn known(&self) -> &BTreeMap<usize, KnownBank> {
+        &self.known
+    }
+}

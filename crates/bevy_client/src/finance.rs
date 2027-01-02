@@ -1,43 +1,74 @@
 //! # Finance
 //!
-//! Finance screen: overview totals, savings banks, and the
-//! player's accounts. Opened from the Finance button in the navigation row.
+//! Finance screen: a sortable, searchable list of savings banks, full-width
+//! account charts for the selected bank, overview totals, and the player's
+//! accounts. Opened from the Finance button in the navigation row.
 //! Back and Escape return to the view under it.
 //!
 //! The screen's UI exists only while it is open. Snapshots are built only
 //! while it is watched.
 
+use std::cmp::Ordering;
+
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
-use crate::finance_data::FinanceScreenSnapshot;
-use crate::palette::{hex, CREAM, INK};
+use crate::finance_bank_data::{BankDaySample, BankStatus};
+use crate::finance_data::{FinanceBankRow, FinanceScreenSnapshot};
+use crate::good_details::{fmt_axis, nice_bounds, value_y, Canvas};
+use crate::palette::{hex, CREAM, INK, OCHRE, SAGE, SLATE, TERRACOTTA};
 use crate::sim_bridge::{SimCommand, SimSnapshot};
 use crate::UiAction;
 
 const MUTED: u32 = 0x5E5952;
 const ROW_ALT: u32 = 0xEFE8D8;
+const ACTIVE: u32 = 0xF1DFA8;
+const SELECTED: u32 = 0xE3D3A8;
 
-/// Bank rows kept in the table pool.
-pub const BANK_POOL: usize = 32;
+/// Chart image size in pixels.
+const CHART_W: usize = 1100;
+const CHART_H: usize = 136;
+/// Plot margins inside a chart image: left, right, top, bottom.
+const M: (f32, f32, f32, f32) = (6.0, 6.0, 8.0, 8.0);
 
-const BANK_COLUMNS: [(&str, f32); 10] = [
-    ("Bank", 180.0),
-    ("Type", 120.0),
-    ("Fiduciary", 80.0),
-    ("Deposit rate", 100.0),
-    ("Loan rate", 90.0),
-    ("Reserve ratio", 100.0),
-    ("Deposits", 90.0),
-    ("Loans", 90.0),
-    ("Arrears", 80.0),
-    ("Status", 150.0),
+/// Bank list columns: title, relative width, numeric, hover explanation.
+pub const BANK_COLUMNS: [(&str, f32, bool, &str); 13] = [
+    ("Bank", 180.0, false, "The savings bank. A bank run as a module of another firm is named after that firm. Click a row to select the bank for charts and banking actions."),
+    ("Host firm", 112.0, false, "The firm whose books hold this bank module, with the firm's id."),
+    ("Status", 165.0, false, "Healthy, troubled with every reason, or closed. Automatic banking avoids troubled banks: closed to new business, queued withdrawals, cash below required reserves, or arrears at or above the configured share. Closed banks remain listed while their history is kept."),
+    ("Reserve / req.", 108.0, true, "Cash held by the host firm as a share of deposits, followed by the reserve ratio the bank requires."),
+    ("Dep. rate", 66.0, true, "Interest the bank pays on deposits, per day."),
+    ("Loan rate", 66.0, true, "Base interest the bank charges on loans, per day."),
+    ("Deposits", 66.0, true, "Coin owed to all depositors of this bank."),
+    ("Loans", 64.0, true, "Outstanding loan principal owed to this bank by its borrowers."),
+    ("Arrears", 62.0, true, "Share of outstanding loan principal that is behind on payments."),
+    ("Cash", 62.0, true, "Coin the host firm holds now, available for withdrawals and lending."),
+    ("Age", 44.0, true, "Days the host firm has operated since it opened."),
+    ("My deposit", 84.0, true, "Deposits of your pop and your firm together at this bank."),
+    ("My loan", 68.0, true, "Outstanding loans of your pop and your firm together from this bank."),
 ];
 
-/// Whether the Finance screen is open.
+/// Views of the Finance screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FinanceTab {
+    #[default]
+    Banks,
+    Charts,
+    Overview,
+}
+
+/// Finance screen state: open, view, search, filter, sorting, and selection.
 #[derive(Resource, Default)]
 pub struct FinanceState {
     pub open: bool,
+    pub tab: FinanceTab,
+    pub search: String,
+    pub search_focus: bool,
+    pub status: Option<BankStatus>,
+    pub sort_col: usize,
+    pub sort_desc: bool,
+    /// Bank selected by clicking a row, kept only by this screen.
+    pub selected: Option<usize>,
 }
 
 impl FinanceState {
@@ -50,47 +81,68 @@ impl FinanceState {
 
     /// # Close
     ///
-    /// Closes the Finance screen.
+    /// Closes the Finance screen and leaves its search box.
     pub fn close(&mut self) {
         self.open = false;
+        self.search_focus = false;
+    }
+
+    /// # Toggle Sort
+    ///
+    /// Header click on [col]: flips direction when already sorted by it,
+    /// otherwise sorts text ascending and numbers descending.
+    pub fn toggle_sort(&mut self, col: usize) {
+        if col >= BANK_COLUMNS.len() {
+            return;
+        }
+        if self.sort_col == col {
+            self.sort_desc = !self.sort_desc;
+        } else {
+            self.sort_col = col;
+            self.sort_desc = BANK_COLUMNS[col].2;
+        }
     }
 }
 
-/// Last drawn Finance screen, so unchanged days are not rewritten.
+/// Last drawn Finance screen, so unchanged screens are not rewritten.
 #[derive(Resource, Default)]
 pub struct FinanceMemory {
     watching: bool,
-    drawn: Option<(u64, u64, usize)>,
+    drawn: Option<DrawnKey>,
+}
+
+/// Everything that changes what the Finance screen draws.
+#[derive(Clone, Debug, PartialEq)]
+struct DrawnKey {
+    day: u64,
+    commands: u64,
+    banks: usize,
+    view: (FinanceTab, String, bool, Option<BankStatus>, usize, bool, Option<usize>),
 }
 
 /// Marks the Finance screen root.
 #[derive(Component)]
 pub struct FinanceRoot;
 
-/// Live text on the Finance screen.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FinanceText {
-    Overview(usize),
-    Accounts(usize),
-    Services,
-    History,
-    Controls,
-    Cell(usize, usize),
-    Empty,
-}
+/// The content under the Finance header, rewritten when the view changes.
+#[derive(Component)]
+pub struct FinanceContent;
 
-/// A pooled bank row.
-#[derive(Component, Clone, Copy)]
-pub struct FinanceBankSlot(pub usize);
+/// A bank list column header that explains itself on hover.
+#[derive(Component)]
+pub struct FinanceTip(pub usize);
 
-/// # Setup Finance
+/// The Finance screen's hover explanation box.
+#[derive(Component)]
+pub struct FinanceTooltip;
+
+/// Text inside [FinanceTooltip].
+#[derive(Component)]
+pub struct FinanceTooltipText;
+
+/// # Label
 ///
-/// Creates the Finance screen resources.
-pub fn setup_finance(mut commands: Commands) {
-    commands.init_resource::<FinanceState>();
-    commands.init_resource::<FinanceMemory>();
-}
-
+/// A text label of [size] pixels in [color] that lets clicks pass through.
 fn label(text: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     (
         Text::new(text),
@@ -100,13 +152,16 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     )
 }
 
-fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32) {
+/// # Button
+///
+/// Spawns a clickable button under [p] that carries [action]. [active]
+/// highlights it.
+fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, active: bool) {
     p.spawn((
         Button,
         action,
         Node {
-            min_width: px(width),
-            height: px(28),
+            min_height: px(26),
             border: UiRect::all(px(1)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -115,93 +170,129 @@ fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32
             ..default()
         },
         BorderColor::all(hex(INK)),
-        BackgroundColor(hex(CREAM)),
+        BackgroundColor(hex(if active { ACTIVE } else { CREAM })),
     ))
-    .with_child(label(text, 14.0, INK));
+    .with_child(label(text, 13.0, INK));
 }
 
-/// # Spawn Screen
+/// # Row Node
 ///
-/// Spawns the Finance screen skeleton.
-fn spawn_screen(commands: &mut Commands) {
-    commands
-        .spawn((
-            crate::ModeRoot(crate::AppMode::Playing),
-            FinanceRoot,
-            GlobalZIndex(14),
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(0),
-                right: px(crate::FAVORITES_WIDTH),
-                top: px(crate::framing::CONTENT_TOP),
-                bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
-                display: Display::Flex,
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(px(16), px(10)),
-                row_gap: px(6),
-                overflow: Overflow::scroll_y(),
-                border: UiRect::right(px(2)),
-                ..default()
-            },
-            BackgroundColor(hex(CREAM)),
-            BorderColor::all(hex(INK)),
-            ScrollPosition::default(),
-        ))
-        .with_children(|root| {
-            root.spawn(Node { align_items: AlignItems::Center, column_gap: px(10), flex_shrink: 0.0, ..default() })
-                .with_children(|h| {
-                    button(h, "< Back", UiAction::CloseFinance, 80.0);
-                    h.spawn(label("Finance", 22.0, INK));
-                    h.spawn(label("Savings banking", 13.0, MUTED));
-                });
-            root.spawn(label("Overview", 16.0, INK));
-            for i in 0..12 {
-                root.spawn((label("", 13.0, INK), FinanceText::Overview(i)));
-            }
-            root.spawn((label("", 12.0, MUTED), FinanceText::History));
-            root.spawn(label("Savings banks", 16.0, INK));
-            root.spawn(Node { align_items: AlignItems::FlexEnd, border: UiRect::bottom(px(1)), flex_shrink: 0.0, ..default() })
-                .with_children(|hdr| {
-                    for (title, w) in BANK_COLUMNS {
-                        hdr.spawn((label(title, 12.0, MUTED), Node { width: px(w), flex_shrink: 0.0, ..default() }));
-                    }
-                });
-            for row in 0..BANK_POOL {
-                root.spawn((
-                    FinanceBankSlot(row),
-                    Node { align_items: AlignItems::Center, flex_shrink: 0.0, ..default() },
-                    BackgroundColor(hex(if row % 2 == 0 { CREAM } else { ROW_ALT })),
-                ))
-                .with_children(|r| {
-                    for (col, (_, w)) in BANK_COLUMNS.iter().enumerate() {
-                        r.spawn((label("", 12.0, INK), FinanceText::Cell(row, col), Node { width: px(*w), flex_shrink: 0.0, ..default() }));
-                    }
-                });
-            }
-            root.spawn((label("", 12.0, MUTED), FinanceText::Empty));
-            root.spawn(label("Banking controls", 16.0, INK));
-            root.spawn((label("", 13.0, INK), FinanceText::Controls));
-            root.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), flex_shrink: 0.0, ..default() })
-                .with_children(|row| {
-                    button(row, "Automatic / Manual", UiAction::FinanceToggleMode, 160.0);
-                    button(row, "Next bank", UiAction::FinanceNextBank, 100.0);
-                    button(row, "Deposit pop 1/2", UiAction::FinanceDepositPop, 130.0);
-                    button(row, "Deposit firm 1/2", UiAction::FinanceDepositFirm, 140.0);
-                    button(row, "Withdraw pop 1/2", UiAction::FinanceWithdrawPop, 140.0);
-                    button(row, "Withdraw firm 1/2", UiAction::FinanceWithdrawFirm, 150.0);
-                    button(row, "Borrow pop 1/4", UiAction::FinanceBorrowPop, 130.0);
-                    button(row, "Repay pop 1/2", UiAction::FinanceRepayPop, 120.0);
-                });
-            root.spawn(label("My accounts", 16.0, INK));
-            for i in 0..6 {
-                root.spawn((label("", 13.0, INK), FinanceText::Accounts(i)));
-            }
-            root.spawn(label("Services", 16.0, INK));
-            root.spawn((label("", 13.0, MUTED), FinanceText::Services));
-        });
+/// Returns a wrapping horizontal row node.
+fn toolbar() -> Node {
+    Node {
+        align_items: AlignItems::Center,
+        column_gap: px(6),
+        row_gap: px(4),
+        flex_wrap: FlexWrap::Wrap,
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// # Numeric Value
+///
+/// The numeric sort value of [row] in column [col].
+fn numeric(row: &FinanceBankRow, col: usize) -> f64 {
+    match col {
+        3 => row.reserve_ratio,
+        4 => row.deposit_rate,
+        5 => row.loan_rate,
+        6 => row.deposits,
+        7 => row.loans,
+        8 => row.arrears_share,
+        9 => row.cash,
+        10 => row.age as f64,
+        11 => row.player_deposits,
+        12 => row.player_loans,
+        _ => 0.0,
+    }
+}
+
+/// # Visible Banks
+///
+/// Filters [rows] by the search text (bank name, host firm, or status) and
+/// the status filter, then sorts by the chosen column. Ties keep firm id
+/// order. Returns the visible rows.
+pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Vec<&'a FinanceBankRow> {
+    let query = state.search.trim().to_lowercase();
+    let mut out: Vec<&FinanceBankRow> = rows
+        .iter()
+        .filter(|r| state.status.is_none_or(|s| r.condition == s))
+        .filter(|r| {
+            query.is_empty()
+                || r.name.to_lowercase().contains(&query)
+                || r.host.to_lowercase().contains(&query)
+                || r.status.to_lowercase().contains(&query)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ord = match state.sort_col {
+            0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            1 => a.host.to_lowercase().cmp(&b.host.to_lowercase()),
+            2 => a.condition.cmp(&b.condition).then_with(|| a.status.cmp(&b.status)),
+            c => numeric(a, c).partial_cmp(&numeric(b, c)).unwrap_or(Ordering::Equal),
+        };
+        let ord = if state.sort_desc { ord.reverse() } else { ord };
+        ord.then_with(|| a.firm.cmp(&b.firm))
+    });
+    out
+}
+
+/// # Selected Bank
+///
+/// The bank selected in [state], else the saved preferred bank, else the
+/// first live bank, else the first bank. Returns None when there are none.
+pub fn selected_bank<'a>(f: &'a FinanceScreenSnapshot, state: &FinanceState) -> Option<&'a FinanceBankRow> {
+    state
+        .selected
+        .and_then(|id| f.banks.iter().find(|b| b.firm == id))
+        .or_else(|| f.preferred_bank.and_then(|id| f.banks.iter().find(|b| b.firm == id)))
+        .or_else(|| f.banks.iter().find(|b| b.condition != BankStatus::Closed))
+        .or_else(|| f.banks.first())
+}
+
+/// # Bank Cells
+///
+/// Text of each bank list column for [row].
+fn bank_cells(row: &FinanceBankRow) -> Vec<String> {
+    let reserve = if row.deposits > 0.0 {
+        format!("{} / {}", fmt_pct(row.reserve_ratio), fmt_pct(row.required_ratio))
+    } else if row.condition == BankStatus::Closed {
+        "-".into()
+    } else {
+        format!("- / {}", fmt_pct(row.required_ratio))
+    };
+    let status = if row.reasons.is_empty() {
+        row.condition.label().to_string()
+    } else {
+        format!("{}: {}", row.condition.label(), row.reasons.join(", "))
+    };
+    vec![
+        row.name.clone(),
+        row.host.clone(),
+        status,
+        reserve,
+        format!("{:.3}%", clean(row.deposit_rate) * 100.0),
+        format!("{:.3}%", clean(row.loan_rate) * 100.0),
+        fmt_coin(row.deposits),
+        fmt_coin(row.loans),
+        fmt_pct(row.arrears_share),
+        fmt_coin(row.cash),
+        format!("{}", row.age),
+        fmt_coin(row.player_deposits),
+        fmt_coin(row.player_loans),
+    ]
+}
+
+/// # Clean
+///
+/// Returns 0 for a value too small to show, so no negative zero appears.
+fn clean(v: f64) -> f64 {
+    if v.abs() < 1e-9 { 0.0 } else { v }
 }
 
 fn fmt_coin(v: f64) -> String {
+    let v = clean(v);
     if v.abs() >= 100.0 { format!("{v:.0}") } else { format!("{v:.2}") }
 }
 
@@ -210,7 +301,7 @@ fn fmt_rate(v: f64) -> String {
 }
 
 fn fmt_pct(v: f64) -> String {
-    format!("{:.1}%", v * 100.0)
+    format!("{:.1}%", clean(v) * 100.0)
 }
 
 fn overview_lines(f: &FinanceScreenSnapshot) -> Vec<String> {
@@ -245,19 +336,377 @@ fn account_lines(f: &FinanceScreenSnapshot) -> Vec<String> {
     ]
 }
 
-fn bank_cells(row: &crate::finance_data::FinanceBankRow) -> [String; 10] {
-    [
-        row.name.clone(),
-        row.bank_type.clone(),
-        row.fiduciary.clone(),
-        fmt_rate(row.deposit_rate),
-        fmt_rate(row.loan_rate),
-        fmt_pct(row.reserve_ratio),
-        fmt_coin(row.deposits),
-        fmt_coin(row.loans),
-        fmt_pct(row.arrears_share),
-        row.status.clone(),
-    ]
+
+
+/// # Cell Node
+///
+/// The cell node of column [col], sharing the table width in proportion.
+fn cell_node(col: usize) -> Node {
+    Node {
+        flex_grow: BANK_COLUMNS[col].1,
+        flex_shrink: 1.0,
+        flex_basis: px(0),
+        min_width: px(0),
+        justify_content: if BANK_COLUMNS[col].2 { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+        align_items: AlignItems::Center,
+        padding: UiRect::horizontal(px(4)),
+        overflow: Overflow::clip(),
+        ..default()
+    }
+}
+
+/// # Spawn Bank List
+///
+/// Spawns the search and status filters and the bank table under [p].
+fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState) {
+    let rows = visible_banks(&f.banks, state);
+    p.spawn(toolbar()).with_children(|bar| {
+        bar.spawn(label("Search:", 12.0, MUTED));
+        let search = crate::stock_market::search_text(&state.search, state.search_focus, "click to type a bank or host firm");
+        button(bar, &search, UiAction::FinanceSearchFocus, state.search_focus);
+        bar.spawn(label("Status:", 12.0, MUTED));
+        for (i, status) in [None, Some(BankStatus::Healthy), Some(BankStatus::Troubled), Some(BankStatus::Closed)].into_iter().enumerate() {
+            let count = f.banks.iter().filter(|b| status.is_none_or(|s| b.condition == s)).count();
+            let name = status.map(BankStatus::label).unwrap_or("All");
+            button(bar, &format!("{name} ({count})"), UiAction::FinanceStatus(i), state.status == status);
+        }
+        button(bar, "Clear", UiAction::FinanceClear, false);
+        bar.spawn(label(format!("{} of {} banks", rows.len(), f.banks.len()), 12.0, MUTED));
+    });
+    p.spawn(label("Click a column header to sort; hover it for an explanation. Click a bank row to select it.", 12.0, MUTED));
+    p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, width: Val::Percent(100.0), ..default() })
+        .with_children(|table| {
+            table
+                .spawn((
+                    Node { align_items: AlignItems::Stretch, border: UiRect::bottom(px(1)), flex_shrink: 0.0, width: Val::Percent(100.0), ..default() },
+                    BorderColor::all(hex(INK)),
+                ))
+                .with_children(|hdr| {
+                    for (i, (title, _, _, _)) in BANK_COLUMNS.iter().enumerate() {
+                        let mut node = cell_node(i);
+                        node.min_height = px(34);
+                        let mark = if state.sort_col == i { if state.sort_desc { " v" } else { " ^" } } else { "" };
+                        hdr.spawn((Button, UiAction::FinanceSort(i), FinanceTip(i), node, BackgroundColor(hex(if state.sort_col == i { ACTIVE } else { CREAM }))))
+                            .with_child(label(format!("{title}{mark}"), 11.0, INK));
+                    }
+                });
+            for (i, row) in rows.iter().enumerate() {
+                let selected = selected_bank(f, state).is_some_and(|s| s.firm == row.firm);
+                table
+                    .spawn((
+                        Button,
+                        UiAction::FinanceSelect(row.firm),
+                        Node {
+                            align_items: AlignItems::Stretch,
+                            padding: UiRect::vertical(px(3)),
+                            flex_shrink: 0.0,
+                            width: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(hex(if selected { SELECTED } else if i % 2 == 0 { CREAM } else { ROW_ALT })),
+                    ))
+                    .with_children(|r| {
+                        for (c, value) in bank_cells(row).into_iter().enumerate() {
+                            let color = if c == 2 {
+                                match row.condition {
+                                    BankStatus::Healthy => SAGE,
+                                    BankStatus::Troubled => TERRACOTTA,
+                                    BankStatus::Closed => MUTED,
+                                }
+                            } else {
+                                INK
+                            };
+                            let wrap = if c == 0 || c == 1 || c == 2 { LineBreak::WordBoundary } else { LineBreak::NoWrap };
+                            r.spawn((cell_node(c), bevy::picking::Pickable::IGNORE))
+                                .with_child((label(value, 11.0, color), TextLayout::new(Justify::Left, wrap)));
+                        }
+                    });
+            }
+            if rows.is_empty() {
+                table.spawn(label(if f.banks.is_empty() { "No savings banks." } else { "No banks match the search and status filter." }, 13.0, MUTED));
+            }
+        });
+}
+
+/// # Spawn Controls
+///
+/// Spawns the player banking controls for the selected bank under [p].
+fn spawn_controls(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState) {
+    let selected = selected_bank(f, state);
+    let mode = if f.manual { "Manual" } else { "Automatic (avoids troubled banks)" };
+    let name = selected.map(|b| b.name.clone()).unwrap_or_else(|| "none".into());
+    p.spawn((label("Banking controls", 16.0, INK), Node { margin: UiRect::top(px(6)), flex_shrink: 0.0, ..default() }));
+    p.spawn(label(format!("Selected bank: {name}. Mode: {mode}."), 13.0, INK));
+    if let Some(b) = selected.filter(|b| b.condition != BankStatus::Closed) {
+        p.spawn(label(
+            format!(
+                "Your deposit here: {}. Your loan here: {}. New loans from this bank start at {} for up to 30 days.",
+                fmt_coin(b.player_deposits),
+                fmt_coin(b.player_loans),
+                fmt_rate(b.loan_rate)
+            ),
+            12.0,
+            MUTED,
+        ));
+    } else if selected.is_some() {
+        p.spawn(label("This bank is closed. Select an open bank to deposit, withdraw, borrow, or repay.", 12.0, MUTED));
+    }
+    p.spawn(toolbar()).with_children(|row| {
+        button(row, "Automatic / Manual", UiAction::FinanceToggleMode, false);
+        if selected.is_some_and(|b| b.condition != BankStatus::Closed) {
+            button(row, "Deposit pop 1/2", UiAction::FinanceDepositPop, false);
+            button(row, "Deposit firm 1/2", UiAction::FinanceDepositFirm, false);
+            button(row, "Withdraw pop 1/2", UiAction::FinanceWithdrawPop, false);
+            button(row, "Withdraw firm 1/2", UiAction::FinanceWithdrawFirm, false);
+            button(row, "Borrow pop 1/4", UiAction::FinanceBorrowPop, false);
+            button(row, "Repay pop 1/2", UiAction::FinanceRepayPop, false);
+        }
+        if state.tab == FinanceTab::Banks && selected.is_some() {
+            button(row, "View charts", UiAction::FinanceTab(1), false);
+        }
+    });
+}
+
+/// One line of a chart: legend name, color, value reader, and dashed flag.
+type Series = (&'static str, u32, fn(&BankDaySample) -> f64, bool);
+
+/// # Draw Chart
+///
+/// Draws [lines] of [series] on one chart, with the horizontal axis by day.
+/// Returns the chart and its value bounds.
+fn draw_chart(series: &[BankDaySample], lines: &[Series]) -> (Canvas, (f64, f64)) {
+    let mut c = Canvas::new(CHART_W, CHART_H, CREAM);
+    let (l, r, t, b) = M;
+    let (w, h) = (CHART_W as f32, CHART_H as f32);
+    for k in 0..=4 {
+        let y = t + (h - t - b) * k as f32 / 4.0;
+        c.line(l, y, w - r, y, if k == 4 { 1.4 } else { 1.0 }, if k == 4 { INK } else { 0xCFC4AC }, 1.0);
+    }
+    c.line(l, t, l, h - b, 1.4, INK, 1.0);
+    if series.is_empty() {
+        return (c, (0.0, 1.0));
+    }
+    let mut hi = 0.0f64;
+    for s in series {
+        for line in lines {
+            let v = (line.2)(s);
+            if v.is_finite() {
+                hi = hi.max(v);
+            }
+        }
+    }
+    let bounds = nice_bounds(0.0, hi, true);
+    let bounds = (0.0, bounds.1.max(0.0));
+    let (left, right, top, bottom) = (l + 4.0, w - r - 4.0, t + 4.0, h - b);
+    let first = series[0].day;
+    let last = series[series.len() - 1].day;
+    for &(_, color, read, dashed) in lines {
+        let pts: Vec<(f32, f32)> = series
+            .iter()
+            .map(|s| {
+                let x = if last > first { left + (right - left) * (s.day - first) as f32 / (last - first) as f32 } else { (left + right) / 2.0 };
+                let v = read(s);
+                let y = if bounds.1 <= 0.0 { bottom } else { value_y(if v.is_finite() { v.max(0.0) } else { 0.0 }, bounds.0, bounds.1, top, bottom) };
+                (x, y)
+            })
+            .collect();
+        for i in 0..pts.len().saturating_sub(1) {
+            if series[i + 1].day > series[i].day + 1 {
+                continue;
+            }
+            if dashed {
+                c.dashed(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1, 2.0, color, 8.0, 5.0);
+            } else {
+                c.line(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1, 2.0, color, 1.0);
+            }
+        }
+        let (x, y) = pts[pts.len() - 1];
+        c.dot(x, y, 3.0, color);
+    }
+    (c, bounds)
+}
+
+/// A rendered chart: title, legend lines, whether values are percentages,
+/// image, and value bounds.
+#[derive(Clone)]
+struct RenderedChart {
+    title: &'static str,
+    lines: Vec<Series>,
+    percent: bool,
+    image: Handle<Image>,
+    bounds: (f64, f64),
+}
+
+/// # Render Chart Images
+///
+/// Draws the selected bank's charts and adds them to [images]. Returns the
+/// rendered charts, or an empty list when no bank is selected.
+fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: &mut Assets<Image>) -> Vec<RenderedChart> {
+    let Some(bank) = selected_bank(f, state) else { return Vec::new() };
+    let series = f.bank_history.series(bank.firm);
+    let charts: [(&str, Vec<Series>, bool); 6] = [
+        ("Deposits", vec![("Deposits", SLATE, |s| s.deposits, false)], false),
+        ("Loans", vec![("Loans", SLATE, |s| s.loans, false)], false),
+        (
+            "Cash and required reserves",
+            vec![("Cash", SLATE, |s| s.cash, false), ("Required reserves", TERRACOTTA, |s| s.required_reserves, true)],
+            false,
+        ),
+        ("Arrears", vec![("Loan principal in arrears", TERRACOTTA, |s| s.arrears, false)], false),
+        (
+            "Rates (per day)",
+            vec![("Deposit rate", OCHRE, |s| s.deposit_rate * 100.0, false), ("Loan rate", SLATE, |s| s.loan_rate * 100.0, false)],
+            true,
+        ),
+        (
+            "Your balance with this bank",
+            vec![("Your deposits", SAGE, |s| s.player_deposits, false), ("Your loans", TERRACOTTA, |s| s.player_loans, true)],
+            false,
+        ),
+    ];
+    charts
+        .into_iter()
+        .map(|(title, lines, percent)| {
+            let (canvas, bounds) = draw_chart(&series, &lines);
+            RenderedChart { title, lines, percent, image: images.add(canvas.image()), bounds }
+        })
+        .collect()
+}
+
+/// # Spawn Chart View
+///
+/// Spawns the full-width account charts of the selected bank under [p],
+/// followed by the banking controls.
+fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, state: &FinanceState, charts: Vec<RenderedChart>) {
+    let Some(bank) = selected_bank(f, state) else {
+        p.spawn(label("No savings bank to chart.", 13.0, MUTED));
+        return;
+    };
+    let series = f.bank_history.series(bank.firm);
+    p.spawn(label(format!("{} — account charts", bank.name), 18.0, INK));
+    let span = match (series.first(), series.last()) {
+        (Some(a), Some(b)) => format!("Days {} to {}, {} recorded days (at most 200 kept).", a.day, b.day, series.len()),
+        _ => "No history recorded yet.".into(),
+    };
+    p.spawn(label(format!("Host firm: {}. {}. {span}", bank.host, bank.status), 12.0, MUTED));
+    for RenderedChart { title, lines, percent, image, bounds } in charts {
+        p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(100.0), ..default() })
+            .insert(BorderColor::all(hex(INK)))
+            .with_children(|chart| {
+                chart.spawn(toolbar()).with_children(|head| {
+                    head.spawn(label(title, 14.0, INK));
+                    for (name, color, read, dashed) in &lines {
+                        let latest = series.last().map(|s| if percent { format!("{:.3}%", clean(read(s))) } else { fmt_coin(read(s)) }).unwrap_or_else(|| "-".into());
+                        let style = if *dashed { " (dashed)" } else { "" };
+                        head.spawn(label(format!("{name}{style}: {latest}"), 12.0, *color));
+                    }
+                });
+                chart.spawn(Node { column_gap: px(4), flex_shrink: 0.0, width: Val::Percent(100.0), ..default() }).with_children(|row| {
+                    row.spawn(Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() })
+                        .with_children(|axis| {
+                            for k in 0..5 {
+                                let top = M.2 + (CHART_H as f32 - M.2 - M.3) * k as f32 / 4.0 - 7.0;
+                                let v = bounds.1 - (bounds.1 - bounds.0) * k as f64 / 4.0;
+                                let text = if percent { format!("{:.2}%", v) } else if v == 0.0 { "0".into() } else { fmt_axis(v) };
+                                axis.spawn((label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(top), ..default() }));
+                            }
+                        });
+                    row.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), ..default() }).with_children(|col| {
+                        col.spawn((
+                            ImageNode::new(image),
+                            Node { width: Val::Percent(100.0), height: px(CHART_H as f32), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
+                            BorderColor::all(hex(INK)),
+                        ));
+                        if let (Some(a), Some(b)) = (series.first(), series.last()) {
+                            col.spawn(Node { justify_content: JustifyContent::SpaceBetween, width: Val::Percent(100.0), ..default() }).with_children(|axis| {
+                                axis.spawn(label(format!("Day {}", a.day), 10.0, INK));
+                                if b.day > a.day + 1 {
+                                    axis.spawn(label(format!("Day {}", (a.day + b.day) / 2), 10.0, INK));
+                                }
+                                if b.day > a.day {
+                                    axis.spawn(label(format!("Day {}", b.day), 10.0, INK));
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+    }
+    spawn_controls(p, f, state);
+}
+
+/// # Spawn Overview
+///
+/// Spawns the economy-wide overview, the player's accounts, and services under [p].
+fn spawn_overview(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot) {
+    p.spawn(label("Overview", 16.0, INK));
+    for line in overview_lines(f) {
+        p.spawn(label(line, 13.0, INK));
+    }
+    let history = if f.history.is_empty() {
+        "History: none yet".to_string()
+    } else {
+        let first = f.history.first().map(|d| d.day).unwrap_or(f.day);
+        format!("History: {} days, from day {} to day {}", f.history.len(), first, f.day)
+    };
+    p.spawn(label(history, 12.0, MUTED));
+    p.spawn(label("My accounts", 16.0, INK));
+    for line in account_lines(f) {
+        p.spawn(label(line, 13.0, INK));
+    }
+    p.spawn(label("Services", 16.0, INK));
+    p.spawn(label("Brokers, mutual funds, underwriters and market makers: none yet.", 13.0, MUTED));
+}
+
+/// # Setup Finance
+///
+/// Creates the Finance screen resources.
+pub fn setup_finance(mut commands: Commands) {
+    commands.init_resource::<FinanceState>();
+    commands.init_resource::<FinanceMemory>();
+}
+
+/// # Spawn Screen
+///
+/// Spawns the Finance screen skeleton, scrolling in [FinanceRoot].
+fn spawn_screen(commands: &mut Commands) {
+    commands
+        .spawn((
+            crate::ModeRoot(crate::AppMode::Playing),
+            FinanceRoot,
+            GlobalZIndex(14),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(crate::FAVORITES_WIDTH),
+                top: px(crate::framing::CONTENT_TOP),
+                bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(16), px(10)),
+                row_gap: px(6),
+                overflow: Overflow::scroll_y(),
+                border: UiRect::right(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(CREAM)),
+            BorderColor::all(hex(INK)),
+            ScrollPosition::default(),
+        ))
+        .with_children(|root| {
+            root.spawn(Node { align_items: AlignItems::Center, column_gap: px(10), flex_shrink: 0.0, ..default() })
+                .with_children(|h| {
+                    button(h, "< Back", UiAction::CloseFinance, false);
+                    h.spawn(label("Finance", 22.0, INK));
+                    button(h, "Banks", UiAction::FinanceTab(0), false);
+                    button(h, "Bank charts", UiAction::FinanceTab(1), false);
+                    button(h, "Overview & accounts", UiAction::FinanceTab(2), false);
+                });
+            root.spawn((
+                FinanceContent,
+                Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, row_gap: px(5), width: Val::Percent(100.0), ..default() },
+            ));
+        });
 }
 
 /// Queries and resources [refresh_finance] uses.
@@ -273,16 +722,17 @@ pub struct FinanceUi<'w, 's> {
     mode: Res<'w, State<crate::AppMode>>,
     bridge: ResMut<'w, crate::sim_bridge::ThreadedSim>,
     roots: Query<'w, 's, Entity, With<FinanceRoot>>,
-    texts: Query<'w, 's, (&'static FinanceText, &'static mut Text, &'static mut Node)>,
-    rows: Query<'w, 's, (&'static FinanceBankSlot, &'static mut Node), Without<FinanceText>>,
+    content: Query<'w, 's, Entity, With<FinanceContent>>,
     detail_bar: Query<'w, 's, &'static mut Visibility, With<crate::DetailBar>>,
+    images: ResMut<'w, Assets<Image>>,
+    tabs: Query<'w, 's, (&'static UiAction, &'static mut BackgroundColor)>,
 }
 
 /// # Refresh Finance
 ///
 /// Tells the sim thread whether the Finance screen is watching, spawns the
-/// screen while it is open and despawns it when it closes, and updates its
-/// text in place when the day changes.
+/// screen while it is open and despawns it when it closes, and redraws its
+/// content when the day, a command, or the view changes.
 pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMut<FinanceMemory>) {
     let playing = *ui.mode.get() == crate::AppMode::Playing;
     if !playing && ui.state.open {
@@ -322,53 +772,294 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
         return;
     }
     let Some(f) = ui.snapshot.finance.as_ref() else { return };
-    let key = (ui.snapshot.day, ui.snapshot.commands_applied, f.banks.len());
+    let s = &*ui.state;
+    let key = DrawnKey {
+        day: ui.snapshot.day,
+        commands: ui.snapshot.commands_applied,
+        banks: f.banks.len(),
+        view: (s.tab, s.search.clone(), s.search_focus, s.status, s.sort_col, s.sort_desc, s.selected),
+    };
     if mem.drawn.as_ref() == Some(&key) {
         return;
     }
     mem.drawn = Some(key);
-
-    let overview = overview_lines(f);
-    let accounts = account_lines(f);
-    let history = if f.history.is_empty() {
-        "History: none yet".to_string()
-    } else {
-        let first = f.history.first().map(|d| d.day).unwrap_or(f.day);
-        format!("History: {} days, from day {} to day {}", f.history.len(), first, f.day)
-    };
-    for (mark, mut text, mut node) in ui.texts.iter_mut() {
-        let value = match *mark {
-            FinanceText::Overview(i) => overview.get(i).cloned().unwrap_or_default(),
-            FinanceText::Accounts(i) => accounts.get(i).cloned().unwrap_or_default(),
-            FinanceText::Services => "Brokers, mutual funds, underwriters and market makers: none yet.".into(),
-            FinanceText::History => history.clone(),
-            FinanceText::Controls => {
-                let mode = if f.manual { "Manual" } else { "Automatic" };
-                let bank = f.preferred_bank.map(|id| {
-                    f.banks.iter().find(|b| b.firm == id).map(|b| format!("{} ({})", b.name, id)).unwrap_or_else(|| format!("bank {id}"))
-                }).unwrap_or_else(|| "none chosen; automatic choice by rate".into());
-                format!("Mode: {mode}. Chosen savings bank: {bank}. Deposit and withdraw use half of coin or the deposit. Borrow uses a quarter of lendable cash. Repay uses half of principal.")
+    for (action, mut bg) in ui.tabs.iter_mut() {
+        if let UiAction::FinanceTab(i) = action {
+            let active = matches!((i, ui.state.tab), (0, FinanceTab::Banks) | (1, FinanceTab::Charts) | (2, FinanceTab::Overview));
+            let want = hex(if active { ACTIVE } else { CREAM });
+            if bg.0 != want {
+                bg.0 = want;
             }
-            FinanceText::Empty => {
-                if f.banks.is_empty() {
-                    "No savings banks.".into()
-                } else if f.banks.len() > BANK_POOL {
-                    format!("Showing {} of {} savings banks.", BANK_POOL, f.banks.len())
-                } else {
-                    String::new()
+        }
+    }
+    let content = f.clone();
+    for entity in ui.content.iter() {
+        commands.entity(entity).despawn_related::<Children>();
+    }
+    match ui.state.tab {
+        FinanceTab::Charts => {
+            // Chart images must be created here; the deferred closure gets the handles.
+            let charts = render_chart_images(f, &ui.state, &mut ui.images);
+            let view = view_copy(&ui.state);
+            for entity in ui.content.iter() {
+                let f2 = content.clone();
+                let v2 = view_copy(&view);
+                let c2 = charts.clone();
+                commands.entity(entity).with_children(move |p| {
+                    spawn_chart_view(p, &f2, &v2, c2);
+                });
+            }
+        }
+        FinanceTab::Banks | FinanceTab::Overview => {
+            let view = view_copy(&ui.state);
+            for entity in ui.content.iter() {
+                let f2 = content.clone();
+                let v2 = view_copy(&view);
+                commands.entity(entity).with_children(move |p| {
+                    if v2.tab == FinanceTab::Banks {
+                        spawn_bank_list(p, &f2, &v2);
+                        spawn_controls(p, &f2, &v2);
+                    } else {
+                        spawn_overview(p, &f2);
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// # View Copy
+///
+/// Copies the Finance screen's view settings for a deferred draw command.
+fn view_copy(s: &FinanceState) -> FinanceState {
+    FinanceState {
+        open: s.open,
+        tab: s.tab,
+        search: s.search.clone(),
+        search_focus: s.search_focus,
+        status: s.status,
+        sort_col: s.sort_col,
+        sort_desc: s.sort_desc,
+        selected: s.selected,
+    }
+}
+
+/// # Scroll Finance
+///
+/// Scrolls the Finance screen under the pointer with the mouse wheel, and
+/// resets the scroll to the top when [state] changes to another view.
+pub fn scroll_finance(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    state: Res<FinanceState>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut scrolls: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform, &mut ScrollPosition), With<FinanceRoot>>,
+    mut last_tab: Local<Option<FinanceTab>>,
+) {
+    let mut dy = 0.0;
+    for w in wheel.read() {
+        dy += match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 28.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        };
+    }
+    if !state.open {
+        *last_tab = None;
+        return;
+    }
+    let changed = last_tab.is_some_and(|t| t != state.tab);
+    *last_tab = Some(state.tab);
+    if changed {
+        for (_, _, mut scroll) in scrolls.iter_mut() {
+            scroll.0.y = 0.0;
+        }
+        return;
+    }
+    if dy == 0.0 {
+        return;
+    }
+    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    for (node, tf, mut scroll) in scrolls.iter_mut() {
+        let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { 1.0 };
+        if cursor.is_some_and(|c| node.contains_point(*tf, c * scale)) {
+            let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0);
+            scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
+        }
+    }
+}
+
+/// # Type Finance Search
+///
+/// Types into the Finance bank search box while it has focus. Backspace
+/// deletes a character; Enter leaves the box. Escape is handled with the
+/// other shortcuts.
+pub fn type_finance_search(
+    mut state: ResMut<FinanceState>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+) {
+    if !state.open || !state.search_focus {
+        typed.clear();
+        return;
+    }
+    for ev in typed.read() {
+        if ev.state != bevy::input::ButtonState::Pressed {
+            continue;
+        }
+        if matches!(ev.key_code, KeyCode::Backspace | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
+            continue;
+        }
+        if let Some(text) = ev.text.as_ref() {
+            for ch in text.chars() {
+                if !ch.is_control() && state.search.len() < 40 {
+                    state.search.push(ch);
                 }
             }
-            FinanceText::Cell(row, col) => f.banks.get(row).map(|b| bank_cells(b)[col].clone()).unwrap_or_default(),
-        };
-        if text.0 != value {
-            text.0 = value;
         }
-        let _ = &mut node;
     }
-    for (slot, mut node) in ui.rows.iter_mut() {
-        let want = if slot.0 < f.banks.len() { Display::Flex } else { Display::None };
-        if node.display != want {
-            node.display = want;
+    if keys.just_pressed(KeyCode::Backspace) {
+        state.search.pop();
+    }
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        state.search_focus = false;
+    }
+}
+
+/// # Finance Tooltip
+///
+/// Shows the hover explanation of the bank list column header under the
+/// pointer while the Finance screen is open.
+pub fn finance_tooltip(
+    mut commands: Commands,
+    state: Res<FinanceState>,
+    mode: Res<State<crate::AppMode>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    targets: Query<(&FinanceTip, &ComputedNode, &bevy::ui::UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>,
+    mut tips: Query<(Entity, &mut Node, &ComputedNode, &Children), With<FinanceTooltip>>,
+    mut texts: Query<&mut Text, (With<FinanceTooltipText>, Without<FinanceTooltip>)>,
+) {
+    if !state.open || *mode.get() != crate::AppMode::Playing {
+        for (e, _, _, _) in tips.iter() {
+            commands.entity(e).despawn();
         }
+        return;
+    }
+    let window = windows.single().ok();
+    let cursor = window.and_then(|w| w.cursor_position());
+    let mut found = None;
+    if let (Some(w), Some(c)) = (window, cursor) {
+        for (tip, node, tf, clip) in targets.iter() {
+            let scale = if node.inverse_scale_factor > 0.0 { 1.0 / node.inverse_scale_factor } else { w.scale_factor() };
+            let point = c * scale;
+            if node.size.x > 0.0 && node.contains_point(*tf, point) && clip.is_none_or(|cl| cl.contains_point(point)) {
+                found = Some(tip.0);
+                break;
+            }
+        }
+    }
+    let Ok((_, mut node, computed, children)) = tips.single_mut() else {
+        commands
+            .spawn((
+                FinanceTooltip,
+                crate::ModeRoot(crate::AppMode::Playing),
+                GlobalZIndex(70),
+                bevy::picking::Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(340),
+                    padding: UiRect::all(px(8)),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(hex(CREAM)),
+                BorderColor::all(hex(INK)),
+            ))
+            .with_child((label("", 13.0, INK), FinanceTooltipText));
+        return;
+    };
+    let (Some(tip), Some(c), Some(w)) = (found, cursor, window) else {
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        return;
+    };
+    let text = BANK_COLUMNS.get(tip).map(|c| c.3).unwrap_or("");
+    for child in children.iter() {
+        if let Ok(mut t) = texts.get_mut(child) {
+            if t.0 != text {
+                t.0 = text.to_string();
+            }
+        }
+    }
+    let size = computed.size * computed.inverse_scale_factor;
+    let width = if size.x > 0.0 { size.x } else { 340.0 };
+    let height = if size.y > 0.0 { size.y } else { 100.0 };
+    let mut x = c.x + 14.0;
+    let mut y = c.y + 18.0;
+    if x + width > w.width() - 8.0 {
+        x = c.x - width - 14.0;
+    }
+    if y + height > w.height() - 8.0 {
+        y = c.y - height - 14.0;
+    }
+    node.left = px(x.max(8.0));
+    node.top = px(y.max(8.0));
+    node.display = Display::Flex;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// # Row
+    ///
+    /// A bank list row for tests.
+    fn row(firm: usize, name: &str, host: &str, cash: f64, condition: BankStatus) -> FinanceBankRow {
+        FinanceBankRow { firm, name: name.into(), host: host.into(), cash, condition, ..Default::default() }
+    }
+
+    /// # Bank List Filters Searches And Sorts
+    ///
+    /// Checks numeric sorting in both directions, case-insensitive search,
+    /// and status filters of the bank list.
+    #[test]
+    fn bank_list_filters_searches_and_sorts() {
+        let rows = vec![
+            row(1, "bank (#1)", "bank (#1)", 10.0, BankStatus::Healthy),
+            row(2, "Bakery Savings Bank", "Bakery (#2)", 30.0, BankStatus::Troubled),
+            row(3, "Mill Savings Bank", "Mill (#3)", 20.0, BankStatus::Closed),
+        ];
+        let mut state = FinanceState::default();
+        state.toggle_sort(9);
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2, 3, 1]);
+        state.toggle_sort(9);
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [1, 3, 2]);
+        state.search = "BAKERY".into();
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2]);
+        state.status = Some(BankStatus::Healthy);
+        assert!(visible_banks(&rows, &state).is_empty());
+        state.search.clear();
+        state.status = Some(BankStatus::Closed);
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [3]);
+    }
+
+    /// # Chart Bounds Include Every Line
+    ///
+    /// Checks that a chart starts at zero and includes the highest value of
+    /// every line.
+    #[test]
+    fn chart_bounds_include_every_line() {
+        let series = vec![
+            BankDaySample { day: 1, cash: 10.0, required_reserves: 5.0, ..Default::default() },
+            BankDaySample { day: 2, cash: 20.0, required_reserves: 40.0, ..Default::default() },
+        ];
+        let lines: Vec<Series> = vec![("Cash", SLATE, |s| s.cash, false), ("Required", TERRACOTTA, |s| s.required_reserves, true)];
+        let (_, bounds) = draw_chart(&series, &lines);
+        assert_eq!(bounds.0, 0.0);
+        assert!(bounds.1 >= 40.0);
     }
 }

@@ -14,6 +14,7 @@ pub mod stock_market;
 pub mod stock_overview_data;
 pub mod finance_data;
 pub mod finance;
+pub mod finance_bank_data;
 pub mod player_firm;
 pub mod player_firm_data;
 pub mod frame;
@@ -347,8 +348,18 @@ pub enum UiAction {
     CloseFinance,
     /// Switch automatic and manual player banking.
     FinanceToggleMode,
-    /// Choose the next savings bank for player banking.
-    FinanceNextBank,
+    /// Select the bank row of a firm.
+    FinanceSelect(usize),
+    /// Sort the Finance bank list by column.
+    FinanceSort(usize),
+    /// Filter the Finance bank list by status; 0 shows all.
+    FinanceStatus(usize),
+    /// Focus the Finance bank search box.
+    FinanceSearchFocus,
+    /// Clear the Finance bank search and status filter.
+    FinanceClear,
+    /// Show a Finance view: banks (0), charts (1), or overview (2).
+    FinanceTab(usize),
     /// Deposit half the player pop's coin at the chosen savings bank.
     FinanceDepositPop,
     /// Deposit half the player firm's coin at the chosen savings bank.
@@ -497,7 +508,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange, finance::refresh_finance, finance::scroll_finance, finance::type_finance_search, finance::finance_tooltip, stock_market::refresh_stock_market, stock_market::overview::refresh_stock_overview).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
@@ -1208,7 +1219,12 @@ fn on_button(
         | UiAction::ToggleFinance
         | UiAction::CloseFinance
         | UiAction::FinanceToggleMode
-        | UiAction::FinanceNextBank
+        | UiAction::FinanceSelect(_)
+        | UiAction::FinanceSort(_)
+        | UiAction::FinanceStatus(_)
+        | UiAction::FinanceSearchFocus
+        | UiAction::FinanceClear
+        | UiAction::FinanceTab(_)
         | UiAction::FinanceDepositPop
         | UiAction::FinanceDepositFirm
         | UiAction::FinanceWithdrawPop
@@ -1297,7 +1313,7 @@ fn handle_keys(
     } else {
         primary_windows.iter().any(|w| w.focused)
     };
-    let typing = (player_firm.search_typing() && firm_focused) || search_focus.0 != stock_market::SearchTarget::None;
+    let typing = (player_firm.search_typing() && firm_focused) || search_focus.0 != stock_market::SearchTarget::None || (screens.finance.open && screens.finance.search_focus);
     // View shortcuts apply only while a game is running.
     if !playing {
         return;
@@ -1342,6 +1358,11 @@ fn handle_keys(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && screens.finance.open {
+        // Escape first leaves the Finance search box, then the screen.
+        if screens.finance.search_focus {
+            screens.finance.search_focus = false;
+            return;
+        }
         // Then the Finance screen returns to the view under it.
         screens.finance.close();
         return;
@@ -3077,24 +3098,46 @@ fn on_finance_button(
         }
     }
     let Ok(action) = actions.get(entity) else { return };
-    let chosen_bank = || {
-        let banks = snapshot.finance.as_ref().map(|f| f.banks.as_slice()).unwrap_or(&[]);
-        let preferred = snapshot.finance.as_ref().and_then(|f| f.preferred_bank);
-        preferred.filter(|id| banks.iter().any(|b| b.firm == *id)).or_else(|| banks.first().map(|b| b.firm))
-    };
+    let chosen_bank = snapshot.finance.as_ref().and_then(|f| finance::selected_bank(f, &finance))
+        .filter(|b| b.condition != finance_bank_data::BankStatus::Closed)
+        .map(|b| b.firm);
+    if !matches!(*action, UiAction::FinanceSearchFocus) && finance.search_focus {
+        finance.search_focus = false;
+    }
+    let chosen_bank = || chosen_bank;
     match *action {
         UiAction::FinanceToggleMode => {
             let manual = !snapshot.finance.as_ref().is_some_and(|f| f.manual);
             bridge.send(SimCommand::Player(player_firm_data::PlayerAction::SetPlayerBankingMode { manual }));
         }
-        UiAction::FinanceNextBank => {
-            if let Some(f) = snapshot.finance.as_ref() {
-                if !f.banks.is_empty() {
-                    let current = f.preferred_bank.and_then(|id| f.banks.iter().position(|b| b.firm == id));
-                    let next = current.map(|i| (i + 1) % f.banks.len()).unwrap_or(0);
-                    bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id: f.banks[next].firm }));
+        UiAction::FinanceSelect(bank_id) => {
+            if let Some(row) = snapshot.finance.as_ref().and_then(|f| f.banks.iter().find(|b| b.firm == bank_id)) {
+                finance.selected = Some(bank_id);
+                if row.condition != finance_bank_data::BankStatus::Closed {
+                    bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id }));
                 }
             }
+        }
+        UiAction::FinanceSort(col) => finance.toggle_sort(col),
+        UiAction::FinanceStatus(i) => {
+            finance.status = match i {
+                1 => Some(finance_bank_data::BankStatus::Healthy),
+                2 => Some(finance_bank_data::BankStatus::Troubled),
+                3 => Some(finance_bank_data::BankStatus::Closed),
+                _ => None,
+            };
+        }
+        UiAction::FinanceSearchFocus => finance.search_focus = true,
+        UiAction::FinanceClear => {
+            finance.search.clear();
+            finance.status = None;
+        }
+        UiAction::FinanceTab(i) => {
+            finance.tab = match i {
+                1 => finance::FinanceTab::Charts,
+                2 => finance::FinanceTab::Overview,
+                _ => finance::FinanceTab::Banks,
+            };
         }
         UiAction::FinanceDepositPop => {
             if let Some(bank_id) = chosen_bank() {
