@@ -57,6 +57,7 @@ mod bank_phase;
 mod bank_closure;
 mod checking_bank;
 mod checking_phase;
+pub(crate) mod checking_pay;
 mod module_rules;
 mod border_merchant;
 mod constants;
@@ -79,6 +80,8 @@ mod bank_tests;
 mod checking_tests;
 #[cfg(test)]
 mod checking_closure_cash_tests;
+#[cfg(test)]
+mod checking_pay_tests;
 #[cfg(test)]
 mod border_merchant_tests;
 #[cfg(test)]

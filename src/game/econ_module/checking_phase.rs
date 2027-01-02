@@ -93,10 +93,21 @@ pub fn settle_checking_net_positions(coin: usize, firms: &mut [Firm]) {
             let due_principal = if ob.days_left == 0 || ob.overdue { ob.principal } else { 0.0 };
             let want = interest + due_principal;
             let have = firms[d_idx].holding(coin).max(0.0);
-            let pay = want.min(have);
-            if pay > BANK_MIN_AMOUNT {
-                let moved = firms[d_idx].release_good(coin, pay);
-                firms[c_idx].receive_good(coin, moved);
+            let from_checking = if want.is_finite() && want > BANK_MIN_AMOUNT && firms[d_idx].checking_bank_account().is_some() {
+                let debtor = Actor::Firm(firms[d_idx].get_id());
+                let creditor = Actor::Firm(firms[c_idx].get_id());
+                super::checking_pay::pay_checking_portion(
+                    &mut super::checking_pay::SliceBooks::new(&mut [], firms),
+                    debtor, creditor, coin, want, true,
+                )
+            } else {
+                0.0
+            };
+            let pay = (want - from_checking).max(0.0).min(have);
+            if pay + from_checking > BANK_MIN_AMOUNT {
+                let cash_moved = firms[d_idx].release_good(coin, pay);
+                firms[c_idx].receive_good(coin, cash_moved);
+                let moved = cash_moved + from_checking;
                 let paid_interest = moved.min(interest);
                 let paid_principal = (moved - paid_interest).max(0.0).min(ob.principal);
                 ob.principal = (ob.principal - paid_principal).max(0.0);
@@ -462,25 +473,43 @@ pub fn run_checking_phase(
                 (loan.principal / rem as f64).min(loan.principal)
             };
             let due = interest + due_principal;
-            let paid = match loan.borrower {
+            // Checking pays first, straight into the lending bank's books.
+            let has_checking = match loan.borrower {
+                Actor::Pop(id) => pops.iter().find(|p| p.get_id() == id).is_some_and(|p| p.checking_bank().is_some()),
+                Actor::Firm(id) => firms.iter().position(|f| f.get_id() == id && !f.is_dead())
+                    .is_some_and(|i| i != b_idx && firms[i].checking_bank_account().is_some()),
+                _ => false,
+            };
+            let from_checking = if has_checking && due.is_finite() && due > BANK_MIN_AMOUNT {
+                let lender = Actor::Firm(firms[b_idx].get_id());
+                super::checking_pay::pay_checking_portion(
+                    &mut super::checking_pay::SliceBooks::new(pops, firms),
+                    loan.borrower, lender, coin, due, true,
+                )
+            } else {
+                0.0
+            };
+            let cash_due = if from_checking > 0.0 { (due - from_checking).max(0.0) } else { due };
+            let cash_paid = match loan.borrower {
                 Actor::Pop(id) => {
                     if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
-                        pop.pay_up_to(coin, due)
+                        pop.pay_up_to(coin, cash_due)
                     } else {
                         0.0
                     }
                 }
                 Actor::Firm(id) => {
                     if let Some(f_idx) = firms.iter().position(|f| f.id == id && !f.is_dead()) {
-                        if f_idx == b_idx { 0.0 } else { firms[f_idx].release_good(coin, due) }
+                        if f_idx == b_idx { 0.0 } else { firms[f_idx].release_good(coin, cash_due) }
                     } else {
                         0.0
                     }
                 }
                 _ => 0.0,
             };
+            let paid = from_checking + cash_paid;
             if paid > 0.0 {
-                firms[b_idx].receive_good(coin, paid);
+                firms[b_idx].receive_good(coin, cash_paid);
                 let paid_int = paid.min(interest);
                 let paid_prin = (paid - paid_int).max(0.0).min(loan.principal);
                 loan.principal = (loan.principal - paid_prin).max(0.0);

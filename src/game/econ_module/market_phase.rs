@@ -161,8 +161,14 @@ pub(crate) fn run_market_phase(
             };
             let is_overhead = matches!(&*module, EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_));
             for order in orders {
-                let fills = plan_buy(market, pops, firms, offers, &order, trader.holding(coin), buyer);
-                let (units, paid) = execute_fills(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book);
+                let wage = trader.checking_bank_account().is_some() && super::checking_pay::is_wage_good(factuals, order.good);
+                let funds = if wage && !is_overhead {
+                    trader.holding(coin) + trader.checking_balance()
+                } else {
+                    trader.holding(coin)
+                };
+                let fills = plan_buy(market, pops, firms, offers, &order, funds, buyer);
+                let (units, paid) = execute_fills_with(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book, wage);
                 if units > 0.0 {
                     trader.receive_good(order.good, units);
                     module.record_buy(order.good, units, paid);
@@ -341,6 +347,10 @@ pub(super) fn plan_buy(
 /// under a whole unit is skipped. Each sale goes onto the day's `sales` and
 /// the `book`, as any buy does, and the offer is reduced by what was taken.
 /// Returns the units and coin that moved.
+/// # Execute Fills
+///
+/// Pays every fill in coin on hand, see [execute_fills_with]. Returns the
+/// units and coin that moved.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_fills(
     coin: usize,
@@ -353,19 +363,64 @@ pub(super) fn execute_fills(
     sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     book: &mut ShopBook,
 ) -> (f64, f64) {
+    execute_fills_with(coin, trader, pops, firms, offers, good, fills, sales, book, false)
+}
+
+/// # Execute Fills With Checking
+///
+/// Carries out a plan as [execute_fills] does. When [use_checking] is set,
+/// these fills pay wages from the trader's primary checking account first and
+/// its cash for the remainder. Returns the units and coin paid.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_fills_with(
+    coin: usize,
+    trader: &mut Firm,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    offers: &mut [SellOffer],
+    good: usize,
+    fills: &[Fill],
+    sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+    book: &mut ShopBook,
+    use_checking: bool,
+) -> (f64, f64) {
     let mut units = 0.0;
     let mut spent = 0.0;
     for fill in fills {
         let offer = offers[fill.offer];
         let mut take = fill.take.min(offer_available(&offer, pops, firms));
+        let buyer = Actor::Firm(trader.get_id());
+        let checking = if use_checking && fill.price > 0.0 {
+            super::checking_pay::checking_spendable(
+                &super::checking_pay::SliceBooks::detached(pops, firms, trader),
+                buyer, offer.seller, take.max(0.0) * fill.price, coin, false,
+            )
+        } else {
+            0.0
+        };
         if fill.price > 0.0 {
-            take = take.min(trader.holding(coin) / fill.price);
+            let funds = if checking > 0.0 { trader.holding(coin) + checking } else { trader.holding(coin) };
+            take = take.min(funds / fill.price);
         }
         take = take.floor();
         if take < MIN_LOT {
             continue;
         }
-        let paid = trader.release_good(coin, take * fill.price);
+        // Don't pay when the seller is an unsupported actor kind.
+        if use_checking && !matches!(offer.seller, Actor::Pop(_) | Actor::Firm(_)) {
+            continue;
+        }
+        let from_checking = if checking > 0.0 {
+            super::checking_pay::pay_checking_portion(
+                &mut super::checking_pay::SliceBooks::detached(pops, firms, trader),
+                buyer, offer.seller, coin, take * fill.price, false,
+            )
+        } else {
+            0.0
+        };
+        let cash_want = if from_checking > 0.0 { (take * fill.price - from_checking).max(0.0) } else { take * fill.price };
+        let cash_paid = trader.release_good(coin, cash_want);
+        let paid = if from_checking > 0.0 { from_checking + cash_paid } else { cash_paid };
         match offer.seller {
             Actor::Pop(id) => {
                 let pop = pops.iter_mut().find(|p| p.id == id).expect("seller checked");
@@ -373,7 +428,7 @@ pub(super) fn execute_fills(
                 row.spend_aged_first(take);
                 row.quantity -= take;
                 row.sold += take;
-                pop.receive_payment(coin, paid);
+                pop.receive_payment(coin, cash_paid);
             }
             Actor::Firm(id) => {
                 let seller = firms.iter_mut().find(|f| f.id == id).expect("seller checked");
@@ -382,7 +437,7 @@ pub(super) fn execute_fills(
                 row.quantity -= take;
                 row.sold += take;
                 seller.budget.sold_value += paid;
-                seller.receive_good(coin, paid);
+                seller.receive_good(coin, cash_paid);
             }
             _ => continue,
         }

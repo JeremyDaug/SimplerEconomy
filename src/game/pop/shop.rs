@@ -3984,37 +3984,12 @@ fn plan_payment(
 ///
 /// Aged units leave before fresh. The buyer's offer falls with the coins.
 /// Coins received are listed on the seller and are not fresh.
-/// # Find Firm In Context
-///
-/// Looks up firm [id] in ctx.firms_before or ctx.firms_after.
-fn find_firm_in_ctx<'a>(ctx: &'a ShopCtx<'_>, id: usize) -> Option<&'a Firm> {
-    ctx.firms_before
-        .iter()
-        .find(|f| f.id == id)
-        .or_else(|| ctx.firms_after.iter().find(|f| f.id == id))
-}
-
-/// # Find Firm In Context Mut
-///
-/// Mutably looks up firm [id] in ctx.firms_before or ctx.firms_after.
-fn find_firm_in_ctx_mut<'a>(ctx: &'a mut ShopCtx<'_>, id: usize) -> Option<&'a mut Firm> {
-    if let Some(pos) = ctx.firms_before.iter().position(|f| f.id == id) {
-        return Some(&mut ctx.firms_before[pos]);
-    }
-    if let Some(pos) = ctx.firms_after.iter().position(|f| f.id == id) {
-        return Some(&mut ctx.firms_after[pos]);
-    }
-    None
-}
-
 /// # Pay Via Checking
 ///
 /// Pays up to [want] of [currency] from [buyer]'s primary checking account at
-/// [buyer_bank_id] to [seller]. Bookkeeping layer over existing payments:
-/// same-bank transfers debit and credit instantly with no coin movement;
-/// cross-bank transfers debit and credit instantly and record a daily net
-/// settlement position; payments to recipients without checking transfer
-/// ordinary coin from the paying bank. Returns the amount paid from checking.
+/// [buyer_bank_id] to [seller], through the shared checking transfer. Coin the
+/// paying bank releases goes to [seller] and updates the day's offers.
+/// Returns the amount paid from checking.
 fn pay_via_checking(
     buyer: Actor,
     seller: Actor,
@@ -4024,156 +3999,20 @@ fn pay_via_checking(
     pops: &mut [Pop],
     ctx: &mut ShopCtx<'_>,
 ) -> f64 {
-    if ctx.market.principal() != Some(currency) || want <= 1e-9 {
-        return 0.0;
-    }
-    let Some(bal) = find_firm_in_ctx(ctx, buyer_bank_id)
-        .and_then(|f| f.checking_bank())
-        .filter(|cb| cb.enabled && !cb.closing)
-        .map(|cb| cb.balance_of(buyer))
-    else {
-        return 0.0;
+    let result = {
+        let mut books = crate::game::econ_module::checking_pay::SliceBooks::split(
+            pops, &mut *ctx.firms_before, &mut *ctx.firms_after,
+        );
+        crate::game::econ_module::checking_pay::transfer_from_checking(
+            &mut books, buyer, seller, currency, ctx.market.principal(), want, buyer_bank_id, false,
+        )
     };
-    if bal <= 1e-9 {
-        return 0.0;
+    if result.cash > 0.0 {
+        reduce_offer_ctx(ctx, Actor::Firm(buyer_bank_id), currency, result.cash);
+        credit_good(pops, ctx, seller, currency, result.cash, false);
+        raise_offer_ctx(ctx, seller, currency, result.cash);
     }
-
-    // Paying the checking bank host firm itself: debit deposit, coin stays in bank.
-    if seller == Actor::Firm(buyer_bank_id) {
-        let pay = want.min(bal);
-        if let Some(bank_firm) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
-            if let Some(cb) = bank_firm.checking_bank_mut() {
-                let debited = cb.debit_deposit(buyer, pay);
-                cb.transfers_today = cb.transfers_today.saturating_add(1);
-                cb.transfer_volume_today += debited;
-                return debited;
-            }
-        }
-        return 0.0;
-    }
-
-    let seller_bank_id = match seller {
-        Actor::Pop(pid) => pops.iter().find(|p| p.id == pid).and_then(|p| p.checking_bank()),
-        Actor::Firm(fid) => find_firm_in_ctx(ctx, fid).and_then(|f| f.checking_bank_account()),
-        _ => None,
-    };
-
-    // Case 1: Same checking bank — instant book transfer, coin stays in bank.
-    if seller_bank_id == Some(buyer_bank_id) {
-        let pay = want.min(bal);
-        let new_seller_bal = if let Some(bank_firm) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
-            if let Some(cb) = bank_firm.checking_bank_mut() {
-                let debited = cb.debit_deposit(buyer, pay);
-                cb.credit_deposit(seller, debited);
-                cb.transfers_today = cb.transfers_today.saturating_add(1);
-                cb.transfer_volume_today += debited;
-                Some((debited, cb.balance_of(seller)))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some((debited, sbal)) = new_seller_bal {
-            match seller {
-                Actor::Pop(pid) => {
-                    if let Some(p) = pops.iter_mut().find(|p| p.id == pid) {
-                        p.set_checking_account(Some(buyer_bank_id), sbal);
-                    }
-                }
-                Actor::Firm(fid) => {
-                    if let Some(f) = find_firm_in_ctx_mut(ctx, fid) {
-                        f.set_checking_account(Some(buyer_bank_id), sbal);
-                    }
-                }
-                _ => {}
-            }
-            return debited;
-        }
-        return 0.0;
-    }
-
-    // Case 2: Another open checking bank — instant credit + daily net settlement position.
-    if let Some(other_bank_id) = seller_bank_id {
-        let other_open = find_firm_in_ctx(ctx, other_bank_id)
-            .and_then(|f| f.checking_bank())
-            .is_some_and(|cb| cb.enabled && !cb.closing);
-        if other_open {
-            let pay = want.min(bal);
-            let debited = if let Some(payer_bank) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
-                if let Some(cb) = payer_bank.checking_bank_mut() {
-                    let d = cb.debit_deposit(buyer, pay);
-                    if d > 0.0 {
-                        *cb.net_due.entry(other_bank_id).or_insert(0.0) += d;
-                        cb.transfers_today = cb.transfers_today.saturating_add(1);
-                        cb.transfer_volume_today += d;
-                    }
-                    d
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            if debited > 0.0 {
-                let sbal = if let Some(payee_bank) = find_firm_in_ctx_mut(ctx, other_bank_id) {
-                    if let Some(cb) = payee_bank.checking_bank_mut() {
-                        cb.credit_deposit(seller, debited);
-                        cb.transfers_today = cb.transfers_today.saturating_add(1);
-                        cb.transfer_volume_today += debited;
-                        cb.balance_of(seller)
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-                match seller {
-                    Actor::Pop(pid) => {
-                        if let Some(p) = pops.iter_mut().find(|p| p.id == pid) {
-                            p.set_checking_account(Some(other_bank_id), sbal);
-                        }
-                    }
-                    Actor::Firm(fid) => {
-                        if let Some(f) = find_firm_in_ctx_mut(ctx, fid) {
-                            f.set_checking_account(Some(other_bank_id), sbal);
-                        }
-                    }
-                    _ => {}
-                }
-                return debited;
-            }
-            return 0.0;
-        }
-    }
-
-    // Case 3: Recipient without checking — paying bank transfers ordinary coin to recipient.
-    let bank_cash = find_firm_in_ctx(ctx, buyer_bank_id)
-        .map(|f| f.holding(currency).max(0.0))
-        .unwrap_or(0.0);
-    let pay = want.min(bal).min(bank_cash);
-    if pay <= 1e-9 {
-        return 0.0;
-    }
-    let moved = if let Some(payer_bank) = find_firm_in_ctx_mut(ctx, buyer_bank_id) {
-        let m = payer_bank.release_good(currency, pay);
-        if m > 0.0 {
-            if let Some(cb) = payer_bank.checking_bank_mut() {
-                cb.debit_deposit(buyer, m);
-                cb.transfers_today = cb.transfers_today.saturating_add(1);
-                cb.transfer_volume_today += m;
-            }
-        }
-        m
-    } else {
-        0.0
-    };
-    if moved > 0.0 {
-        reduce_offer_ctx(ctx, Actor::Firm(buyer_bank_id), currency, moved);
-        credit_good(pops, ctx, seller, currency, moved, false);
-        raise_offer_ctx(ctx, seller, currency, moved);
-    }
-    moved
+    result.paid
 }
 
 fn pay_coins(

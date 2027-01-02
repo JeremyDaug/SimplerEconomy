@@ -713,18 +713,16 @@ impl Market {
                             }
                         }
                         let paid_wage_bill = crate::game::market::deals::scale_registry_bill(wage_bill, payout_scale, false, &mut withheld);
-                        let paid_wage_bill = {
-                            let coin = self.principal().unwrap_or(0);
-                            let cash = firms[firm_at].holding(coin);
-                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0) + firms[firm_at].checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
-                            paid_wage_bill.min((cash - shield).max(0.0))
-                        };
-                        let wage = pay_tender(
-                            &mut firms[firm_at],
-                            &mut pops[pop_at],
+                        let wage = crate::game::market::deals::pay_owner_bill(
+                            self,
+                            pops,
+                            firms,
+                            firm_at,
+                            Actor::Pop(pop),
                             &tender,
                             paid_wage_bill,
                             &mut paid,
+                            true,
                         );
                         owner_wage_paid += wage;
                         firms[firm_at].budget.wage += wage;
@@ -733,18 +731,16 @@ impl Market {
                             self.record_event(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
                         }
                         let dividend_bill = crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld);
-                        let dividend_bill = {
-                            let coin = self.principal().unwrap_or(0);
-                            let cash = firms[firm_at].holding(coin);
-                            let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0) + firms[firm_at].checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
-                            dividend_bill.min((cash - shield).max(0.0))
-                        };
-                        let dividend = pay_tender(
-                            &mut firms[firm_at],
-                            &mut pops[pop_at],
+                        let dividend = crate::game::market::deals::pay_owner_bill(
+                            self,
+                            pops,
+                            firms,
+                            firm_at,
+                            Actor::Pop(pop),
                             &tender,
                             dividend_bill,
                             &mut paid,
+                            true,
                         );
                         firms[firm_at].budget.dividend += dividend;
                         pops[pop_at].records.owner_pay += dividend;
@@ -757,13 +753,9 @@ impl Market {
                             continue;
                         }
                         let bill = crate::game::market::deals::scale_registry_bill(share_frac * profit * firm_profit_share, payout_scale, true, &mut withheld);
-                        let dividend = if firm_at < owner_at {
-                            let (left, right) = firms.split_at_mut(owner_at);
-                            pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
-                        } else {
-                            let (left, right) = firms.split_at_mut(firm_at);
-                            pay_tender_to_firm(&mut right[0], &mut left[owner_at], &tender, bill, &mut paid)
-                        };
+                        let dividend = crate::game::market::deals::pay_owner_bill(
+                            self, pops, firms, firm_at, Actor::Firm(owner_fid), &tender, bill, &mut paid, false,
+                        );
                         firms[firm_at].budget.dividend += dividend;
                         if dividend > 0.0 {
                             *div_income_received.entry(owner_fid).or_insert(0.0) += dividend;
@@ -841,12 +833,16 @@ impl Market {
                         let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                             continue;
                         };
-                        let dividend = pay_tender(
-                            &mut firms[firm_at],
-                            &mut pops[pop_at],
+                        let dividend = crate::game::market::deals::pay_owner_bill(
+                            self,
+                            pops,
+                            firms,
+                            firm_at,
+                            Actor::Pop(pop),
                             &tender,
                             crate::game::market::deals::scale_registry_bill(share_frac * excess, payout_scale, true, &mut withheld),
                             &mut paid,
+                            false,
                         );
                         firms[firm_at].budget.dividend += dividend;
                         pops[pop_at].records.owner_pay += dividend;
@@ -859,13 +855,9 @@ impl Market {
                             continue;
                         }
                         let bill = crate::game::market::deals::scale_registry_bill(share_frac * excess, payout_scale, true, &mut withheld);
-                        let dividend = if firm_at < owner_at {
-                            let (left, right) = firms.split_at_mut(owner_at);
-                            pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
-                        } else {
-                            let (left, right) = firms.split_at_mut(firm_at);
-                            pay_tender_to_firm(&mut right[0], &mut left[owner_at], &tender, bill, &mut paid)
-                        };
+                        let dividend = crate::game::market::deals::pay_owner_bill(
+                            self, pops, firms, firm_at, Actor::Firm(owner_fid), &tender, bill, &mut paid, false,
+                        );
                         firms[firm_at].budget.dividend += dividend;
                         if dividend > 0.0 {
                             *div_income_received.entry(owner_fid).or_insert(0.0) += dividend;
@@ -1869,11 +1861,12 @@ use deals::{
     deal_book,
     durable_input,
     lag_buffer,
-    pay_tender, pay_tender_to_firm,
     producer_of,
     reserve_day_cost,
     tender_value,
 };
+#[cfg(test)]
+pub(crate) use deals::pay_owner_bill;
 pub(crate) use deals::{
     Producer,
     SelectTerms,

@@ -283,7 +283,7 @@ pub fn player_borrow(
 /// # Apply Player Repayment
 ///
 /// Repays up to [share] of the actor's loan principal at savings bank
-/// [bank_id], limited by the actor's coin. [share] is a ratio of that
+/// [bank_id], limited by the actor's checking and coin, checking first. [share] is a ratio of that
 /// principal. Returns the coin repaid.
 pub fn player_repay(
     who: PlayerBankActor,
@@ -313,27 +313,37 @@ pub fn player_repay(
         Actor::Firm(id) => firms.iter().find(|f| f.id == id).map(|f| f.holding(coin)).unwrap_or(0.0),
         _ => 0.0,
     };
-    let want = (principal * share).min(cash);
+    let checking_available = crate::game::econ_module::checking_pay::checking_spendable(
+        &crate::game::econ_module::checking_pay::SliceBooks::new(pops, firms),
+        actor, Actor::Firm(bank_id), principal * share, coin, true,
+    );
+    let want = (principal * share).min(cash + checking_available);
     if want <= BANK_MIN_AMOUNT {
         return 0.0;
     }
-    let paid = match actor {
+    let from_checking = crate::game::econ_module::checking_pay::pay_checking_portion(
+        &mut crate::game::econ_module::checking_pay::SliceBooks::new(pops, firms),
+        actor, Actor::Firm(bank_id), coin, want, true,
+    );
+    let cash_want = if from_checking > 0.0 { (want - from_checking).max(0.0).min(cash.max(0.0)) } else { want };
+    let cash_paid = match actor {
         Actor::Pop(id) => {
             let Some(pop) = pops.iter_mut().find(|p| p.id == id) else { return 0.0 };
-            let take = want.min(pop.holding(coin)).max(0.0);
+            let take = cash_want.min(pop.holding(coin)).max(0.0);
             pop.pay_out(coin, take);
             take
         }
         Actor::Firm(id) => {
             let Some(firm) = firms.iter_mut().find(|f| f.id == id) else { return 0.0 };
-            firm.release_good(coin, want)
+            firm.release_good(coin, cash_want)
         }
         _ => 0.0,
     };
+    let paid = from_checking + cash_paid;
     if paid <= BANK_MIN_AMOUNT {
         return 0.0;
     }
-    firms[bank_idx].receive_good(coin, paid);
+    firms[bank_idx].receive_good(coin, cash_paid);
     if let Some(bank) = firms[bank_idx].bank_mut() {
         let mut left = paid;
         for loan in bank.loans.iter_mut().filter(|l| l.borrower == actor) {
@@ -546,7 +556,7 @@ pub fn player_checking_borrow(
 /// # Player Checking Repay
 ///
 /// Repays up to [share] of the actor's loan principal at checking bank
-/// [bank_id] from coin on hand. Returns the coin repaid.
+/// [bank_id] from checking first, then coin on hand. Returns the coin repaid.
 pub fn player_checking_repay(
     who: PlayerBankActor,
     bank_id: usize,
@@ -582,23 +592,29 @@ pub fn player_checking_repay(
     if want <= BANK_MIN_AMOUNT {
         return 0.0;
     }
-    let moved = match actor {
+    let from_checking = crate::game::econ_module::checking_pay::pay_checking_portion(
+        &mut crate::game::econ_module::checking_pay::SliceBooks::new(pops, firms),
+        actor, Actor::Firm(bank_id), coin, want, true,
+    );
+    let cash_want = if from_checking > 0.0 { (want - from_checking).max(0.0) } else { want };
+    let cash_moved = match actor {
         Actor::Pop(id) => {
             let Some(pop) = pops.iter_mut().find(|p| p.id == id) else { return 0.0 };
-            let take = want.min(pop.holding(coin)).max(0.0);
+            let take = cash_want.min(pop.holding(coin)).max(0.0);
             pop.pay_out(coin, take);
             take
         }
         Actor::Firm(id) => {
             let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) else { return 0.0 };
-            firm.release_good(coin, want)
+            firm.release_good(coin, cash_want)
         }
         _ => 0.0,
     };
+    let moved = from_checking + cash_moved;
     if moved <= BANK_MIN_AMOUNT {
         return 0.0;
     }
-    firms[bank_idx].receive_good(coin, moved);
+    firms[bank_idx].receive_good(coin, cash_moved);
     if let Some(cb) = firms[bank_idx].checking_bank_mut() {
         let mut rem = moved;
         for loan in &mut cb.loans {

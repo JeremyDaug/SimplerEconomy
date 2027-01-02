@@ -1486,6 +1486,100 @@ pub(crate) fn pay_tender_to_firm(
     paid
 }
 
+/// # Pay Owner Bill
+///
+/// Pays up to [bill] from firms[[firm_at]] to [payee], drawing from the payer's
+/// primary checking account first and from its cash for the remainder.
+/// [shielded] applies the bank reserve shield of owner wages and profit
+/// dividends: only cash above that shield may leave the payer's own coin.
+/// Records paid units by good in [paid_units]. Returns the abstract value paid.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pay_owner_bill(
+    market: &Market, pops: &mut [Pop], firms: &mut [Firm], firm_at: usize, payee: Actor,
+    tender: &[(usize, f64)], mut bill: f64, paid_units: &mut HashMap<usize, f64>, shielded: bool,
+) -> f64 {
+    use crate::game::econ_module::checking_pay::{checking_spendable, pay_checking_portion, SliceBooks};
+
+    // Keep the host bank's depositor reserves out of shielded payouts.
+    let free = if shielded {
+        let coin = market.principal().unwrap_or(0);
+        let cash = firms[firm_at].holding(coin);
+        let shield = firms[firm_at].bank().map(|b| b.reserve_need(cash)).unwrap_or(0.0)
+            + firms[firm_at].checking_bank().map(|cb| cb.reserve_need(cash)).unwrap_or(0.0);
+        (cash - shield).max(0.0)
+    } else {
+        f64::INFINITY
+    };
+
+    let payer = Actor::Firm(firms[firm_at].get_id());
+    let mut checking_value = 0.0;
+    if firms[firm_at].checking_bank_account().is_some() && bill.is_finite() && bill > 0.0 {
+        if let Some(coin) = market.principal() {
+            if let Some(&(_, price)) = tender.iter().find(|(g, price)| *g == coin && price.is_finite() && *price > 0.0) {
+                let mut books = SliceBooks::new(pops, firms);
+                let available = checking_spendable(&books, payer, payee, bill / price, coin, false);
+                if available > 0.0 {
+                    let payer_id = match payer {
+                        Actor::Firm(id) => id,
+                        _ => firm_at,
+                    };
+                    let cash = crate::game::econ_module::checking_pay::CheckingBooks::get_firm(&books, payer_id)
+                        .map(|firm| firm.holding(coin))
+                        .unwrap_or(0.0);
+                    // Round the whole coin payment as the cash tender does.
+                    let limit = if shielded { bill.min(free + available * price) } else { bill };
+                    let cash_limit = if shielded { cash.min(free / price) } else { cash };
+                    let units = grid_down((limit / price).min(available + cash_limit.max(0.0)), CURRENCY_STEP);
+                    if units > 0.0 {
+                        // A partial checking payment stays on the coin grid so the
+                        // cash remainder is also a whole number of coin steps.
+                        let checking_units = if available + 1e-12 >= units {
+                            units
+                        } else {
+                            grid_down(available, CURRENCY_STEP)
+                        };
+                        let checking_paid = pay_checking_portion(&mut books, payer, payee, coin, checking_units, false);
+                        if checking_paid > 0.0 {
+                            *paid_units.entry(coin).or_insert(0.0) += checking_paid;
+                            checking_value = checking_paid * price;
+                        }
+                    }
+                    if shielded {
+                        bill = limit;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rest = bill - checking_value;
+    if shielded {
+        // Anything not covered by checking still comes only from unshielded cash.
+        rest = rest.min(free);
+    }
+    let cash_paid = match payee {
+        Actor::Pop(id) => {
+            let Some(pop_at) = pops.iter().position(|p| p.get_id() == id) else { return checking_value };
+            pay_tender(&mut firms[firm_at], &mut pops[pop_at], tender, rest, paid_units)
+        }
+        Actor::Firm(id) => {
+            let Some(to_at) = firms.iter().position(|f| f.get_id() == id) else { return checking_value };
+            if to_at == firm_at {
+                return checking_value;
+            }
+            if firm_at < to_at {
+                let (left, right) = firms.split_at_mut(to_at);
+                pay_tender_to_firm(&mut left[firm_at], &mut right[0], tender, rest, paid_units)
+            } else {
+                let (left, right) = firms.split_at_mut(firm_at);
+                pay_tender_to_firm(&mut right[0], &mut left[to_at], tender, rest, paid_units)
+            }
+        }
+        _ => 0.0,
+    };
+    checking_value + cash_paid
+}
+
 /// # Opening Price
 ///
 /// The first abstract value of a good that has supply or demand and no value.
