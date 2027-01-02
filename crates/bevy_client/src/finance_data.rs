@@ -475,7 +475,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             .unwrap_or(0.0),
         fiduciary_destroyed_today: coin
             .and_then(|c| state.ledger.days.last().and_then(|d| d.coins.get(&c)))
-            .map(|f| f.fiduciary_retired_by_repayment + f.fiduciary_retired_by_bank + f.fiduciary_destroyed_on_failure)
+            .map(|f| f.fiduciary_retired_by_repayment + f.fiduciary_retired_by_bank + f.fiduciary_destroyed_on_failure + f.fiduciary_destroyed_by_deposit_haircut + f.fiduciary_destroyed_scattered)
             .unwrap_or(0.0),
         total_loans,
         avg_deposit_rate: (savings_deposits > 0.0).then_some(deposit_weighted / savings_deposits),

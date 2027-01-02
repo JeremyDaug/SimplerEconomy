@@ -40,6 +40,12 @@ pub struct CoinFlows {
     pub fiduciary_retired_by_bank: f64,
     /// Sink. Ordinary coin destroyed during resolution of a failed fiduciary bank today.
     pub fiduciary_destroyed_on_failure: f64,
+    /// Sink. Ordinary coin destroyed at closure by cutting depositor payouts.
+    pub fiduciary_destroyed_by_deposit_haircut: f64,
+    /// Sink. Ordinary coin destroyed at closure from randomly chosen holders across the economy.
+    pub fiduciary_destroyed_scattered: f64,
+    /// Informational (not a currency source or sink). Fiduciary credit transferred with sold loans.
+    pub fiduciary_transferred_with_loans: f64,
     /// Informational (not a currency sink). Savings deposit claim losses written off today.
     pub savings_deposit_losses: f64,
     /// Informational (not a currency sink). Checking deposit claim losses written off today.
@@ -60,6 +66,12 @@ pub struct FiduciaryFlows {
     pub retired_by_bank: f64,
     /// Ordinary coin destroyed during failed-bank resolution.
     pub destroyed_on_failure: f64,
+    /// Ordinary coin destroyed at closure by cutting depositor payouts.
+    pub destroyed_by_deposit_haircut: f64,
+    /// Ordinary coin destroyed at closure from randomly chosen holders.
+    pub destroyed_scattered: f64,
+    /// Informational fiduciary credit transferred to buyers with sold loans.
+    pub transferred_with_loans: f64,
     /// Informational savings deposit claim losses (not a coin sink).
     pub savings_deposit_losses: f64,
     /// Informational checking deposit claim losses (not a coin sink).
@@ -75,6 +87,9 @@ impl FiduciaryFlows {
         self.retired_by_repayment += other.retired_by_repayment;
         self.retired_by_bank += other.retired_by_bank;
         self.destroyed_on_failure += other.destroyed_on_failure;
+        self.destroyed_by_deposit_haircut += other.destroyed_by_deposit_haircut;
+        self.destroyed_scattered += other.destroyed_scattered;
+        self.transferred_with_loans += other.transferred_with_loans;
         self.savings_deposit_losses += other.savings_deposit_losses;
         self.checking_deposit_losses += other.checking_deposit_losses;
     }
@@ -87,6 +102,9 @@ impl FiduciaryFlows {
         flows.fiduciary_retired_by_repayment += self.retired_by_repayment;
         flows.fiduciary_retired_by_bank += self.retired_by_bank;
         flows.fiduciary_destroyed_on_failure += self.destroyed_on_failure;
+        flows.fiduciary_destroyed_by_deposit_haircut += self.destroyed_by_deposit_haircut;
+        flows.fiduciary_destroyed_scattered += self.destroyed_scattered;
+        flows.fiduciary_transferred_with_loans += self.transferred_with_loans;
         flows.savings_deposit_losses += self.savings_deposit_losses;
         flows.checking_deposit_losses += self.checking_deposit_losses;
     }
@@ -116,6 +134,8 @@ impl CoinFlows {
             + self.fiduciary_retired_by_repayment
             + self.fiduciary_retired_by_bank
             + self.fiduciary_destroyed_on_failure
+            + self.fiduciary_destroyed_by_deposit_haircut
+            + self.fiduciary_destroyed_scattered
     }
 
     /// # Base Sinks
@@ -133,6 +153,8 @@ impl CoinFlows {
             - self.fiduciary_retired_by_repayment
             - self.fiduciary_retired_by_bank
             - self.fiduciary_destroyed_on_failure
+            - self.fiduciary_destroyed_by_deposit_haircut
+            - self.fiduciary_destroyed_scattered
     }
 
     /// # Imbalance
