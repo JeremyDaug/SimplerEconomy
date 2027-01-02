@@ -147,33 +147,83 @@ fn can_pay_setup(firm: &Firm, market: &Market, factuals: &Factuals) -> bool {
     firm.holding(coin) + 1e-9 >= need
 }
 
+/// # Median
+///
+/// Median of [values]. Returns 0 when empty.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.retain(|v| v.is_finite());
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    }
+}
+
+/// # Daily Upkeep
+///
+/// Coin cost of one day of a new bank's base clerical overhead.
+fn daily_upkeep(market: &Market, factuals: &Factuals) -> f64 {
+    let price = super::bank::clerical_good(factuals).map(|g| market.price(g).max(0.0)).unwrap_or(0.0);
+    Bank::overhead_for(0.0, 0.0) * price
+}
+
 /// # Savings Bank Factors
 ///
 /// Demand, profit, personality, and fit for adding a savings bank.
+/// Demand is coin still held outside banks, compared with the deposit
+/// capacity existing banks already have. More banks raise that capacity,
+/// and a saturation term lowers demand further as the bank count grows.
 fn savings_factors(firm: &Firm, market: &Market, factuals: &Factuals, firms: &[Firm]) -> AdoptionFactors {
     let coin = market.principal();
-    let mut spare = 0.0;
+    let mut unmet = 0.0;
     let mut capacity = 0.0;
+    let mut banks = 0usize;
     if let Some(coin) = coin {
         for other in firms {
             if other.is_dead() {
                 continue;
             }
             if let Some(bank) = other.bank() {
-                capacity += bank.deposit_room(other.holding(coin), 0.0).max(0.0);
+                banks += 1;
+                let cash = other.holding(coin);
+                capacity += bank.deposit_capacity(cash, 0.0).max(0.0);
+                capacity += bank.total_deposits().max(0.0);
             } else {
-                spare += other.holding(coin).max(0.0);
+                unmet += other.holding(coin).max(0.0);
             }
         }
     }
-    let demand = if spare + capacity > 0.0 { spare / (spare + capacity) } else { 0.0 };
-    let price = super::bank::clerical_good(factuals).map(|g| market.price(g).max(0.0)).unwrap_or(0.0);
-    let cost = Bank::overhead_for(0.0, 0.0) * price;
+    let coverage = if unmet + capacity > 0.0 { unmet / (unmet + capacity) } else { 0.0 };
+    let scale = factuals.config.finance.adoption_saturation_banks.max(0.0);
+    let saturation = if scale + banks as f64 > 0.0 { scale / (scale + banks as f64) } else { 1.0 };
+    let demand = coverage * saturation;
+    let cost = daily_upkeep(market, factuals);
     let spread = (crate::game::econ_module::BANK_INITIAL_LOAN_RATE - crate::game::econ_module::BANK_INITIAL_DEPOSIT_RATE).max(0.0);
-    let income = spare * spread;
+    let income = unmet * spread * saturation;
     let profit = if income > 0.0 { (1.0 - cost / income).max(0.0) } else { 0.0 };
     let personality = ((firm.personality.cooperation + 1.0) / 2.0).clamp(0.0, 1.0);
     AdoptionFactors { demand, profit, personality, fit: related_fit(firm) }
+}
+
+/// # Large Enough
+///
+/// Whether [firm] is at least the configured multiple of the median live
+/// firm's coin, and holds spare capital for the configured days of upkeep.
+fn large_enough(firm: &Firm, market: &Market, factuals: &Factuals, firms: &[Firm]) -> bool {
+    let Some(coin) = market.principal() else { return false };
+    let cfg = &factuals.config.finance;
+    let cash = firm.holding(coin).max(0.0);
+    let median_cash = median(firms.iter().filter(|f| !f.is_dead()).map(|f| f.holding(coin).max(0.0)).collect());
+    if median_cash > 0.0 && cash + 1e-9 < cfg.adoption_min_wealth_ratio.max(0.0) * median_cash {
+        return false;
+    }
+    let need = daily_upkeep(market, factuals) * cfg.adoption_capital_days.max(0.0);
+    cash + 1e-9 >= need
 }
 
 /// # Run Finance Adoption
@@ -183,48 +233,71 @@ fn savings_factors(firm: &Firm, market: &Market, factuals: &Factuals, firms: &[F
 /// exists yet is the savings bank. Controlled firms are skipped.
 ///
 /// Returns how many modules were added or removed.
-pub fn run_finance_adoption(market: &Market, factuals: &Factuals, firms: &mut [Firm], turn: u64) -> usize {
+pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut crate::game::actors::Actors, turn: u64) -> usize {
     let cfg = &factuals.config.finance;
     let period = cfg.evaluation_days.max(1) as u64;
-    let snapshot: Vec<Firm> = firms.to_vec();
+    let snapshot: Vec<Firm> = actors.firms.values().cloned().collect();
     let mut changed = 0;
-    let mut order: Vec<usize> = (0..firms.len()).collect();
-    order.sort_by_key(|&i| firms[i].id);
-    for i in order {
-        let firm_id = firms[i].id;
-        if firms[i].is_dead() || firms[i].is_controlled() {
+    let mut order: Vec<usize> = actors.firms.keys().copied().collect();
+    order.sort_unstable();
+    for firm_id in order {
+        let Some(firm) = actors.firms.get(&firm_id) else { continue };
+        if firm.is_dead() || firm.is_controlled() {
             continue;
         }
         if (turn + firm_id as u64) % period != 0 {
             continue;
         }
-        // Drop first, so a firm does not add and drop on the same evaluation.
-        if let Some(bank) = firms[i].bank() {
-            if firms[i].age >= cfg.drop_min_age_days && !bank.has_unsettled_obligations() {
-                let burden = if bank.stats.overhead_spent > bank.ema_profit.max(0.0) { 1.0 } else { 0.0 };
-                let idle = (bank.idle_days as f64 / cfg.drop_min_age_days.max(1) as f64).clamp(0.0, 1.0);
-                let chance = drop_chance(burden, idle, cfg);
-                let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
-                if roll < chance {
-                    firms[i].econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
-                    changed += 1;
-                    continue;
-                }
+        // Track tiny books every evaluation, including before the drop age.
+        let upkeep = daily_upkeep(market, factuals);
+        let tiny_limit = cfg.drop_tiny_upkeep_ratio.max(0.0) * upkeep;
+        if let Some(bank) = actors.firms.get_mut(&firm_id).and_then(|f| f.bank_mut()) {
+            let book = bank.total_deposits().max(0.0) + bank.total_loans().max(0.0);
+            if book <= tiny_limit + 1e-9 {
+                bank.tiny_days = bank.tiny_days.saturating_add(period as u32);
+            } else {
+                bank.tiny_days = 0;
             }
         }
-        if firms[i].bank().is_some() || firms[i].age < cfg.adoption_min_age_days {
+        // Drop first, so a firm does not add and drop on the same evaluation.
+        let drop_now = actors.firms.get(&firm_id).is_some_and(|f| {
+            let Some(bank) = f.bank() else { return false };
+            let empty = !bank.has_unsettled_obligations();
+            let tiny = bank.loans.is_empty() && bank.tiny_days >= cfg.drop_tiny_days;
+            f.age >= cfg.drop_min_age_days && (empty || tiny)
+        });
+        if drop_now {
+            let (burden, idle, tiny_ready) = {
+                let bank = actors.firms.get(&firm_id).and_then(|f| f.bank()).unwrap();
+                let burden = if bank.stats.overhead_spent > bank.ema_profit.max(0.0) { 1.0 } else { 0.0 };
+                let idle = (bank.tiny_days.max(bank.idle_days) as f64 / cfg.drop_tiny_days.max(1) as f64).clamp(0.0, 1.0);
+                let tiny_ready = bank.tiny_days >= cfg.drop_tiny_days && bank.loans.is_empty();
+                (burden, idle, tiny_ready)
+            };
+            let mut chance = drop_chance(burden, idle, cfg);
+            if tiny_ready {
+                chance = chance.max(cfg.drop_base_chance);
+            }
+            let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_DROP);
+            if roll < chance && settle_and_drop(actors, market, firm_id) {
+                changed += 1;
+                continue;
+            }
+        }
+        let firm = actors.firms.get(&firm_id).unwrap();
+        if firm.bank().is_some() || firm.age < cfg.adoption_min_age_days {
             continue;
         }
-        let holders = [&market.tech, &firms[i].tech];
+        let holders = [&market.tech, &firm.tech];
         if !factuals.tech_tree.is_feature_open("econ_module:bank", &holders) {
             continue;
         }
-        if !can_pay_setup(&firms[i], market, factuals) {
+        if !can_pay_setup(firm, market, factuals) || !large_enough(firm, market, factuals, &snapshot) {
             continue;
         }
-        let factors = savings_factors(&firms[i], market, factuals, &snapshot);
+        let factors = savings_factors(firm, market, factuals, &snapshot);
         let score = adoption_score(factors, cfg);
-        let held = finance_module_count(&firms[i]);
+        let held = finance_module_count(firm);
         let chance = adoption_chance(&[score], held, cfg);
         let roll = decision_roll(market.day_seed, turn, firm_id, FINANCE_DECISION_ADOPT);
         if roll >= chance {
@@ -240,12 +313,75 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, firms: &mut [F
         bank.reserve_ratio = crate::game::econ_module::BANK_DEFAULT_RESERVE_RATIO;
         if let Some(good) = super::bank::clerical_good(factuals) {
             let take = cfg.setup_clerical.max(0.0);
-            let _ = firms[i].release_good(good, take);
+            if let Some(f) = actors.firms.get_mut(&firm_id) {
+                let _ = f.release_good(good, take);
+            }
         }
-        firms[i].econ_modules.push(EconomicModule::Bank(bank));
+        if let Some(f) = actors.firms.get_mut(&firm_id) {
+            f.econ_modules.push(EconomicModule::Bank(bank));
+        }
         changed += 1;
     }
     changed
+}
+
+
+/// # Settle And Drop
+///
+/// Returns deposits to their owners from the host firm's coin, then removes
+/// the bank module. Does nothing and returns false when the bank still has
+/// loans, when the host cannot cover the deposits, or when a depositor is
+/// missing.
+fn settle_and_drop(actors: &mut crate::game::actors::Actors, market: &Market, firm_id: usize) -> bool {
+    let Some(coin) = market.principal() else { return false };
+    let Some(bank) = actors.firms.get(&firm_id).and_then(|f| f.bank()) else { return false };
+    if !bank.loans.is_empty() {
+        return false;
+    }
+    let deposits: Vec<(crate::game::actor::Actor, f64)> = bank.deposits.iter().map(|(a, v)| (*a, v.max(0.0))).collect();
+    let owed: f64 = deposits.iter().map(|(_, v)| *v).sum();
+    let cash = actors.firms.get(&firm_id).map(|f| f.holding(coin)).unwrap_or(0.0);
+    if cash + 1e-9 < owed {
+        return false;
+    }
+    for (actor, amount) in &deposits {
+        if *amount <= 0.0 {
+            continue;
+        }
+        let ok = match actor {
+            crate::game::actor::Actor::Firm(id) => actors.firms.contains_key(id),
+            crate::game::actor::Actor::Pop(id) => actors.pops.contains_key(id),
+            crate::game::actor::Actor::Institution(id) => actors.institutions.contains_key(id),
+            crate::game::actor::Actor::Nation(id) => actors.nations.contains_key(id),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if let Some(host) = actors.firms.get_mut(&firm_id) {
+        let _ = host.release_good(coin, owed);
+        host.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+    }
+    for (actor, amount) in deposits {
+        if amount <= 0.0 {
+            continue;
+        }
+        match actor {
+            crate::game::actor::Actor::Firm(id) => {
+                if let Some(f) = actors.firms.get_mut(&id) { f.receive_good(coin, amount); }
+            }
+            crate::game::actor::Actor::Pop(id) => {
+                if let Some(pop) = actors.pops.get_mut(&id) { pop.receive_payment(coin, amount); }
+            }
+            crate::game::actor::Actor::Institution(id) => {
+                if let Some(inst) = actors.institutions.get_mut(&id) { inst.receive(coin, amount); }
+            }
+            crate::game::actor::Actor::Nation(id) => {
+                if let Some(nation) = actors.nations.get_mut(&id) { nation.receive(coin, amount); }
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -258,9 +394,9 @@ mod tests {
         let cfg = FinanceConfig::default();
         assert_eq!(adoption_chance(&[], 0, &cfg), 0.0);
         let chance = adoption_chance(&[1.0, 1.0], 0, &cfg);
-        assert!((chance - 0.16).abs() < 1e-12);
+        assert!((chance - 0.024).abs() < 1e-12);
         let decayed = adoption_chance(&[1.0, 1.0], 1, &cfg);
-        assert!((decayed - 0.12).abs() < 1e-12);
+        assert!((decayed - 0.018).abs() < 1e-12);
         assert_eq!(pick_candidate(&[1.0, 3.0], 0.1), Some(0));
         assert_eq!(pick_candidate(&[1.0, 3.0], 0.9), Some(1));
         let a = decision_roll(7, 10, 3, FINANCE_DECISION_ADOPT);

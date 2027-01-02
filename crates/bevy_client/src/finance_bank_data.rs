@@ -50,6 +50,12 @@ pub struct BankDaySample {
     pub player_loans: f64,
     /// Number of outstanding loans on the bank's books.
     pub loan_count: u32,
+    /// Healthy banks represented by this sample. Used by market-wide charts.
+    pub healthy_banks: u32,
+    /// Troubled banks represented by this sample.
+    pub troubled_banks: u32,
+    /// Closed banks still in the history window on this day.
+    pub closed_banks: u32,
 }
 
 /// All banks' samples for one day, sorted by firm id.
@@ -155,6 +161,9 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
         player_deposits,
         player_loans,
         loan_count: bank.loans.len() as u32,
+        healthy_banks: 0,
+        troubled_banks: 0,
+        closed_banks: 0,
     }
 }
 
@@ -245,7 +254,15 @@ impl BankHistory {
                 continue;
             }
             let Some(bank) = firm.bank() else { continue };
-            samples.push(sample_bank(state, firm, bank));
+            let mut sample = sample_bank(state, firm, bank);
+            let cash = sample.cash;
+            let ratio = state.factuals.config.finance.troubled_arrears_ratio;
+            if trouble_reasons(bank, cash, ratio).is_empty() {
+                sample.healthy_banks = 1;
+            } else {
+                sample.troubled_banks = 1;
+            }
+            samples.push(sample);
             if !changed && identity_changed(self.known.get(&firm.id), firm) {
                 changed = true;
             }
@@ -353,6 +370,43 @@ impl BankHistory {
     /// the history window long.
     pub fn series(&self, firm: usize) -> Vec<BankDaySample> {
         self.days.iter().filter_map(|d| d.get(firm).copied()).collect()
+    }
+
+
+    /// # Market Series
+    ///
+    /// One aggregate sample per recorded day, oldest first. Totals sum the
+    /// banks recorded that day. Average rates are weighted by deposits and
+    /// loans. Closed banks are counted from their closure day onward while
+    /// they remain in the history window.
+    pub fn market_series(&self) -> Vec<BankDaySample> {
+        let mut out = Vec::with_capacity(self.days.len());
+        for day in &self.days {
+            let mut agg = BankDaySample { day: day.day, ..Default::default() };
+            let mut deposit_weight = 0.0;
+            let mut loan_weight = 0.0;
+            let mut deposit_rates = 0.0;
+            let mut loan_rates = 0.0;
+            for s in &day.samples {
+                agg.deposits += s.deposits;
+                agg.loans += s.loans;
+                agg.cash += s.cash;
+                agg.required_reserves += s.required_reserves;
+                agg.arrears += s.arrears;
+                agg.loan_count = agg.loan_count.saturating_add(s.loan_count);
+                agg.healthy_banks = agg.healthy_banks.saturating_add(s.healthy_banks);
+                agg.troubled_banks = agg.troubled_banks.saturating_add(s.troubled_banks);
+                deposit_weight += s.deposits.max(0.0);
+                loan_weight += s.loans.max(0.0);
+                deposit_rates += s.deposit_rate * s.deposits.max(0.0);
+                loan_rates += s.loan_rate * s.loans.max(0.0);
+            }
+            agg.deposit_rate = if deposit_weight > 0.0 { deposit_rates / deposit_weight } else { 0.0 };
+            agg.loan_rate = if loan_weight > 0.0 { loan_rates / loan_weight } else { 0.0 };
+            agg.closed_banks = self.known.values().filter(|k| k.closed.is_some_and(|(closed, _, _)| closed <= day.day)).count() as u32;
+            out.push(agg);
+        }
+        out
     }
 
     /// # Known

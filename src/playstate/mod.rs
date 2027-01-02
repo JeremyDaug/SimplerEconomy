@@ -138,11 +138,7 @@ impl PlayState {
         let market_borrowed = self.market_day();
         // AI firms consider adding or dropping a savings bank after the day's banking.
         {
-            let mut firms: Vec<crate::game::firm::Firm> = self.actors.firms.values().cloned().collect();
-            crate::game::econ_module::run_finance_adoption(&self.market, &self.factuals, &mut firms, self.turn);
-            for firm in firms {
-                self.actors.firms.insert(firm.id, firm);
-            }
+            crate::game::econ_module::run_finance_adoption(&self.market, &self.factuals, &mut self.actors, self.turn);
         }
         if let Some(coin) = self.market.principal() {
             let today_events = self.market.take_relation_events();

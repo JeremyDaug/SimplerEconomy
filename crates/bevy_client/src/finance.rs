@@ -70,7 +70,12 @@ pub struct FinanceState {
     pub sort_desc: bool,
     /// Bank selected by clicking a row, kept only by this screen.
     pub selected: Option<usize>,
+    /// Last bank-row click: firm and time in seconds, for double-click.
+    pub last_row_click: Option<(usize, f64)>,
 }
+
+/// Longest gap between two clicks on the same bank row that opens its charts.
+pub const BANK_DOUBLE_CLICK_SECS: f64 = 0.4;
 
 impl FinanceState {
     /// # Open Screen
@@ -111,6 +116,7 @@ pub struct FinanceMemory {
     watching: bool,
     drawn: Option<DrawnKey>,
     charts: Option<(ChartCacheKey, Vec<RenderedChart>)>,
+    market_charts: Option<(ChartCacheKey, Vec<RenderedChart>)>,
 }
 
 /// Identifies a cached set of bank chart images.
@@ -402,7 +408,7 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
         button(bar, "Clear", UiAction::FinanceClear, false);
         bar.spawn(label(format!("{} of {} banks", rows.len(), f.banks.len()), 12.0, MUTED));
     });
-    p.spawn(label("Click a column header to sort; hover it for an explanation. Click a bank row to select it.", 12.0, MUTED));
+    p.spawn(label("Click a column header to sort; hover it for an explanation. Click a bank row to select it. Double-click a row to open its charts.", 12.0, MUTED));
     p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, width: Val::Percent(100.0), ..default() })
         .with_children(|table| {
             table
@@ -763,10 +769,127 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
     spawn_controls(p, f, state);
 }
 
+
+/// # Render Market Charts
+///
+/// Draws market-wide charts from the bounded bank history.
+fn render_market_charts(f: &FinanceScreenSnapshot, images: &mut Assets<Image>) -> Vec<RenderedChart> {
+    let series = f.bank_history.market_series();
+    let charts: [(&str, Vec<Series>, bool); 7] = [
+        ("Total deposits", vec![("Deposits", SLATE, |s| s.deposits, false)], false),
+        (
+            "Total bank cash and required reserves",
+            vec![("Cash", SLATE, |s| s.cash, false), ("Required reserves", TERRACOTTA, |s| s.required_reserves, true)],
+            false,
+        ),
+        ("Total outstanding loans", vec![("Loans", SLATE, |s| s.loans, false)], false),
+        ("Total arrears", vec![("Loan principal in arrears", TERRACOTTA, |s| s.arrears, false)], false),
+        ("Outstanding loan count", vec![("Loans", SLATE, |s| s.loan_count as f64, false)], false),
+        (
+            "Banks by status",
+            vec![
+                ("Healthy", SAGE, |s| s.healthy_banks as f64, false),
+                ("Troubled", OCHRE, |s| s.troubled_banks as f64, true),
+                ("Closed", TERRACOTTA, |s| s.closed_banks as f64, false),
+            ],
+            false,
+        ),
+        (
+            "Average rates (per day)",
+            vec![("Deposit rate", OCHRE, |s| s.deposit_rate * 100.0, false), ("Loan rate", SLATE, |s| s.loan_rate * 100.0, false)],
+            true,
+        ),
+    ];
+    charts
+        .into_iter()
+        .map(|(title, lines, percent)| {
+            let (canvas, bounds) = draw_chart(&series, &lines);
+            RenderedChart { title, lines, percent, image: images.add(canvas.image()), bounds }
+        })
+        .collect()
+}
+
+/// # Cached Market Charts
+///
+/// Reuses the last market-wide chart images while the day and applied
+/// commands are unchanged.
+fn cached_market_charts(
+    f: &FinanceScreenSnapshot,
+    images: &mut Assets<Image>,
+    mem: &mut FinanceMemory,
+    day: u64,
+    commands: u64,
+) -> Vec<RenderedChart> {
+    let samples = f.bank_history.market_series().len();
+    let key = ChartCacheKey { bank: usize::MAX, day, commands, samples };
+    if let Some((cached, charts)) = mem.market_charts.as_ref()
+        && *cached == key
+    {
+        return charts.clone();
+    }
+    let charts = render_market_charts(f, images);
+    mem.market_charts = Some((key, charts.clone()));
+    charts
+}
+
+fn spawn_market_charts(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, charts: Vec<RenderedChart>) {
+    let series = f.bank_history.market_series();
+    p.spawn(label("Market-wide charts", 16.0, INK));
+    p.spawn(label("Totals across every savings bank, over the kept history of at most 200 days.", 12.0, MUTED));
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
+        .with_children(|grid| {
+            for RenderedChart { title, lines, percent, image, bounds } in charts {
+                let p = &mut *grid;
+                p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, border: UiRect::top(px(1)), padding: UiRect::top(px(4)), width: Val::Percent(49.0), ..default() })
+                    .insert(BorderColor::all(hex(INK)))
+                    .with_children(|chart| {
+                        chart.spawn(toolbar()).with_children(|head| {
+                            head.spawn(label(title, 14.0, INK));
+                            for (name, color, read, dashed) in &lines {
+                                let latest = series.last().map(|s| if percent { format!("{:.3}%", clean(read(s))) } else { fmt_coin(read(s)) }).unwrap_or_else(|| "-".into());
+                                let style = if *dashed { " (dashed)" } else { "" };
+                                head.spawn(label(format!("{name}{style}: {latest}"), 12.0, *color));
+                            }
+                        });
+                        chart.spawn(Node { column_gap: px(4), flex_shrink: 0.0, width: Val::Percent(100.0), ..default() }).with_children(|row| {
+                            row.spawn(Node { width: px(58), height: px(CHART_H as f32), position_type: PositionType::Relative, flex_shrink: 0.0, ..default() })
+                                .with_children(|axis| {
+                                    for k in 0..5 {
+                                        let top = M.2 + (CHART_H as f32 - M.2 - M.3) * k as f32 / 4.0 - 7.0;
+                                        let v = bounds.1 - (bounds.1 - bounds.0) * k as f64 / 4.0;
+                                        let text = if percent { format!("{:.2}%", v) } else if v == 0.0 { "0".into() } else { fmt_axis(v) };
+                                        axis.spawn((label(text, 10.0, INK), Node { position_type: PositionType::Absolute, right: px(2), top: px(top), ..default() }));
+                                    }
+                                });
+                            row.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_width: px(0), ..default() }).with_children(|col| {
+                                col.spawn((
+                                    ImageNode::new(image),
+                                    Node { width: Val::Percent(100.0), height: px(CHART_H as f32), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
+                                    BorderColor::all(hex(INK)),
+                                ));
+                                if let (Some(a), Some(b)) = (series.first(), series.last()) {
+                                    col.spawn(Node { justify_content: JustifyContent::SpaceBetween, width: Val::Percent(100.0), ..default() }).with_children(|axis| {
+                                        axis.spawn(label(format!("Day {}", a.day), 10.0, INK));
+                                        if b.day > a.day + 1 {
+                                            axis.spawn(label(format!("Day {}", (a.day + b.day) / 2), 10.0, INK));
+                                        }
+                                        if b.day > a.day {
+                                            axis.spawn(label(format!("Day {}", b.day), 10.0, INK));
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    });
+            }
+        });
+}
+
 /// # Spawn Overview
 ///
 /// Spawns the economy-wide overview, the player's accounts, and services under [p].
-fn spawn_overview(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot) {
+fn spawn_overview(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, charts: Vec<RenderedChart>) {
+    spawn_market_charts(p, f, charts);
     p.spawn(label("Overview", 16.0, INK));
     for line in overview_lines(f) {
         p.spawn(label(line, 13.0, INK));
@@ -938,7 +1061,19 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
                 });
             }
         }
-        FinanceTab::Banks | FinanceTab::Overview => {
+        FinanceTab::Overview => {
+            let charts = cached_market_charts(f, &mut ui.images, &mut mem, ui.snapshot.day, ui.snapshot.commands_applied);
+            let view = view_copy(&ui.state);
+            for entity in ui.content.iter() {
+                let f2 = content.clone();
+                let c2 = charts.clone();
+                commands.entity(entity).with_children(move |p| {
+                    spawn_overview(p, &f2, c2);
+                });
+            }
+            let _ = view;
+        }
+        FinanceTab::Banks => {
             let view = view_copy(&ui.state);
             for entity in ui.content.iter() {
                 let f2 = content.clone();
@@ -949,7 +1084,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
                         spawn_recent_loans(p, &f2);
                         spawn_controls(p, &f2, &v2);
                     } else {
-                        spawn_overview(p, &f2);
+                        spawn_overview(p, &f2, Vec::new());
                     }
                 });
             }
@@ -970,6 +1105,7 @@ fn view_copy(s: &FinanceState) -> FinanceState {
         sort_col: s.sort_col,
         sort_desc: s.sort_desc,
         selected: s.selected,
+        last_row_click: s.last_row_click,
     }
 }
 

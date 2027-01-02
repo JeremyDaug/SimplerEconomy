@@ -3099,6 +3099,7 @@ fn on_finance_button(
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut bridge: ResMut<ThreadedSim>,
     snapshot: Res<SimSnapshot>,
+    time: Res<Time>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -3140,6 +3141,14 @@ fn on_finance_button(
                 finance.selected = Some(bank_id);
                 if row.condition != finance_bank_data::BankStatus::Closed {
                     bridge.send(SimCommand::Player(player_firm_data::PlayerAction::ChooseSavingsBank { bank_id }));
+                }
+                let now = time.elapsed_secs_f64();
+                let double = finance.last_row_click.is_some_and(|(id, at)| id == bank_id && now - at <= finance::BANK_DOUBLE_CLICK_SECS);
+                if double {
+                    finance.tab = finance::FinanceTab::Charts;
+                    finance.last_row_click = None;
+                } else {
+                    finance.last_row_click = Some((bank_id, now));
                 }
             }
         }

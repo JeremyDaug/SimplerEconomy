@@ -325,6 +325,8 @@ pub struct Bank {
     pub ema_profit: f64,
     /// Consecutive days with no deposits and no loans.
     pub idle_days: u32,
+    /// Consecutive days deposits plus loans stayed tiny relative to upkeep.
+    pub tiny_days: u32,
     /// Consecutive days with negative `day_net`.
     pub loss_days: u32,
     /// Consecutive days with own equity below [`BANK_VIABLE_CAPITAL`].
@@ -367,6 +369,7 @@ impl Bank {
             day_net: 0.0,
             ema_profit: 0.0,
             idle_days: 0,
+            tiny_days: 0,
             loss_days: 0,
             low_capital_days: 0,
             overhead_paid_today: 0.0,
