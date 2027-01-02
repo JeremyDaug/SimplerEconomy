@@ -66,10 +66,14 @@ pub struct FinanceState {
     pub search: String,
     pub search_focus: bool,
     pub status: Option<BankStatus>,
+    /// 0 = all, 1 = savings only, 2 = checking only.
+    pub kind_filter: u8,
     pub sort_col: usize,
     pub sort_desc: bool,
     /// Bank selected by clicking a row, kept only by this screen.
     pub selected: Option<usize>,
+    /// Whether the selected bank row is a checking bank.
+    pub selected_checking: bool,
     /// Last bank-row click: firm and time in seconds, for double-click.
     pub last_row_click: Option<(usize, f64)>,
 }
@@ -123,6 +127,7 @@ pub struct FinanceMemory {
 #[derive(Clone, Debug, PartialEq)]
 struct ChartCacheKey {
     bank: usize,
+    is_checking: bool,
     day: u64,
     commands: u64,
     samples: usize,
@@ -134,7 +139,7 @@ struct DrawnKey {
     day: u64,
     commands: u64,
     banks: usize,
-    view: (FinanceTab, String, bool, Option<BankStatus>, usize, bool, Option<usize>),
+    view: (FinanceTab, String, bool, Option<BankStatus>, u8, usize, bool, Option<(usize, bool)>),
     recent_sort: [(usize, bool); 2],
 }
 
@@ -237,10 +242,12 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
     let mut out: Vec<&FinanceBankRow> = rows
         .iter()
         .filter(|r| state.status.is_none_or(|s| r.condition == s))
+        .filter(|r| match state.kind_filter { 1 => !r.is_checking, 2 => r.is_checking, _ => true })
         .filter(|r| {
             query.is_empty()
                 || r.name.to_lowercase().contains(&query)
                 || r.host.to_lowercase().contains(&query)
+                || r.bank_type.to_lowercase().contains(&query)
                 || r.status.to_lowercase().contains(&query)
         })
         .collect();
@@ -268,21 +275,30 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
 /// lowest-id bank, which often has no loans, made the loans chart look
 /// empty while that list was full.
 pub fn selected_bank<'a>(f: &'a FinanceScreenSnapshot, state: &FinanceState) -> Option<&'a FinanceBankRow> {
-    if let Some(row) = state.selected.and_then(|id| f.banks.iter().find(|b| b.firm == id)) {
+    if let Some(row) = state.selected.and_then(|id| f.banks.iter().find(|b| b.firm == id && b.is_checking == state.selected_checking)) {
         return Some(row);
     }
-    let preferred = f.preferred_bank.and_then(|id| f.banks.iter().find(|b| b.firm == id));
+    // Without a selection, default to a bank of the filtered type.
+    let matches_kind = |b: &&FinanceBankRow| match state.kind_filter {
+        1 => !b.is_checking,
+        2 => b.is_checking,
+        _ => true,
+    };
+    let preferred = f.preferred_bank.and_then(|id| f.banks.iter().filter(matches_kind).find(|b| b.firm == id && !b.is_checking))
+        .or_else(|| (state.kind_filter == 2).then(|| f.preferred_checking_bank.and_then(|id| f.banks.iter().find(|b| b.firm == id && b.is_checking))).flatten());
     if preferred.is_some_and(|b| b.loan_count > 0) {
         return preferred;
     }
     let lender = f
         .banks
         .iter()
+        .filter(matches_kind)
         .filter(|b| b.condition != BankStatus::Closed && b.loan_count > 0)
         .max_by_key(|b| b.loan_count);
     lender
         .or(preferred)
-        .or_else(|| f.banks.iter().find(|b| b.condition != BankStatus::Closed))
+        .or_else(|| f.banks.iter().filter(matches_kind).find(|b| b.condition != BankStatus::Closed))
+        .or_else(|| f.banks.iter().find(matches_kind))
         .or_else(|| f.banks.first())
 }
 
@@ -291,8 +307,9 @@ pub fn selected_bank<'a>(f: &'a FinanceScreenSnapshot, state: &FinanceState) -> 
 /// Clears a selection whose bank is no longer listed in [f]. An open chart
 /// view of that bank returns to the bank list.
 fn forget_removed_selection(state: &mut FinanceState, f: &FinanceScreenSnapshot) {
-    if state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id)) {
+    if state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id && b.is_checking == state.selected_checking)) {
         state.selected = None;
+        state.selected_checking = false;
         state.last_row_click = None;
         if state.tab == FinanceTab::Charts {
             state.tab = FinanceTab::Banks;
@@ -359,9 +376,9 @@ fn overview_lines(f: &FinanceScreenSnapshot) -> Vec<String> {
     let loan = f.avg_loan_rate.map(fmt_rate).unwrap_or_else(|| "-".into());
     vec![
         format!("Total coin: {}", fmt_coin(f.total_coin)),
-        format!("Cash on hand (total coin less savings deposit claims): {}", fmt_coin(f.cash_on_hand)),
+        format!("Cash on hand (total coin less deposit claims): {}", fmt_coin(f.cash_on_hand)),
         format!("Savings deposits: {}", fmt_coin(f.savings_deposits)),
-        format!("Checking deposits: {} (no checking banks yet)", fmt_coin(f.checking_deposits)),
+        format!("Checking deposits: {}", fmt_coin(f.checking_deposits)),
         format!("Outstanding fiduciary credit created by banks: {}", fmt_coin(f.fiduciary_created)),
         format!("Fiduciary coin created today: {}    destroyed today: {}", fmt_coin(f.fiduciary_created_today), fmt_coin(f.fiduciary_destroyed_today)),
         format!("Total loans: {}", fmt_coin(f.total_loans)),
@@ -420,6 +437,9 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
             let name = status.map(BankStatus::label).unwrap_or("All");
             button(bar, &format!("{name} ({count})"), UiAction::FinanceStatus(i), state.status == status);
         }
+        button(bar, "All types", UiAction::FinanceKind(0), state.kind_filter == 0);
+        button(bar, "Savings", UiAction::FinanceKind(1), state.kind_filter == 1);
+        button(bar, "Checking", UiAction::FinanceKind(2), state.kind_filter == 2);
         button(bar, "Clear", UiAction::FinanceClear, false);
         bar.spawn(label(format!("{} of {} banks", rows.len(), f.banks.len()), 12.0, MUTED));
     });
@@ -441,11 +461,11 @@ fn spawn_bank_list(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, stat
                     }
                 });
             for (i, row) in rows.iter().enumerate() {
-                let selected = selected_bank(f, state).is_some_and(|s| s.firm == row.firm);
+                let selected = selected_bank(f, state).is_some_and(|s| s.firm == row.firm && s.is_checking == row.is_checking);
                 table
                     .spawn((
                         Button,
-                        UiAction::FinanceSelect(row.firm),
+                        UiAction::FinanceSelect(row.firm, row.is_checking),
                         Node {
                             align_items: AlignItems::Stretch,
                             padding: UiRect::vertical(px(3)),
@@ -661,7 +681,7 @@ struct RenderedChart {
 /// rendered charts, or an empty list when no bank is selected.
 fn render_chart_images(f: &FinanceScreenSnapshot, state: &FinanceState, images: &mut Assets<Image>) -> Vec<RenderedChart> {
     let Some(bank) = selected_bank(f, state) else { return Vec::new() };
-    let series = f.bank_history.series(bank.firm);
+    let series = f.bank_history.series_for(bank.firm, bank.is_checking);
     let charts: [(&str, Vec<Series>, bool); 4] = [
         (
             "Cash, deposits, loans, and cash available for lending",
@@ -707,8 +727,8 @@ fn cached_chart_images(
     commands: u64,
 ) -> Vec<RenderedChart> {
     let Some(bank) = selected_bank(f, state) else { return Vec::new() };
-    let samples = f.bank_history.series(bank.firm).len();
-    let key = ChartCacheKey { bank: bank.firm, day, commands, samples };
+    let samples = f.bank_history.series_for(bank.firm, bank.is_checking).len();
+    let key = ChartCacheKey { bank: bank.firm, is_checking: bank.is_checking, day, commands, samples };
     if let Some((cached, charts)) = mem.charts.as_ref()
         && *cached == key
     {
@@ -729,7 +749,7 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
         p.spawn(label("No savings bank to chart.", 13.0, MUTED));
         return;
     };
-    let series = f.bank_history.series(bank.firm);
+    let series = f.bank_history.series_for(bank.firm, bank.is_checking);
     p.spawn(label(format!("{} — account charts", bank.name), 18.0, INK));
     let span = match (series.first(), series.last()) {
         (Some(a), Some(b)) => format!("Days {} to {}, {} recorded days (at most 200 kept).", a.day, b.day, series.len()),
@@ -788,7 +808,8 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
     }
         });
     let empty = crate::finance_bank_data::RecentBankAccounts::default();
-    crate::finance_recent::spawn_tables(p, &bank.name, f.recent_accounts.get(&bank.firm).unwrap_or(&empty), &recent, 0);
+    let accounts = if bank.is_checking { &f.recent_checking_accounts } else { &f.recent_accounts };
+    crate::finance_recent::spawn_tables(p, &bank.name, accounts.get(&bank.firm).unwrap_or(&empty), &recent, 0);
     spawn_controls(p, f, state);
 }
 
@@ -847,7 +868,7 @@ fn cached_market_charts(
     commands: u64,
 ) -> Vec<RenderedChart> {
     let samples = f.bank_history.market_series().len();
-    let key = ChartCacheKey { bank: usize::MAX, day, commands, samples };
+    let key = ChartCacheKey { bank: usize::MAX, is_checking: false, day, commands, samples };
     if let Some((cached, charts)) = mem.market_charts.as_ref()
         && *cached == key
     {
@@ -861,7 +882,7 @@ fn cached_market_charts(
 fn spawn_market_charts(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, charts: Vec<RenderedChart>) {
     let series = f.bank_history.market_series();
     p.spawn(label("Market-wide charts", 16.0, INK));
-    p.spawn(label("Totals across every savings bank, over the kept history of at most 200 days.", 12.0, MUTED));
+    p.spawn(label("Totals across every bank, over the kept history of at most 200 days.", 12.0, MUTED));
     p.spawn(chart_grid(charts.len()))
         .with_children(|grid| {
             let chart_count = charts.len();
@@ -1054,7 +1075,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
         return;
     }
     let Some(f) = ui.snapshot.finance.as_ref() else { return };
-    if ui.state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id)) {
+    if ui.state.selected.is_some_and(|id| !f.banks.iter().any(|b| b.firm == id && b.is_checking == ui.state.selected_checking)) {
         forget_removed_selection(&mut ui.state, f);
         mem.charts = None;
     }
@@ -1063,7 +1084,7 @@ pub fn refresh_finance(mut commands: Commands, mut ui: FinanceUi, mut mem: ResMu
         day: ui.snapshot.day,
         commands: ui.snapshot.commands_applied,
         banks: f.banks.len(),
-        view: (s.tab, s.search.clone(), s.search_focus, s.status, s.sort_col, s.sort_desc, s.selected),
+        view: (s.tab, s.search.clone(), s.search_focus, s.status, s.kind_filter, s.sort_col, s.sort_desc, s.selected.map(|id| (id, s.selected_checking))),
         recent_sort: ui.recent.sort,
     };
     if mem.drawn.as_ref() == Some(&key) {
@@ -1139,9 +1160,11 @@ fn view_copy(s: &FinanceState) -> FinanceState {
         search: s.search.clone(),
         search_focus: s.search_focus,
         status: s.status,
+        kind_filter: s.kind_filter,
         sort_col: s.sort_col,
         sort_desc: s.sort_desc,
         selected: s.selected,
+        selected_checking: s.selected_checking,
         last_row_click: s.last_row_click,
     }
 }
@@ -1531,6 +1554,33 @@ mod tests {
         assert_eq!(bounds.0, 0.0);
         assert!(bounds.1 >= 40.0);
     }
+
+    /// # Bank List Type Filter And Type Sort
+    ///
+    /// Checks filtering between savings and checking banks and sorting by type.
+    #[test]
+    fn bank_list_type_filter_and_type_sort() {
+        let mut s_row = row(1, "Alpha Savings Bank", "Alpha (#1)", 25.0, BankStatus::Healthy);
+        s_row.bank_type = "Savings".into();
+        s_row.is_checking = false;
+        let mut c_row = row(2, "Beta Checking Bank", "Beta (#2)", 40.0, BankStatus::Healthy);
+        c_row.bank_type = "Checking".into();
+        c_row.is_checking = true;
+        let rows = vec![s_row, c_row];
+        let mut state = FinanceState::default();
+        assert_eq!(visible_banks(&rows, &state).len(), 2);
+        state.kind_filter = 2;
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2]);
+        state.kind_filter = 1;
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [1]);
+        state.kind_filter = 0;
+        state.search = "checking".into();
+        let ids: Vec<usize> = visible_banks(&rows, &state).iter().map(|r| r.firm).collect();
+        assert_eq!(ids, [2]);
+    }
+
     /// # Plot Height Fills Available Space
     ///
     /// Checks that chart plots grow with the available panel height, keep
@@ -1668,5 +1718,206 @@ mod closed_bank_tests {
             assert_eq!(stale.selected, None);
             assert_eq!(stale.tab, FinanceTab::Banks);
         }
+    }
+}
+
+#[cfg(test)]
+mod closed_checking_bank_tests {
+    use super::*;
+    use crate::finance_data::FinanceHistory;
+    use simpler_economy::game::actor::Actor;
+    use simpler_economy::game::econ_module::{Bank, CheckingBank, EconomicModule, Loan, ProductionLine, CLOSED_BANK_GRACE_DAYS};
+    use simpler_economy::game::firm::Firm;
+
+    /// # Closed Banks Expire From Finance
+    ///
+    /// Hosted, dropped and liquidated banks remain visible as empty closed
+    /// rows for 30 days. Market charts stop adding them after closure while
+    /// keeping earlier days, and a removed selected bank closes its chart view.
+    #[test]
+    fn closed_checking_banks_expire_after_thirty_days_and_clear_chart_selection() {
+        for mode in 0..3 {
+            let mut state = crate::scenario::load_example(0).expect("load example");
+            let coin = state.market.principal().expect("coin");
+            let depositor = *state.actors.pops.keys().next().expect("pop");
+            state.actors.firms.clear();
+            state.market.player_banking.preferred_bank = None;
+            for (id, cash) in [(9001usize, 100.0), (9002, 30.0)] {
+                let mut f = Firm::new(id, format!("Test {id}"));
+                f.receive_good(coin, cash);
+                f.econ_modules.push(EconomicModule::CheckingBank(CheckingBank::new()));
+                if mode < 2 {
+                    f.add_production_line(ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+                }
+                state.actors.firms.insert(id, f);
+            }
+            let start = state.turn;
+            let mut history = FinanceHistory::default();
+            history.record(&state);
+            assert_eq!(history.screen(&state).bank_history.market_series().last().unwrap().cash, 130.0);
+
+            state.turn = start + 1;
+            let closed = state.turn;
+            {
+                let b = state.actors.firms.get_mut(&9001).unwrap().checking_bank_mut().unwrap();
+                b.deposits.insert(Actor::Pop(depositor), 10.0);
+                b.closing = true;
+                b.enabled = false;
+                b.drop_requested = mode == 1;
+            }
+            simpler_economy::game::econ_module::run_bank_closure(
+                &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+            );
+            // Simulate removal of a dedicated firm by liquidation.
+            if mode == 2 {
+                assert!(state.actors.firms[&9001].is_dead());
+                state.actors.firms.remove(&9001);
+            }
+            let same_day = history.screen(&state);
+            let same = same_day.banks.iter().find(|b| b.firm == 9001);
+            if mode < 2 {
+                assert_eq!(same.expect("same-day closed row").condition, BankStatus::Closed);
+                assert_eq!(same.unwrap().cash, 0.0);
+            }
+
+            history.record(&state);
+            let screen = history.screen(&state);
+            let row = screen.banks.iter().find(|b| b.firm == 9001).expect("closed bank listed");
+            assert_eq!(row.condition, BankStatus::Closed);
+            assert_eq!((row.cash, row.deposits, row.loans, row.loan_count), (0.0, 0.0, 0.0, 0));
+            let market = screen.bank_history.market_series();
+            assert_eq!(market[0].cash, 130.0, "earlier market history is kept");
+            assert_eq!(market.last().unwrap().cash, 30.0, "closed bank no longer counts");
+
+            let mut ui = FinanceState::default();
+            ui.selected = Some(9001);
+            ui.selected_checking = true;
+            ui.tab = FinanceTab::Charts;
+            forget_removed_selection(&mut ui, &screen);
+            assert_eq!(ui.selected, Some(9001), "closed bank can still be viewed during grace");
+
+            state.turn = closed + CLOSED_BANK_GRACE_DAYS - 1;
+            history.record(&state);
+            assert!(history.screen(&state).banks.iter().any(|b| b.firm == 9001));
+
+            // Removing the list entry does not depend on a new daily capture.
+            state.turn = closed + CLOSED_BANK_GRACE_DAYS;
+            if mode == 0 {
+                simpler_economy::game::econ_module::run_bank_closure(
+                    &state.market, state.turn, &state.factuals, &mut state.actors.pops,
+                    &mut state.actors.firms, &mut state.actors.institutions, &mut state.actors.nations,
+                );
+                assert!(state.actors.firms[&9001].checking_bank().is_none());
+            }
+            history.record(&state);
+            let screen = history.screen(&state);
+            assert!(!screen.banks.iter().any(|b| b.firm == 9001));
+            assert!(!screen.recent_checking_accounts.contains_key(&9001));
+            assert!(screen.banks.iter().any(|b| b.firm == 9002));
+            let market = screen.bank_history.market_series();
+            assert_eq!(market[0].cash, 130.0);
+            assert_eq!(market.last().unwrap().cash, 30.0);
+            assert_eq!(market.last().unwrap().closed_banks, 0);
+
+            forget_removed_selection(&mut ui, &screen);
+            assert_eq!(ui.selected, None);
+            assert_eq!(ui.tab, FinanceTab::Banks);
+
+            // Even a stale selection renders without panicking, with or without other banks.
+            let mut stale = FinanceState::default();
+            stale.selected = Some(9001);
+            stale.selected_checking = true;
+            stale.tab = FinanceTab::Charts;
+            let mut images = Assets::<Image>::default();
+            assert_eq!(selected_bank(&screen, &stale).unwrap().firm, 9002);
+            let _ = render_chart_images(&screen, &stale, &mut images);
+            state.actors.firms.clear();
+            state.turn += 1;
+            history.record(&state);
+            state.turn += CLOSED_BANK_GRACE_DAYS;
+            history.record(&state);
+            let empty = history.screen(&state);
+            assert!(empty.banks.is_empty());
+            assert!(render_chart_images(&empty, &stale, &mut images).is_empty());
+            forget_removed_selection(&mut stale, &empty);
+            assert_eq!(stale.selected, None);
+            assert_eq!(stale.tab, FinanceTab::Banks);
+        }
+    }
+
+    /// # Checking View Shows Its Own Recent Accounts
+    ///
+    /// A firm with both bank kinds shows only the checking bank's recent
+    /// loans and deposits when that checking bank is selected.
+    #[test]
+    fn checking_view_uses_separate_recent_accounts() {
+        let mut state = crate::scenario::load_example(0).expect("load example");
+        let coin = state.market.principal().expect("coin");
+        let depositor = *state.actors.pops.keys().next().expect("pop");
+        state.actors.firms.clear();
+        let mut f = Firm::new(9100, "Dual".into());
+        f.receive_good(coin, 300.0);
+        let mut savings = Bank::new();
+        savings.deposits.insert(Actor::Pop(depositor), 70.0);
+        f.econ_modules.push(EconomicModule::Bank(savings));
+        f.econ_modules.push(EconomicModule::CheckingBank(CheckingBank::new()));
+        f.add_production_line(ProductionLine { process: 4, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        state.actors.firms.insert(9100, f);
+        let mut history = FinanceHistory::default();
+        history.record(&state);
+
+        state.turn += 1;
+        {
+            let cb = state.actors.firms.get_mut(&9100).unwrap().checking_bank_mut().unwrap();
+            cb.deposits.insert(Actor::Pop(depositor), 20.0);
+            cb.loans.push(Loan::new(Actor::Pop(depositor), 12.0, 0.001, 30));
+            let mut old = Loan::new(Actor::Pop(depositor), 9.0, 0.001, 90);
+            old.age = crate::finance_bank_data::RECENT_DAYS as u32;
+            cb.loans.push(old);
+        }
+        history.record(&state);
+        let screen = history.screen(&state);
+        let mut ui = FinanceState::default();
+        ui.kind_filter = 2;
+        ui.selected = Some(9100);
+        ui.selected_checking = true;
+        ui.tab = FinanceTab::Charts;
+        let selected = selected_bank(&screen, &ui).unwrap();
+        assert!(selected.is_checking);
+        let visible = visible_banks(&screen.banks, &ui);
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].is_checking);
+        let recent = &screen.recent_checking_accounts[&9100];
+        assert_eq!(recent.loans.len(), 1);
+        assert_eq!(recent.loans[0].amount, 12.0);
+        assert_eq!(recent.deposits.len(), 1);
+        assert_eq!(recent.deposits[0].amount, 20.0);
+        assert_eq!(screen.recent_accounts[&9100].deposits[0].amount, 70.0);
+        assert!(screen.bank_history.series_for(9100, true).iter().all(|d| d.is_checking));
+        let mut images = Assets::<Image>::default();
+        assert!(!render_chart_images(&screen, &ui, &mut images).is_empty());
+
+        // Dropping the checking bank leaves a closed checking row beside the savings bank.
+        state.turn += 1;
+        {
+            let f = state.actors.firms.get_mut(&9100).unwrap();
+            f.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+        }
+        history.record(&state);
+        let screen = history.screen(&state);
+        let closed = screen.banks.iter().find(|b| b.firm == 9100 && b.is_checking).expect("closed checking row");
+        assert_eq!(closed.condition, BankStatus::Closed);
+        assert_eq!(closed.cash, 0.0);
+        assert_eq!(closed.bank_type, simpler_economy::game::econ_module::EconomicModuleKind::CheckingBank.name());
+
+        state.turn += CLOSED_BANK_GRACE_DAYS;
+        history.record(&state);
+        let screen = history.screen(&state);
+        assert!(!screen.banks.iter().any(|b| b.firm == 9100 && b.is_checking));
+        assert!(screen.banks.iter().any(|b| b.firm == 9100 && !b.is_checking));
+        forget_removed_selection(&mut ui, &screen);
+        assert_eq!(ui.selected, None);
+        assert_eq!(ui.tab, FinanceTab::Banks);
     }
 }

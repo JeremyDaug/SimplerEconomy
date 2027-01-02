@@ -117,6 +117,14 @@ pub struct FinanceConfig {
     pub drop_tiny_upkeep_ratio: f64,
     /// Multiplier applied to loan sale prices after the first sale window.
     pub closing_deeper_discount_ratio: f64,
+    /// Share of liquid wealth pops and firms target in checking before any finance tech adds to it.
+    pub checking_target_base: f64,
+    /// Share of liquid wealth added to the checking target for each known banking or finance tech.
+    pub checking_target_per_tech: f64,
+    /// Highest share of liquid wealth pops and firms target in checking.
+    pub checking_target_cap: f64,
+    /// Allowed deviation from the checking target, as a share of liquid wealth, before rebalancing.
+    pub checking_target_hysteresis: f64,
 }
 
 impl Default for FinanceConfig {
@@ -149,11 +157,43 @@ impl Default for FinanceConfig {
             drop_tiny_days: FINANCE_DROP_TINY_DAYS,
             drop_tiny_upkeep_ratio: FINANCE_DROP_TINY_UPKEEP_RATIO,
             closing_deeper_discount_ratio: FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO,
+            checking_target_base: 0.10,
+            checking_target_per_tech: 0.05,
+            checking_target_cap: 0.50,
+            checking_target_hysteresis: 0.025,
         }
     }
 }
 
 impl FinanceConfig {
+    /// # Checking Target Share
+    ///
+    /// Takes the number of banking and finance techs known to an actor's
+    /// society and the actor. Returns the base checking share plus the
+    /// per-tech step for each tech, limited to the cap and to 0..=1.
+    pub fn checking_target_share(&self, tech_count: usize) -> f64 {
+        let cap = self.checking_target_cap.clamp(0.0, 1.0);
+        (self.checking_target_base + self.checking_target_per_tech * tech_count as f64).clamp(0.0, cap)
+    }
+
+    /// # Checking Adjustment
+    ///
+    /// Takes an actor's liquid wealth, its checking balance, and its target
+    /// share. Returns zero while the checking balance is within the
+    /// hysteresis band; otherwise returns the amount needed to reach the
+    /// target, positive for a deposit and negative for a withdrawal.
+    pub fn checking_adjustment(&self, liquid: f64, checking: f64, target: f64) -> f64 {
+        if !(liquid.is_finite() && liquid > 0.0) {
+            return 0.0;
+        }
+        let diff = liquid * target - checking;
+        if diff.abs() <= liquid * self.checking_target_hysteresis {
+            0.0
+        } else {
+            diff
+        }
+    }
+
     /// # Validate
     ///
     /// Checks finance tunables. Days must be at least 1, history at most 200,
@@ -193,10 +233,17 @@ impl FinanceConfig {
             ("finance.defaulted_loan_sale_ratio", self.defaulted_loan_sale_ratio),
             ("finance.book_transfer_aggression", self.book_transfer_aggression),
             ("finance.troubled_arrears_ratio", self.troubled_arrears_ratio),
+            ("finance.checking_target_base", self.checking_target_base),
+            ("finance.checking_target_per_tech", self.checking_target_per_tech),
+            ("finance.checking_target_cap", self.checking_target_cap),
+            ("finance.checking_target_hysteresis", self.checking_target_hysteresis),
         ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 problems.push(format!("{name} must be in 0..=1"));
             }
+        }
+        if self.checking_target_base > self.checking_target_cap {
+            problems.push("finance.checking_target_base must not exceed finance.checking_target_cap".into());
         }
         for (name, val) in [
             ("finance.adoption_demand_weight", self.adoption_demand_weight),

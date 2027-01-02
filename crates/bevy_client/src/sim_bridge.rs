@@ -1592,6 +1592,11 @@ impl SimSnapshot {
         {
             screen.recent_bank_accounts = self.finance_history.bank_accounts(state, screen.firm_id);
         }
+        if let Some(screen) = self.firm_screen.as_mut()
+            && state.actors.firms.get(&screen.firm_id).and_then(|f| f.checking_bank()).is_some()
+        {
+            screen.recent_checking_accounts = self.finance_history.checking_bank_accounts(state, screen.firm_id);
+        }
     }
 
     /// # Attach Tech Details

@@ -454,6 +454,13 @@ fn write_econ_module(out: &mut String, module: &EconomicModule) {
                 b.foreign, b.idle_days, b.idle_limit, f(b.imported), f(b.exported)
             );
         }
+        EconomicModule::CheckingBank(cb) => {
+            let _ = writeln!(out, "[[firms.econ_modules]]\nkind = \"checking_bank\"");
+            let _ = writeln!(out, "loan_rate = {}\ntransfer_fee = {}\naccount_fee = {}", f(cb.loan_rate), f(cb.transfer_fee), f(cb.account_fee));
+            let _ = writeln!(out, "fiduciary_enabled = {}", cb.fiduciary_enabled);
+            let _ = writeln!(out, "deposits = {}", actor_amounts(&cb.deposits));
+            let _ = writeln!(out);
+        }
         EconomicModule::Bank(b) => {
             let _ = writeln!(out, "[[firms.econ_modules]]\nkind = \"bank\"");
             let _ = writeln!(out, "deposit_rate = {}\nloan_rate = {}\nreserve_ratio = {}", f(b.deposit_rate), f(b.loan_rate), f(b.reserve_ratio));

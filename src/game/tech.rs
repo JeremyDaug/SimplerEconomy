@@ -331,6 +331,20 @@ impl Technology {
         }
     }
 
+    /// # Get Features
+    ///
+    /// Returns the feature keys this technology unlocks.
+    pub fn get_features(&self) -> &[String] {
+        &self.features
+    }
+
+    /// # Get Id
+    ///
+    /// Returns this technology's id.
+    pub fn get_id(&self) -> usize {
+        self.id
+    }
+
     /// # Shares Category
     ///
     /// Whether any of `categories` is one of [`Self::categories`]. Tags

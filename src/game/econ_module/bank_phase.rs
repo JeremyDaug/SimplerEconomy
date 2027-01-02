@@ -934,6 +934,9 @@ fn bank_day(
         }
     }
 
+    // Checking banks: settlement, on-demand deposits, non-fiduciary lending.
+    super::checking_phase::run_checking_phase(market, factuals, pops, firms);
+
     // -----------------------------------------------------------------------
     // 6. Rate adjustment and streak updates
     // -----------------------------------------------------------------------

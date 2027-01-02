@@ -23,6 +23,7 @@ pub struct FinanceDay {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FinanceBankRow {
     pub firm: usize,
+    pub is_checking: bool,
     pub name: String,
     pub bank_type: String,
     pub fiduciary: String,
@@ -51,9 +52,11 @@ pub struct FinanceBankRow {
 pub struct FinanceAccounts {
     pub pop_cash: Option<f64>,
     pub pop_savings: f64,
+    pub pop_checking: f64,
     pub pop_loans: f64,
     pub firm_cash: Option<f64>,
     pub firm_savings: f64,
+    pub firm_checking: f64,
     pub firm_loans: f64,
 }
 
@@ -80,12 +83,16 @@ pub struct FinanceScreenSnapshot {
     pub manual: bool,
     /// Savings bank the player chose, if any.
     pub preferred_bank: Option<usize>,
+    /// Checking bank the player chose, if any.
+    pub preferred_checking_bank: Option<usize>,
     /// Shared daily history of every bank, for the selected bank's charts.
     pub bank_history: crate::finance_bank_data::BankHistory,
     /// Loans originated in the history window, newest first.
     pub recent_loans: Vec<crate::finance_bank_data::LoanRecord>,
     /// Recent loans and deposits by bank, for the per-bank chart view.
     pub recent_accounts: BTreeMap<usize, crate::finance_bank_data::RecentBankAccounts>,
+    /// Recent loans and deposits of each checking bank, by firm id.
+    pub recent_checking_accounts: BTreeMap<usize, crate::finance_bank_data::RecentBankAccounts>,
 }
 
 /// Bounded daily finance history.
@@ -136,6 +143,13 @@ impl FinanceHistory {
         self.banks.recent_accounts(state, firm)
     }
 
+    /// # Checking Bank Accounts
+    ///
+    /// Returns the recent loans and deposits of firm [firm]'s checking bank.
+    pub fn checking_bank_accounts(&self, state: &PlayState, firm: usize) -> crate::finance_bank_data::RecentBankAccounts {
+        self.banks.recent_accounts_for(state, firm, true)
+    }
+
     /// # Last Day
     ///
     /// Returns the latest day recorded, or None before the first record.
@@ -150,18 +164,21 @@ impl FinanceHistory {
         let mut snap = build(state);
         snap.history = Arc::new(self.days.iter().cloned().collect());
         // Banks closed within the grace period remain visible as closed rows.
-        let mut live: std::collections::BTreeSet<usize> = snap.banks.iter().map(|b| b.firm).collect();
+        let mut live: std::collections::BTreeSet<(usize, bool)> = snap.banks.iter().map(|b| (b.firm, b.is_checking)).collect();
         // Expired closed banks still attached must not reappear from history.
         for firm in state.actors.firms.values() {
             if firm.bank().is_some_and(|b| b.is_closed()) {
-                live.insert(firm.id);
+                live.insert((firm.id, false));
+            }
+            if firm.checking_bank().is_some_and(|cb| cb.is_closed()) {
+                live.insert((firm.id, true));
             }
         }
-        for (&id, k) in self.banks.known() {
-            if live.contains(&id) {
+        for (&id, k) in self.banks.known().iter().chain(self.banks.known_checking().iter()) {
+            if live.contains(&(id, k.is_checking)) {
                 continue;
             }
-            let (closed_day, last, age) = k.closed.unwrap_or((state.turn, crate::finance_bank_data::BankDaySample { firm: id, day: state.turn, ..Default::default() }, 0));
+            let (closed_day, last, age) = k.closed.unwrap_or((state.turn, crate::finance_bank_data::BankDaySample { firm: id, is_checking: k.is_checking, day: state.turn, ..Default::default() }, 0));
             if !crate::finance_bank_data::closed_bank_visible(closed_day, state.turn) {
                 continue;
             }
@@ -169,11 +186,13 @@ impl FinanceHistory {
                 Some(f) if !f.is_dead() => "bank module removed",
                 _ => "host firm closed",
             };
+            let kind = if k.is_checking { EconomicModuleKind::CheckingBank } else { EconomicModuleKind::Bank };
             snap.banks.push(FinanceBankRow {
                 firm: id,
+                is_checking: k.is_checking,
                 name: k.name.clone(),
                 host: k.host.clone(),
-                bank_type: EconomicModuleKind::Bank.name().to_string(),
+                bank_type: kind.name().to_string(),
                 fiduciary: "Off".into(),
                 deposit_rate: last.deposit_rate,
                 loan_rate: last.loan_rate,
@@ -190,9 +209,10 @@ impl FinanceHistory {
                 ..Default::default()
             });
         }
-        snap.banks.sort_by_key(|b| b.firm);
+        snap.banks.sort_by_key(|b| (b.firm, b.is_checking));
         snap.recent_loans = self.banks.recent_loans();
-        snap.recent_accounts = snap.banks.iter().map(|b| (b.firm, self.banks.recent_accounts(state, b.firm))).collect();
+        snap.recent_accounts = snap.banks.iter().filter(|b| !b.is_checking).map(|b| (b.firm, self.banks.recent_accounts(state, b.firm))).collect();
+        snap.recent_checking_accounts = snap.banks.iter().filter(|b| b.is_checking).map(|b| (b.firm, self.banks.recent_accounts_for(state, b.firm, true))).collect();
         snap.bank_history = self.banks.clone();
         snap
     }
@@ -227,6 +247,9 @@ fn totals(state: &PlayState) -> (f64, f64, f64) {
             deposits += bank.total_deposits();
             loans += bank.total_loans();
         }
+        if let Some(cb) = firm.checking_bank() {
+            loans += cb.total_loans();
+        }
     }
     (total_coin, deposits, loans)
 }
@@ -242,6 +265,82 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
     let mut loan_weighted = 0.0;
     let mut arrears_principal = 0.0;
     let mut loan_defaults = 0.0;
+    let mut checking_deposits = 0.0;
+    let mut cb_firms: Vec<_> = state.actors.firms.values().filter(|f| f.checking_bank().is_some() && (!f.is_dead() || f.checking_bank().is_some_and(|cb| cb.closing || !cb.closure_note.is_empty()))).collect();
+    cb_firms.sort_by_key(|f| f.id);
+    for firm in cb_firms {
+        let Some(cb) = firm.checking_bank() else { continue };
+        if cb.is_closed() {
+            let closed = cb.closed_on.unwrap_or(state.turn).min(state.turn);
+            if crate::finance_bank_data::closed_bank_visible(closed, state.turn) {
+                let note = if cb.closure_note.is_empty() { "bank closed".to_string() } else { cb.closure_note.clone() };
+                let (name, host) = crate::finance_bank_data::checking_bank_names(firm);
+                banks.push(FinanceBankRow {
+                    firm: firm.id,
+                    is_checking: true,
+                    name,
+                    bank_type: EconomicModuleKind::CheckingBank.name().to_string(),
+                    fiduciary: "Off".into(),
+                    deposit_rate: cb.get_deposit_rate(),
+                    loan_rate: cb.loan_rate,
+                    status: format!("Closed: {note}"),
+                    host,
+                    condition: crate::finance_bank_data::BankStatus::Closed,
+                    reasons: vec![format!("{note} (day {closed})")],
+                    required_ratio: 1.0,
+                    age: cb.age_days,
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        let cash = coin.map(|c| firm.holding(c)).unwrap_or(0.0);
+        let deposits = cb.total_deposits();
+        let loans = cb.total_loans();
+        if !firm.is_dead() {
+            checking_deposits += deposits;
+        }
+        loan_weighted += cb.loan_rate * loans;
+        arrears_principal += cb.arrears_share() * loans;
+        loan_defaults += cb.stats.defaults;
+        let reserve_ratio = if deposits > 0.0 { cash / deposits } else { 0.0 };
+        let reasons = crate::finance_bank_data::checking_trouble_reasons(cb, cash, state.factuals.config.finance.troubled_arrears_ratio);
+        let (condition, status) = if cb.closing {
+            (crate::finance_bank_data::BankStatus::Closing, format!("Closing (day {})", cb.closing_days))
+        } else if !cb.enabled && !cb.has_unsettled_obligations() {
+            (crate::finance_bank_data::BankStatus::Closed, if cb.closure_note.is_empty() { "Closed".into() } else { cb.closure_note.clone() })
+        } else if !reasons.is_empty() {
+            (crate::finance_bank_data::BankStatus::Troubled, format!("Troubled: {}", reasons.join(", ")))
+        } else {
+            (crate::finance_bank_data::BankStatus::Healthy, "Healthy".into())
+        };
+        let (name, host) = crate::finance_bank_data::checking_bank_names(firm);
+        let sample = crate::finance_bank_data::sample_checking_bank(state, firm, cb);
+        banks.push(FinanceBankRow {
+            firm: firm.id,
+            is_checking: true,
+            name,
+            bank_type: EconomicModuleKind::CheckingBank.name().to_string(),
+            fiduciary: "Off".into(),
+            deposit_rate: 0.0,
+            loan_rate: cb.loan_rate,
+            reserve_ratio,
+            cash,
+            deposits,
+            loans,
+            arrears_share: cb.arrears_share(),
+            fulfillment: cb.clerical_fulfillment,
+            status,
+            host,
+            condition,
+            reasons,
+            required_ratio: 1.0,
+            age: cb.age_days,
+            player_deposits: sample.player_deposits,
+            player_loans: sample.player_loans,
+            loan_count: cb.loans.len() as u32,
+        });
+    }
     let mut firms: Vec<_> = state.actors.firms.values().filter(|f| f.bank().is_some() && (!f.is_dead() || f.bank().is_some_and(|b| b.closing || !b.closure_note.is_empty()))).collect();
     firms.sort_by_key(|f| f.id);
     for firm in firms {
@@ -283,6 +382,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         let player_loans = bank_sample.player_loans;
         banks.push(FinanceBankRow {
             firm: firm.id,
+            is_checking: false,
             name: crate::finance_bank_data::bank_names(firm).0,
             bank_type: EconomicModuleKind::Bank.name().to_string(),
             fiduciary: "Off".into(),
@@ -333,9 +433,9 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
     FinanceScreenSnapshot {
         day: state.turn,
         total_coin,
-        cash_on_hand: (total_coin - savings_deposits).max(0.0),
+        cash_on_hand: (total_coin - savings_deposits - checking_deposits).max(0.0),
         savings_deposits,
-        checking_deposits: 0.0,
+        checking_deposits,
         fiduciary_created: 0.0,
         fiduciary_created_today: 0.0,
         fiduciary_destroyed_today: 0.0,
@@ -351,7 +451,9 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         bank_history: Default::default(),
         recent_loans: Vec::new(),
         recent_accounts: BTreeMap::new(),
+        recent_checking_accounts: BTreeMap::new(),
         preferred_bank: state.market.player_banking.preferred_bank,
+        preferred_checking_bank: state.market.player_banking.preferred_checking_bank,
     }
 }
 

@@ -177,6 +177,12 @@ enum BodySig {
         player_controlled: bool,
         rates_auto: bool,
     },
+    CheckingBankEditor {
+        firm_id: usize,
+        module_index: usize,
+        player_controlled: bool,
+        rates_auto: bool,
+    },
     ShareRegistryEditor {
         firm_id: usize,
         module_index: usize,
@@ -365,6 +371,8 @@ pub enum FirmUiAction {
     SetBorderBudgetShare(usize, f64),
     ToggleBorderGood(usize, Option<usize>),
     ToggleBankEnabled(usize),
+    ToggleCheckingAuto(usize),
+    ToggleCheckingEnabled(usize),
     AdjustBankDepositRate(usize, f64),
     AdjustBankLoanRate(usize, f64),
     /// Focus the numeric rate box. The bool is true for the loan rate.
@@ -677,8 +685,16 @@ fn bank_btn(p: &mut ChildSpawnerCommands, dev: bool, text: &str, action: FirmUiA
 /// Spawns the bank rates and reserves card, styled as a debug panel when
 /// [dev] is true.
 fn bank_control_card(p: &mut ChildSpawnerCommands, dev: bool, body: impl FnOnce(&mut ChildSpawnerCommands)) {
+    bank_control_card_titled(p, dev, "Bank Rates & Reserves", body);
+}
+
+/// # Bank Control Card Titled
+///
+/// Spawns a bank control card named [title], styled as a debug panel when
+/// [dev] is true.
+fn bank_control_card_titled(p: &mut ChildSpawnerCommands, dev: bool, title: &str, body: impl FnOnce(&mut ChildSpawnerCommands)) {
     if !dev {
-        card(p, "Bank Rates & Reserves", body);
+        card(p, title, body);
         return;
     }
     p.spawn((
@@ -697,7 +713,7 @@ fn bank_control_card(p: &mut ChildSpawnerCommands, dev: bool, body: impl FnOnce(
         BackgroundColor(hex(0xFFF0DF)),
     ))
     .with_children(|c| {
-        c.spawn(label("DEV — Bank Rates & Reserves", 15.0, DEV_INK));
+        c.spawn(label(format!("DEV — {title}"), 15.0, DEV_INK));
         body(c);
     });
 }
@@ -988,6 +1004,31 @@ pub fn on_firm_button(
                 }));
             }
         }
+        FirmUiAction::ToggleCheckingAuto(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBankRatesAuto {
+                    firm_id,
+                    module_index,
+                    auto: !cb.rates_auto,
+                }));
+            }
+        }
+        FirmUiAction::ToggleCheckingEnabled(module_index) => {
+            if let Some(ModuleDetailSnapshot::CheckingBank(cb)) =
+                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
+            {
+                sim.send(SimCommand::Player(PlayerAction::SetCheckingBank {
+                    firm_id,
+                    module_index,
+                    enabled: !cb.enabled,
+                    loan_rate: cb.loan_rate,
+                    transfer_fee: cb.transfer_fee,
+                    account_fee: cb.account_fee,
+                }));
+            }
+        }
         FirmUiAction::ToggleBankEnabled(module_index) => {
             if let Some(ModuleDetailSnapshot::Bank(b)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
@@ -1037,6 +1078,7 @@ pub fn on_firm_button(
         FirmUiAction::OpenFinanceBank => {
             finance.open_screen();
             finance.selected = Some(firm_id);
+            finance.selected_checking = false;
             finance.tab = crate::finance::FinanceTab::Charts;
             // A popped-out bank window stays open; Finance opens in the hub.
             if !state.detached {
@@ -1485,6 +1527,12 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
                 player_controlled: s.player_controlled,
                 rates_auto: b.rates_auto,
             },
+            Some(ModuleDetailSnapshot::CheckingBank(cb)) => BodySig::CheckingBankEditor {
+                firm_id: s.firm_id,
+                module_index: idx,
+                player_controlled: s.player_controlled,
+                rates_auto: cb.rates_auto,
+            },
             Some(ModuleDetailSnapshot::ShareRegistry(reg)) => BodySig::ShareRegistryEditor {
                 firm_id: s.firm_id,
                 module_index: idx,
@@ -1756,7 +1804,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                         });
                     row.spawn(Node { column_gap: px(6), ..default() }).with_children(|acts| {
                         btn(acts, "Edit", FirmUiAction::EditModule(m.module_index), 58.0, ACTIVE_BG);
-                        let dev_bank = !s.player_controlled && matches!(m.detail, ModuleDetailSnapshot::Bank(_));
+                        let dev_bank = !s.player_controlled && matches!(m.detail, ModuleDetailSnapshot::Bank(_) | ModuleDetailSnapshot::CheckingBank(_));
                         bank_btn(acts, dev_bank, if dev_bank { "DEV: Remove" } else { "Remove" }, FirmUiAction::RemoveModule(m.module_index), 72.0, PAPER_SHADE);
                     });
                 });
@@ -1795,6 +1843,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts:
                             EconomicModuleKind::DomesticMerchant => "Buy low and sell high locally.",
                             EconomicModuleKind::BorderMerchant => "Import & export across the border.",
                             EconomicModuleKind::Bank => "Accept deposits and originate loans.",
+                            EconomicModuleKind::CheckingBank => "On-demand checking accounts, instant transfers, and daily net settlement.",
                             EconomicModuleKind::ShareRegistry => "List shares on the exchange and manage public stage.",
                         };
                         box_node.spawn(label(desc, 12.0, MUTED));
@@ -1825,7 +1874,7 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
     })
     .with_children(|top| {
         btn(top, "<- Firm Home", FirmUiAction::SetTab(FirmTab::Home), 108.0, PAPER_SHADE);
-        let dev_bank = !s.player_controlled && matches!(find_module(s, module_index).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_)));
+        let dev_bank = !s.player_controlled && matches!(find_module(s, module_index).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_) | ModuleDetailSnapshot::CheckingBank(_)));
         bank_btn(top, dev_bank, if dev_bank { "DEV: Remove Module" } else { "Remove Module" }, FirmUiAction::RemoveModule(module_index), 120.0, PAPER_SHADE);
     });
 
@@ -2117,6 +2166,77 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
                 chart_note(c, ChartNote::ModuleHist);
             });
+        }
+        Some(ModuleDetailSnapshot::CheckingBank(cb)) => {
+            let dev = !s.player_controlled;
+            // Keep the card to its content height above the recent account tables.
+            p.spawn(Node { width: percent(100.0), flex_shrink: 0.0, ..default() }).with_children(|wrapper| {
+            bank_control_card_titled(wrapper, dev, "Checking Bank", |c| {
+                if dev {
+                    c.spawn(label("DEV — debug controls. This bank is not yours; normal players cannot manage it.", 13.0, DEV_INK));
+                }
+                c.spawn(label(
+                    format!(
+                        "Status: {}  |  Fiduciary credit: Off (comes in PR 4)  |  Fulfillment: {:.0}%",
+                        if cb.enabled { "Open" } else { "Closed" },
+                        cb.fulfillment * 100.0,
+                    ),
+                    13.0,
+                    INK,
+                ));
+                c.spawn(label(
+                    format!(
+                        "Checking deposits: {:.2} ({} accounts)  |  Loans: {:.2} ({} loans, {:.1}% arrears)",
+                        cb.total_deposits, cb.depositor_count, cb.total_loans, cb.loan_count, cb.arrears_share * 100.0,
+                    ),
+                    13.0,
+                    INK,
+                ));
+                c.spawn(label(
+                    format!(
+                        "Net settlement due: {:.2}  |  Interbank loans: {:.2}  |  Transfers today: {}  |  Loan rate: {:.3}%/d  |  Net: {:+.2}/d",
+                        cb.net_due, cb.interbank_due, cb.transfers_today, cb.loan_rate * 100.0, cb.day_net,
+                    ),
+                    13.0,
+                    MUTED,
+                ));
+                c.spawn(label(
+                    format!(
+                        "Checking interest: {:.3}%/d  |  Daily account fee: {:.3}% of balance",
+                        cb.deposit_rate * 100.0, cb.account_fee * 100.0,
+                    ),
+                    13.0,
+                    MUTED,
+                ));
+                if !cb.reasons.is_empty() {
+                    c.spawn(label(format!("Warnings: {}", cb.reasons.join(", ")), 12.0, TERRACOTTA));
+                }
+                c.spawn(Node { column_gap: px(8), margin: UiRect::top(px(6)), ..default() }).with_children(|row| {
+                    bank_btn(
+                        row,
+                        dev,
+                        if cb.rates_auto { "Rates: Auto" } else { "Rates: Manual" },
+                        FirmUiAction::ToggleCheckingAuto(module_index),
+                        120.0,
+                        PAPER_SHADE,
+                    );
+                    bank_btn(
+                        row,
+                        dev,
+                        if cb.enabled { "Pause new business" } else { "Reopen" },
+                        FirmUiAction::ToggleCheckingEnabled(module_index),
+                        140.0,
+                        PAPER_SHADE,
+                    );
+                    bank_btn(row, dev, "Remove checking bank", FirmUiAction::RemoveModule(module_index), 156.0, PAPER_SHADE);
+                });
+            });
+            });
+            p.spawn((
+                crate::finance_recent::FirmRecentTables,
+                crate::finance_recent::FirmCheckingRecentTables,
+                Node { width: percent(100.0), flex_direction: FlexDirection::Column, row_gap: px(5), flex_shrink: 0.0, ..default() },
+            ));
         }
         Some(ModuleDetailSnapshot::ShareRegistry(reg)) => {
             card(p, "Share Registry", |c| {
@@ -2912,7 +3032,7 @@ pub fn sync_player_firm(
                         crate::player_firm_data::ModuleDaySample::BorderMerchant { imported, exported, .. } => {
                             a.push(*imported); b.push(*exported);
                         }
-                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } | crate::player_firm_data::ModuleDaySample::CheckingBank { deposits, loans, .. } => {
                             a.push(*deposits); b.push(*loans);
                         }
                         crate::player_firm_data::ModuleDaySample::ShareRegistry { float_shares, upkeep, .. } => {
@@ -3012,7 +3132,7 @@ pub fn sync_player_firm(
                 _ => true,
             },
         };
-        let dev_bank = !s.player_controlled && matches!(*chip, FirmChip::ModuleEnabled(idx) if matches!(find_module(s, idx).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_))));
+        let dev_bank = !s.player_controlled && matches!(*chip, FirmChip::ModuleEnabled(idx) if matches!(find_module(s, idx).map(|m| &m.detail), Some(ModuleDetailSnapshot::Bank(_) | ModuleDetailSnapshot::CheckingBank(_))));
         bg.0 = hex(if dev_bank {
             if on { DEV_ACTIVE } else { DEV_BG }
         } else if on { ACTIVE_BG } else { CREAM });
@@ -3386,7 +3506,7 @@ pub fn sync_player_firm(
                                             a.push(*imported); b.push(*exported);
                                             names = ("imports", "exports");
                                         }
-                                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } | crate::player_firm_data::ModuleDaySample::CheckingBank { deposits, loans, .. } => {
                                             a.push(*deposits); b.push(*loans);
                                             names = ("deposits", "loans");
                                         }

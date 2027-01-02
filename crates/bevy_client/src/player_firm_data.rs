@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use simpler_economy::game::actor::Actor;
-use simpler_economy::game::econ_module::{
+use simpler_economy::game::econ_module::{CheckingBank, 
     is_storable, Bank, BorderMerchant, DomesticMerchant, EconomicModule, EconomicModuleKind, RegistryStage,
     ProductionLine, BANK_DEFAULT_RESERVE_RATIO, BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE,
     BANK_MIN_SPREAD,
@@ -113,6 +113,13 @@ pub enum PlayerAction {
     SetPlayerBankingMode { manual: bool },
     /// Choose the savings bank automatic deposits prefer.
     ChooseSavingsBank { bank_id: usize },
+    ChooseCheckingBank { bank_id: usize },
+    SetCheckingBank { firm_id: usize, module_index: usize, enabled: bool, loan_rate: f64, transfer_fee: f64, account_fee: f64 },
+    SetCheckingBankRatesAuto { firm_id: usize, module_index: usize, auto: bool },
+    PlayerCheckingDeposit { firm_actor: bool, bank_id: usize, share: f64 },
+    PlayerCheckingWithdraw { firm_actor: bool, bank_id: usize, share: f64 },
+    PlayerCheckingBorrow { firm_actor: bool, bank_id: usize, share: f64 },
+    PlayerCheckingRepay { firm_actor: bool, bank_id: usize, share: f64 },
     /// Deposit share of the player actor's coin at a savings bank.
     PlayerDeposit { firm_actor: bool, bank_id: usize, share: f64 },
     /// Withdraw share of the player actor's deposit at a savings bank.
@@ -177,6 +184,11 @@ pub enum ModuleDaySample {
         deposits: f64,
         loans: f64,
     },
+    CheckingBank {
+        index: usize,
+        deposits: f64,
+        loans: f64,
+    },
     ShareRegistry {
         index: usize,
         float_shares: f64,
@@ -191,6 +203,7 @@ impl ModuleDaySample {
             | Self::DomesticMerchant { index, .. }
             | Self::BorderMerchant { index, .. }
             | Self::Bank { index, .. }
+            | Self::CheckingBank { index, .. }
             | Self::ShareRegistry { index, .. } => *index,
         }
     }
@@ -210,7 +223,7 @@ impl ModuleDaySample {
             }
             Self::DomesticMerchant { holdings, .. } => holdings.max(0.0),
             Self::BorderMerchant { imported, exported, .. } => (imported + exported).max(0.0),
-            Self::Bank { loans, deposits, .. } => {
+            Self::Bank { loans, deposits, .. } | Self::CheckingBank { loans, deposits, .. } => {
                 if *deposits > 1e-9 { (loans / deposits).clamp(0.0, 1.0) } else { 0.0 }
             }
             Self::ShareRegistry { float_shares, .. } => float_shares.max(0.0),
@@ -331,6 +344,11 @@ fn capture_visual_day(state: &PlayState, firm_id: usize) -> FirmVisualDay {
                 index,
                 deposits: bk.total_deposits(),
                 loans: bk.total_loans(),
+            }),
+            EconomicModule::CheckingBank(cb) => modules.push(ModuleDaySample::CheckingBank {
+                index,
+                deposits: cb.total_deposits(),
+                loans: cb.total_loans(),
             }),
             EconomicModule::ShareRegistry(reg) => modules.push(ModuleDaySample::ShareRegistry {
                 index,
@@ -501,6 +519,33 @@ pub struct BorderMerchantSnapshot {
 }
 
 /// # Bank Module Snapshot
+/// # Checking Bank Module Snapshot
+///
+/// Read-only snapshot of a firm's checking bank module for the Player Firm card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckingBankModuleSnapshot {
+    pub deposit_rate: f64,
+    pub enabled: bool,
+    pub loan_rate: f64,
+    pub transfer_fee: f64,
+    pub account_fee: f64,
+    pub fiduciary_enabled: bool,
+    pub total_deposits: f64,
+    pub depositor_count: usize,
+    pub total_loans: f64,
+    pub loan_count: usize,
+    pub net_due: f64,
+    pub interbank_due: f64,
+    pub transfers_today: u32,
+    pub arrears_share: f64,
+    pub day_net: f64,
+    pub ema_profit: f64,
+    pub fulfillment: f64,
+    pub rates_auto: bool,
+    pub cash: f64,
+    pub reasons: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BankModuleSnapshot {
     pub enabled: bool,
@@ -552,6 +597,7 @@ pub enum ModuleDetailSnapshot {
     DomesticMerchant(DomMerchantSnapshot),
     BorderMerchant(BorderMerchantSnapshot),
     Bank(BankModuleSnapshot),
+    CheckingBank(CheckingBankModuleSnapshot),
     ShareRegistry(ShareRegistrySnapshot),
 }
 
@@ -668,6 +714,8 @@ pub struct FirmScreenSnapshot {
     pub player_controlled: bool,
     /// Recent loans and deposits of this firm's bank.
     pub recent_bank_accounts: crate::finance_bank_data::RecentBankAccounts,
+    /// Recent loans and deposits of this firm's checking bank.
+    pub recent_checking_accounts: crate::finance_bank_data::RecentBankAccounts,
 }
 
 fn good_name(state: &PlayState, good: usize) -> String {
@@ -978,6 +1026,50 @@ pub fn capture_firm_screen(
                     }),
                 });
             }
+            EconomicModule::CheckingBank(cb) => {
+                let cash = state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0);
+                let summary = format!(
+                    "checking dep {:.0} ({})  |  loans {:.0} ({})  |  net due {:.0}  |  loan {:.2}%/d",
+                    cb.total_deposits(),
+                    cb.deposits.len(),
+                    cb.total_loans(),
+                    cb.loans.len(),
+                    cb.total_net_due() + cb.total_interbank_due(),
+                    cb.loan_rate * 100.0,
+                );
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::CheckingBank,
+                    title: "Checking Bank".into(),
+                    summary,
+                    detail: ModuleDetailSnapshot::CheckingBank(CheckingBankModuleSnapshot {
+                        deposit_rate: cb.get_deposit_rate(),
+                        enabled: cb.enabled,
+                        loan_rate: cb.loan_rate,
+                        transfer_fee: cb.transfer_fee,
+                        account_fee: cb.account_fee,
+                        fiduciary_enabled: cb.fiduciary_enabled,
+                        total_deposits: cb.total_deposits(),
+                        depositor_count: cb.deposits.len(),
+                        total_loans: cb.total_loans(),
+                        loan_count: cb.loans.len(),
+                        net_due: cb.total_net_due(),
+                        interbank_due: cb.total_interbank_due(),
+                        transfers_today: cb.transfers_today,
+                        arrears_share: cb.arrears_share(),
+                        day_net: cb.day_net,
+                        ema_profit: cb.ema_profit,
+                        fulfillment: cb.clerical_fulfillment,
+                        rates_auto: cb.auto_rates,
+                        cash,
+                        reasons: crate::finance_bank_data::checking_trouble_reasons(
+                            cb,
+                            cash,
+                            state.factuals.config.finance.troubled_arrears_ratio,
+                        ),
+                    }),
+                });
+            }
             EconomicModule::ShareRegistry(reg) => {
                 let summary = format!(
                     "stage {}  |  float {:.0}  |  holders {}  |  upkeep {:.2}/d  |  next d{}",
@@ -1234,6 +1326,7 @@ pub fn capture_firm_screen(
         banking_manual: state.market.player_banking.manual,
         player_controlled: firm.is_controlled() || state.player_firm == Some(firm.id),
         recent_bank_accounts: Default::default(),
+        recent_checking_accounts: Default::default(),
     })
 }
 
@@ -1275,6 +1368,7 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     bk.reserve_ratio = BANK_DEFAULT_RESERVE_RATIO;
                     EconomicModule::Bank(bk)
                 }
+                EconomicModuleKind::CheckingBank => EconomicModule::CheckingBank(CheckingBank::new()),
                 EconomicModuleKind::ShareRegistry => {
                     return state.player_firm == Some(*firm_id)
                         && simpler_economy::game::listing::build_share_registry(
@@ -1310,18 +1404,36 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             if *module_index >= firm.econ_modules.len() {
                 return false;
             }
-            if let EconomicModule::Bank(bank) = &mut firm.econ_modules[*module_index] {
-                if bank.has_unsettled_obligations() || bank.closing {
-                    bank.closing = true;
-                    bank.drop_requested = true;
-                    bank.enabled = false;
-                    return true;
+            match &mut firm.econ_modules[*module_index] {
+                EconomicModule::Bank(bank) => {
+                    if bank.has_unsettled_obligations() || bank.closing {
+                        bank.closing = true;
+                        bank.drop_requested = true;
+                        bank.enabled = false;
+                        return true;
+                    }
                 }
+                EconomicModule::CheckingBank(cb) => {
+                    if cb.has_unsettled_obligations() || cb.closing {
+                        cb.closing = true;
+                        cb.drop_requested = true;
+                        cb.enabled = false;
+                        return true;
+                    }
+                }
+                _ => {}
             }
             let removed = firm.econ_modules.remove(*module_index);
-            if let (EconomicModule::Bank(bank), Some(coin)) = (removed, state.market.principal()) {
-                let shield = bank.reserve_need(firm.holding(coin));
-                simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
+            match (removed, state.market.principal()) {
+                (EconomicModule::Bank(bank), Some(coin)) => {
+                    let shield = bank.reserve_need(firm.holding(coin));
+                    simpler_economy::game::econ_module::finish_removed_bank(firm, coin, shield);
+                }
+                (EconomicModule::CheckingBank(cb), Some(coin)) => {
+                    let shield = cb.former_reserve_need(firm.holding(coin));
+                    simpler_economy::game::econ_module::finish_removed_checking_bank(firm, coin, shield);
+                }
+                _ => {}
             }
             true
         }
@@ -1452,6 +1564,62 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
         PlayerAction::SetPlayerBankingMode { manual } => {
             state.market.player_banking.manual = *manual;
             true
+        }
+        PlayerAction::SetCheckingBank { firm_id, module_index, enabled, loan_rate, transfer_fee, account_fee } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            // A finalized checking bank stays closed until its record expires.
+            if cb.is_closed() || cb.closing {
+                if cb.enabled != *enabled {
+                    return false;
+                }
+            }
+            cb.enabled = *enabled;
+            if loan_rate.is_finite() { cb.loan_rate = loan_rate.max(0.0005); }
+            if transfer_fee.is_finite() { cb.transfer_fee = transfer_fee.clamp(0.0, 0.1); }
+            if account_fee.is_finite() { cb.account_fee = account_fee.clamp(0.0, 1.0); }
+            true
+        }
+        PlayerAction::SetCheckingBankRatesAuto { firm_id, module_index, auto } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::CheckingBank(cb)) = firm.econ_modules.get_mut(*module_index) else { return false };
+            cb.auto_rates = *auto;
+            true
+        }
+        PlayerAction::ChooseCheckingBank { bank_id } => {
+            if state.actors.firms.get(bank_id).is_some_and(|f| !f.is_dead() && f.checking_bank().is_some()) {
+                state.market.player_banking.preferred_checking_bank = Some(*bank_id);
+                true
+            } else {
+                false
+            }
+        }
+        PlayerAction::PlayerCheckingDeposit { firm_actor, bank_id, share }
+        | PlayerAction::PlayerCheckingWithdraw { firm_actor, bank_id, share }
+        | PlayerAction::PlayerCheckingBorrow { firm_actor, bank_id, share }
+        | PlayerAction::PlayerCheckingRepay { firm_actor, bank_id, share } => {
+            let Some(coin) = state.market.principal() else { return false };
+            let who = if *firm_actor {
+                simpler_economy::game::player_banking::PlayerBankActor::Firm
+            } else {
+                simpler_economy::game::player_banking::PlayerBankActor::Pop
+            };
+            let mut pops: Vec<_> = state.actors.pops.values().cloned().collect();
+            let mut firms: Vec<_> = state.actors.firms.values().cloned().collect();
+            let moved = match action {
+                PlayerAction::PlayerCheckingDeposit { .. } => simpler_economy::game::player_banking::player_checking_deposit(who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm),
+                PlayerAction::PlayerCheckingWithdraw { .. } => simpler_economy::game::player_banking::player_checking_withdraw(who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm),
+                PlayerAction::PlayerCheckingBorrow { .. } => simpler_economy::game::player_banking::player_checking_borrow(who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm),
+                PlayerAction::PlayerCheckingRepay { .. } => simpler_economy::game::player_banking::player_checking_repay(who, *bank_id, *share, coin, &mut pops, &mut firms, state.player_pop, state.player_firm),
+                _ => 0.0,
+            };
+            if moved > 0.0 {
+                for p in pops { state.actors.pops.insert(p.id, p); }
+                for f in firms { state.actors.firms.insert(f.id, f); }
+                true
+            } else {
+                false
+            }
         }
         PlayerAction::ChooseSavingsBank { bank_id } => {
             let ok = state.actors.firms.get(bank_id).is_some_and(|f| !f.is_dead() && f.bank().is_some());

@@ -64,15 +64,54 @@ pub fn run_bank_closure(
             bank.closing_days = 0;
         }
     }
+    for id in &ids {
+        let Some(firm) = firms.get_mut(id) else { continue };
+        let dead = firm.is_dead();
+        // Review closes empty checking banks without knowing the day; stamp that day now.
+        if firm.checking_bank().is_some_and(|cb| cb.closed_on == Some(u64::MAX)) {
+            let cash = firm.holding(coin);
+            if let Some(cb) = firm.checking_bank_mut() {
+                cb.closed_on = Some(turn);
+            }
+            let shield = super::CheckingBank::new().reserve_need(cash);
+            let stored = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+            free_bank_reserve(firm, coin, shield);
+            let others = firm.econ_reserve_need(market, factuals);
+            if let Some(row) = firm.property.get_mut(&coin) {
+                row.reserve = row.reserve.max(stored.min(others));
+            }
+        }
+        let expired = firm.checking_bank().is_some_and(|cb| {
+            cb.is_closed() && cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+        });
+        if expired {
+            firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
+            if !host_survives_checking(firm) {
+                firm.dead = true;
+            }
+            continue;
+        }
+        let Some(cb) = firm.checking_bank_mut() else { continue };
+        if cb.closing || cb.is_closed() {
+            continue;
+        }
+        if cb.has_unsettled_obligations() && (cb.should_close() || dead || cb.drop_requested) {
+            cb.closing = true;
+            cb.enabled = false;
+            cb.closing_days = 0;
+        }
+    }
     for id in ids {
-        let closing = firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| b.closing);
-        if !closing {
-            continue;
+        if firms.get(&id).and_then(|f| f.bank()).is_some_and(|b| b.closing) {
+            if !transfer_to_group_bank(coin, id, market, firms) {
+                step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+            }
         }
-        if transfer_to_group_bank(coin, id, market, firms) {
-            continue;
+        if firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| cb.closing) {
+            if !transfer_to_group_checking_bank(coin, id, market, firms) {
+                step_checking_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
+            }
         }
-        step_closure(coin, turn, id, market, factuals, pops, firms, institutions, nations);
     }
 }
 
@@ -136,6 +175,65 @@ fn host_survives(firm: &Firm) -> bool {
         EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_) => false,
         _ => m.is_active(),
     })
+}
+
+/// # Host Survives Checking Closure
+///
+/// Whether [firm] is alive and runs another active business besides its
+/// checking bank, including an open savings bank. A share registry alone is
+/// not a business.
+fn host_survives_checking(firm: &Firm) -> bool {
+    !firm.is_dead() && firm.econ_modules.iter().any(|m| match m {
+        EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_) => false,
+        EconomicModule::Bank(b) => !b.closing && m.is_active(),
+        _ => m.is_active(),
+    })
+}
+
+/// # Finalize Checking Closure
+///
+/// Finishes the closure of settled checking bank [id] on [turn]. A surviving
+/// host releases the checking bank's reserve into its general cash. A firm
+/// with no other business is marked dead so firm liquidation pays its owner
+/// and shareholders pro rata.
+fn finalize_checking_closure(coin: usize, turn: u64, id: usize, market: &Market, factuals: &Factuals, firms: &mut HashMap<usize, Firm>) {
+    let Some(firm) = firms.get_mut(&id) else { return };
+    let survives = host_survives_checking(firm);
+    let cash = firm.holding(coin);
+    let shield = firm.checking_bank().map(|cb| cb.former_reserve_need(cash)).unwrap_or(0.0);
+    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested);
+    if drop {
+        firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+    } else if let Some(cb) = firm.checking_bank_mut() {
+        cb.closing = false;
+        cb.enabled = false;
+        cb.closed_on = Some(turn);
+        cb.deposits.clear();
+        cb.net_due.clear();
+        cb.interbank_loans.clear();
+    }
+    let previous = firm.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+    free_bank_reserve(firm, coin, shield);
+    let others = firm.econ_reserve_need(market, factuals);
+    if let Some(row) = firm.property.get_mut(&coin) {
+        row.reserve = row.reserve.max(previous.min(others));
+    }
+    if !survives {
+        firm.dead = true;
+    }
+}
+
+/// # Finish Removed Checking Bank
+///
+/// Settles [firm] after its empty checking bank module was removed directly.
+/// [shield] is the reserve that checking bank held before removal. A
+/// surviving host gets the reserve back as general cash; a firm with no
+/// other business is marked dead for liquidation to its owners.
+pub fn finish_removed_checking_bank(firm: &mut Firm, coin: usize, shield: f64) {
+    free_bank_reserve(firm, coin, shield);
+    if !host_survives_checking(firm) {
+        firm.dead = true;
+    }
 }
 
 /// # Free Bank Reserve
@@ -394,36 +492,351 @@ fn transfer_to_group_bank(
     true
 }
 
-/// Moves a bank's books from [from] into [to] with no discount.
-/// If [to] has no bank, it inherits the module.
-pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
-    let Some(src) = from.bank().cloned() else { return };
-    // A closed record must not absorb or block an operating bank being bought.
-    if !src.is_closed() && to.bank().is_some_and(|b| b.is_closed()) {
-        to.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
+/// # Transfer To Group Checking Bank
+///
+/// Moves a closing checking bank's books at par into the healthiest open
+/// checking bank in its ownership group (parent, sibling, or child). Returns
+/// whether a group transfer occurred.
+fn transfer_to_group_checking_bank(
+    coin: usize,
+    id: usize,
+    market: &Market,
+    firms: &mut HashMap<usize, Firm>,
+) -> bool {
+    let members = group_members(id, market, firms);
+    let mut best: Option<(usize, f64)> = None;
+    for other in members {
+        let Some(firm) = firms.get(&other) else { continue };
+        let Some(cb) = firm.checking_bank() else { continue };
+        if cb.closing || !cb.enabled {
+            continue;
+        }
+        let score = cb.equity(firm.holding(coin)) - cb.arrears_share() * cb.total_loans();
+        if best.is_none_or(|(_, s)| score > s) {
+            best = Some((other, score));
+        }
     }
-    if to.bank().is_none() {
-        from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
-        to.econ_modules.push(EconomicModule::Bank(src));
+    let Some((target, _)) = best else { return false };
+    let cash = firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
+    let deposits = firms.get(&id).and_then(|f| f.checking_bank()).map(|cb| cb.total_deposits()).unwrap_or(0.0);
+    let host_continues = firms.get(&id).is_some_and(|f| !f.is_dead() && (f.production_lines().next().is_some() || f.bank().is_some_and(|b| !b.is_closed())));
+    let move_cash = if host_continues { cash.min(deposits.max(0.0)) } else { cash };
+    if move_cash > 0.0 {
+        let moved = firms.get_mut(&id).map(|f| f.release_good(coin, move_cash)).unwrap_or(0.0);
+        if moved > 0.0 {
+            if let Some(dst) = firms.get_mut(&target) {
+                dst.receive_good(coin, moved);
+            }
+        }
+    }
+    let mut from = firms.remove(&id).unwrap();
+    let mut to = firms.remove(&target).unwrap();
+    let shield = from.checking_bank().map(|cb| cb.former_reserve_need(from.holding(coin))).unwrap_or(0.0);
+    merge_checking_books(&mut from, &mut to);
+    if host_continues {
+        // What the continuing host kept is now its general cash.
+        let previous = from.property.get(&coin).map(|r| r.reserve).unwrap_or(0.0);
+        free_bank_reserve(&mut from, coin, shield);
+        let remaining = from.holding(coin);
+        let savings = from.bank().map(|b| b.reserve_need(remaining)).unwrap_or(0.0);
+        if let Some(row) = from.property.get_mut(&coin) {
+            row.reserve = row.reserve.max(previous.min(savings));
+        }
+    }
+    firms.insert(id, from);
+    firms.insert(target, to);
+    true
+}
+
+/// # Step Checking Closure
+///
+/// Advances orderly closure of a checking bank by one day: settles interbank
+/// obligations, sells loans, forgives unsold loans after two windows, repays
+/// checking deposits pro rata from cash, then finalizes the closure.
+fn step_checking_closure(
+    coin: usize,
+    turn: u64,
+    id: usize,
+    market: &Market,
+    factuals: &Factuals,
+    pops: &mut HashMap<usize, Pop>,
+    firms: &mut HashMap<usize, Firm>,
+    institutions: &mut HashMap<usize, Institution>,
+    nations: &mut HashMap<usize, Nation>,
+) {
+    let cfg = &factuals.config.finance;
+    let window = cfg.failed_bank_loan_sale_days.max(1);
+    if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+        if cb.closure_step_turn == turn {
+            return;
+        }
+        cb.closure_step_turn = turn;
+        cb.closing_days = cb.closing_days.saturating_add(1);
+        cb.enabled = false;
+    }
+    let days = firms.get(&id).and_then(|f| f.checking_bank()).map(|cb| cb.closing_days).unwrap_or(0);
+    let deeper = days > window;
+    let forgive = days > window.saturating_mul(2);
+
+    // Clear any remaining net_due and interbank obligations from cash on hand.
+    let net_targets: Vec<(usize, f64)> = firms
+        .get_mut(&id)
+        .and_then(|f| f.checking_bank_mut())
+        .map(|cb| std::mem::take(&mut cb.net_due).into_iter().collect())
+        .unwrap_or_default();
+    for (creditor, amt) in net_targets {
+        if amt < BANK_MIN_AMOUNT || creditor == id || !firms.contains_key(&creditor) {
+            continue;
+        }
+        let have = firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
+        let pay = amt.min(have);
+        if pay > BANK_MIN_AMOUNT {
+            let moved = firms.get_mut(&id).map(|f| f.release_good(coin, pay)).unwrap_or(0.0);
+            if moved > 0.0 {
+                if let Some(c) = firms.get_mut(&creditor) {
+                    c.receive_good(coin, moved);
+                }
+            }
+        }
+    }
+    let ib_obs = firms
+        .get_mut(&id)
+        .and_then(|f| f.checking_bank_mut())
+        .map(|cb| std::mem::take(&mut cb.interbank_loans))
+        .unwrap_or_default();
+    for ob in ib_obs {
+        if ob.principal < BANK_MIN_AMOUNT || ob.creditor_bank == id || !firms.contains_key(&ob.creditor_bank) {
+            continue;
+        }
+        let have = firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
+        let pay = ob.principal.min(have);
+        if pay > BANK_MIN_AMOUNT {
+            let moved = firms.get_mut(&id).map(|f| f.release_good(coin, pay)).unwrap_or(0.0);
+            if moved > 0.0 {
+                if let Some(c) = firms.get_mut(&ob.creditor_bank) {
+                    c.receive_good(coin, moved);
+                }
+            }
+        }
+    }
+
+    // Sell checking bank loans to open savings or checking banks with spare cash.
+    let order: Vec<usize> = {
+        let Some(cb) = firms.get(&id).and_then(|f| f.checking_bank()) else { return };
+        let mut idx: Vec<usize> = (0..cb.loans.len()).collect();
+        idx.sort_by(|&a, &b| cb.loans[b].arrears.cmp(&cb.loans[a].arrears).then(a.cmp(&b)));
+        idx
+    };
+    let mut sold_positions = Vec::new();
+    for i in order {
+        let Some(loan) = firms.get(&id).and_then(|f| f.checking_bank()).and_then(|cb| cb.loans.get(i)).cloned() else { continue };
+        if loan.principal <= BANK_MIN_AMOUNT {
+            sold_positions.push(i);
+            continue;
+        }
+        let mut ratio = if loan.arrears > 0 { cfg.defaulted_loan_sale_ratio } else { cfg.performing_loan_sale_ratio };
+        if deeper {
+            ratio *= cfg.closing_deeper_discount_ratio.clamp(0.0, 1.0);
+        }
+        let price = (loan.principal.max(0.0) * ratio.max(0.0)).max(0.0);
+        let mut buyers: Vec<(usize, bool)> = firms.iter().filter_map(|(&bid, f)| {
+            if bid == id || f.is_dead() {
+                return None;
+            }
+            let cash = f.holding(coin);
+            if let Some(cb) = f.checking_bank() {
+                if cb.enabled && !cb.closing && cb.lendable_cash(cash) >= price {
+                    return Some((bid, true));
+                }
+            }
+            if let Some(sb) = f.bank() {
+                if sb.enabled && !sb.closing && cash - sb.reserve_need(cash) >= price {
+                    return Some((bid, false));
+                }
+            }
+            None
+        }).collect();
+        buyers.sort_by_key(|(bid, _)| *bid);
+        let Some((buyer_id, is_checking_buyer)) = buyers.first().copied() else { continue };
+        let paid = if price > 0.0 {
+            firms.get_mut(&buyer_id).map(|f| f.release_good(coin, price)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        if let Some(seller) = firms.get_mut(&id) {
+            seller.receive_good(coin, paid);
+            if let Some(cb) = seller.checking_bank_mut() {
+                cb.loans_sold += paid;
+            }
+        }
+        if let Some(buyer) = firms.get_mut(&buyer_id) {
+            if is_checking_buyer {
+                if let Some(cb) = buyer.checking_bank_mut() {
+                    cb.loans.push(loan);
+                }
+            } else if let Some(sb) = buyer.bank_mut() {
+                sb.loans.push(loan);
+            }
+        }
+        sold_positions.push(i);
+    }
+    sold_positions.sort_unstable();
+    sold_positions.dedup();
+    if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+        for i in sold_positions.into_iter().rev() {
+            if i < cb.loans.len() {
+                cb.loans.remove(i);
+            }
+        }
+    }
+
+    if forgive {
+        if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+            if !cb.loans.is_empty() {
+                cb.closure_note = "Unsold loans were forgiven.".into();
+                cb.loans.clear();
+            }
+        }
+    }
+
+    let loans_left = firms.get(&id).and_then(|f| f.checking_bank()).map(|cb| !cb.loans.is_empty()).unwrap_or(false);
+    if !loans_left || forgive {
+        let deposits: Vec<(Actor, f64)> = firms
+            .get(&id)
+            .and_then(|f| f.checking_bank())
+            .map(|cb| cb.deposits.iter().map(|(&a, &v)| (a, v.max(0.0))).collect())
+            .unwrap_or_default();
+        let total: f64 = deposits.iter().map(|(_, v)| *v).sum();
+        if total >= BANK_MIN_AMOUNT {
+            let cash = firms.get(&id).map(|f| f.holding(coin).max(0.0)).unwrap_or(0.0);
+            let ratio = (cash / total).clamp(0.0, 1.0);
+            let mut repaid_total = 0.0;
+            for (actor, bal) in deposits {
+                let pay = bal * ratio;
+                if pay <= BANK_MIN_AMOUNT {
+                    continue;
+                }
+                let recipient_exists = match actor {
+                    Actor::Pop(pid) => pops.contains_key(&pid),
+                    Actor::Firm(fid) => firms.contains_key(&fid),
+                    Actor::Institution(iid) => institutions.contains_key(&iid),
+                    Actor::Nation(nid) => nations.contains_key(&nid),
+                };
+                if !recipient_exists {
+                    continue;
+                }
+                let moved = firms.get_mut(&id).map(|f| f.release_good(coin, pay)).unwrap_or(0.0);
+                if moved <= 0.0 {
+                    continue;
+                }
+                match actor {
+                    Actor::Pop(pid) => {
+                        if let Some(p) = pops.get_mut(&pid) { p.receive_payment(coin, moved); }
+                    }
+                    Actor::Firm(fid) => {
+                        if let Some(f) = firms.get_mut(&fid) { f.receive_good(coin, moved); }
+                    }
+                    Actor::Institution(iid) => {
+                        if let Some(i) = institutions.get_mut(&iid) { i.receive(coin, moved); }
+                    }
+                    Actor::Nation(nid) => {
+                        if let Some(n) = nations.get_mut(&nid) { n.receive(coin, moved); }
+                    }
+                }
+                repaid_total += moved;
+            }
+            if let Some(cb) = firms.get_mut(&id).and_then(|f| f.checking_bank_mut()) {
+                cb.deposits.clear();
+                cb.deposits_repaid += repaid_total;
+                let shortfall = (total - repaid_total).max(0.0);
+                cb.haircut += shortfall;
+                if cb.closure_note.is_empty() {
+                    cb.closure_note = if shortfall < BANK_MIN_AMOUNT {
+                        "Checking deposits repaid in full.".into()
+                    } else {
+                        format!("Checking deposits repaid with {:.2} haircut.", shortfall)
+                    };
+                }
+            }
+        }
+    }
+
+    let done = firms.get(&id).and_then(|f| f.checking_bank()).is_some_and(|cb| !cb.has_unsettled_obligations());
+    if done {
+        finalize_checking_closure(coin, turn, id, market, factuals, firms);
+    }
+}
+
+/// # Merge Checking Books
+///
+/// Moves a checking bank's books from [from] into [to] at par with no discount.
+/// If [to] has no checking bank, it inherits the module.
+pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
+    let Some(src) = from.checking_bank().cloned() else { return };
+    // A closed record must not absorb or block an operating checking bank.
+    if !src.is_closed() && to.checking_bank().is_some_and(|cb| cb.is_closed()) {
+        to.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
+    }
+    if to.checking_bank().is_none() {
+        from.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
+        to.econ_modules.push(EconomicModule::CheckingBank(src));
         return;
     }
-    if let Some(dst) = to.bank_mut() {
+    let to_id = to.id;
+    if let Some(dst) = to.checking_bank_mut() {
         for (actor, amount) in src.deposits {
             *dst.deposits.entry(actor).or_insert(0.0) += amount;
         }
-        for (actor, amount) in src.pending_withdrawals {
-            *dst.pending_withdrawals.entry(actor).or_insert(0.0) += amount;
+        for (other, amount) in src.net_due {
+            if other != to_id {
+                *dst.net_due.entry(other).or_insert(0.0) += amount;
+            }
         }
+        dst.interbank_loans.extend(src.interbank_loans.into_iter().filter(|o| o.creditor_bank != to_id));
         dst.loans.extend(src.loans);
     }
-    from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+    from.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
 }
 
-/// Whether a dead firm still has a bank with accounts, so liquidation waits.
+/// # Merge Bank Books
+///
+/// Moves savings and checking bank books from [from] into [to] with no discount.
+/// If [to] has no bank of that kind, it inherits the module.
+pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
+    if let Some(src) = from.bank().cloned() {
+        // A closed record must not absorb or block an operating bank being bought.
+        if !src.is_closed() && to.bank().is_some_and(|b| b.is_closed()) {
+            to.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(b) if b.is_closed()));
+        }
+        if to.bank().is_none() {
+            from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+            to.econ_modules.push(EconomicModule::Bank(src));
+        } else {
+            if let Some(dst) = to.bank_mut() {
+                for (actor, amount) in src.deposits {
+                    *dst.deposits.entry(actor).or_insert(0.0) += amount;
+                }
+                for (actor, amount) in src.pending_withdrawals {
+                    *dst.pending_withdrawals.entry(actor).or_insert(0.0) += amount;
+                }
+                dst.loans.extend(src.loans);
+            }
+            from.econ_modules.retain(|m| !matches!(m, EconomicModule::Bank(_)));
+        }
+    }
+    merge_checking_books(from, to);
+}
+
+/// # Bank Closure Pending
+///
+/// Whether a dead firm still has a savings or checking bank with accounts,
+/// so liquidation waits.
 pub fn bank_closure_pending(firm: &Firm) -> bool {
-    firm.bank().is_some_and(|b| {
+    let sb = firm.bank().is_some_and(|b| {
         b.total_deposits() >= BANK_MIN_AMOUNT || !b.loans.is_empty() || b.total_pending_withdrawals() > BANK_MIN_AMOUNT
-    })
+    });
+    let cb = firm.checking_bank().is_some_and(|cb| cb.has_unsettled_obligations());
+    sb || cb
 }
 
 #[cfg(test)]

@@ -88,6 +88,8 @@ features = [
   "econ_module:share_registry",
   "share_cap:*10",
   "share:active_trading",
+  # TESTING: checking bank unlocked at root; move back to tech 148 before release
+  "econ_module:checking_bank",
 ]
 
 [[techs]]
@@ -1450,7 +1452,8 @@ cost = 1800
 parents = [19]
 # TESTING: registry unlocked at root; move back to tech 145 before release
 # Original features: ["econ_module:share_registry", "share_cap:*10", "share:active_trading"]
-features = []
+# Raises the checking target share only when this tech is actually known.
+features = ["checking:share_step"]
 
 [[techs]]
 id = 146
@@ -1459,7 +1462,8 @@ description = "Rules for wider public shareholdings, opening the 40% and 20% Sha
 categories = ["bureaucracy"]
 cost = 2400
 parents = [145]
-features = ["share_registry:stage40"]
+# Raises the checking target share only when this tech is actually known.
+features = ["share_registry:stage40", "checking:share_step"]
 
 [[techs]]
 id = 147
@@ -1468,4 +1472,17 @@ description = "Full public companies with no required owner, opening the 0% Shar
 categories = ["bureaucracy"]
 cost = 3200
 parents = [146]
-features = ["share_registry:stage0"]
+# Raises the checking target share only when this tech is actually known.
+features = ["share_registry:stage0", "checking:share_step"]
+
+[[techs]]
+id = 148
+name = "checking and fiduciary banking"
+description = "On-demand checking accounts, instant transfers, and daily interbank net settlement."
+categories = ["bureaucracy"]
+cost = 1200
+parents = [19, 21]
+# TESTING: checking bank unlocked at root; move back to tech 148 before release
+# Original features: ["econ_module:checking_bank", "gov:fiduciary_media", "law:min_reserve_ratio"]
+# Raises the checking target share only when this tech is actually known.
+features = ["checking:share_step"]

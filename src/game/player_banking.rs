@@ -21,6 +21,8 @@ pub struct PlayerBanking {
     pub manual: bool,
     /// Savings bank the player chose, if any.
     pub preferred_bank: Option<usize>,
+    /// Checking bank the player chose, if any.
+    pub preferred_checking_bank: Option<usize>,
     /// Player pop id, copied from the play state before the bank phase.
     pub pop: Option<usize>,
     /// Player firm id, copied from the play state before the bank phase.
@@ -29,7 +31,7 @@ pub struct PlayerBanking {
 
 impl Default for PlayerBanking {
     fn default() -> Self {
-        Self { manual: false, preferred_bank: None, pop: None, firm: None }
+        Self { manual: false, preferred_bank: None, preferred_checking_bank: None, pop: None, firm: None }
     }
 }
 
@@ -347,4 +349,267 @@ pub fn player_repay(
         bank.stats.early_repayments += paid;
     }
     paid
+}
+
+
+/// # Player Checking Deposit
+///
+/// Moves up to [share] of the actor's coin into checking bank [bank_id].
+/// Returns the coin deposited.
+pub fn player_checking_deposit(
+    who: PlayerBankActor,
+    bank_id: usize,
+    share: f64,
+    coin: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    pop_id: Option<usize>,
+    firm_id: Option<usize>,
+) -> f64 {
+    let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+    let Some(bank_idx) = firms.iter().position(|f| f.id == bank_id && !f.is_dead() && f.checking_bank().is_some()) else {
+        return 0.0;
+    };
+    if !firms[bank_idx].checking_bank().is_some_and(|cb| cb.enabled && !cb.closing) {
+        return 0.0;
+    }
+    let actor = match who {
+        PlayerBankActor::Pop => {
+            let Some(id) = pop_id else { return 0.0 };
+            Actor::Pop(id)
+        }
+        PlayerBankActor::Firm => {
+            let Some(id) = firm_id else { return 0.0 };
+            if id == bank_id {
+                return 0.0;
+            }
+            Actor::Firm(id)
+        }
+    };
+    let available = match actor {
+        Actor::Pop(id) => pops.iter().find(|p| p.id == id).map(|p| p.holding(coin)).unwrap_or(0.0),
+        Actor::Firm(id) => firms.iter().find(|f| f.id == id && !f.is_dead()).map(|f| f.holding(coin)).unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let offer = available * share;
+    if offer <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    let moved = match actor {
+        Actor::Pop(id) => {
+            let Some(pop) = pops.iter_mut().find(|p| p.id == id) else { return 0.0 };
+            let take = offer.min(pop.holding(coin)).max(0.0);
+            pop.pay_out(coin, take);
+            take
+        }
+        Actor::Firm(id) => {
+            let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) else { return 0.0 };
+            firm.release_good(coin, offer)
+        }
+        _ => 0.0,
+    };
+    if moved <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    firms[bank_idx].receive_good(coin, moved);
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        cb.credit_deposit(actor, moved);
+    }
+    crate::game::econ_module::refresh_checking_caches(pops, firms);
+    moved
+}
+
+/// # Player Checking Withdraw
+///
+/// Withdraws up to [share] of the actor's checking deposit at [bank_id] on
+/// demand. Returns the coin received.
+pub fn player_checking_withdraw(
+    who: PlayerBankActor,
+    bank_id: usize,
+    share: f64,
+    coin: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    pop_id: Option<usize>,
+    firm_id: Option<usize>,
+) -> f64 {
+    let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+    let Some(bank_idx) = firms.iter().position(|f| f.id == bank_id && !f.is_dead() && f.checking_bank().is_some()) else {
+        return 0.0;
+    };
+    let actor = match who {
+        PlayerBankActor::Pop => {
+            let Some(id) = pop_id else { return 0.0 };
+            Actor::Pop(id)
+        }
+        PlayerBankActor::Firm => {
+            let Some(id) = firm_id else { return 0.0 };
+            Actor::Firm(id)
+        }
+    };
+    let bal = firms[bank_idx].checking_bank().map(|cb| cb.balance_of(actor)).unwrap_or(0.0);
+    let want = bal * share;
+    let have = firms[bank_idx].holding(coin).max(0.0);
+    let take = want.min(have);
+    if take <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    let moved = firms[bank_idx].release_good(coin, take);
+    if moved <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        cb.debit_deposit(actor, moved);
+    }
+    match actor {
+        Actor::Pop(id) => {
+            if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                pop.receive_payment(coin, moved);
+            }
+        }
+        Actor::Firm(id) => {
+            if let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) {
+                firm.receive_good(coin, moved);
+            }
+        }
+        _ => {}
+    }
+    crate::game::econ_module::refresh_checking_caches(pops, firms);
+    moved
+}
+
+/// # Player Checking Borrow
+///
+/// Borrows up to [share] of checking bank [bank_id]'s free lendable coin
+/// (non-fiduciary). Returns the coin borrowed.
+pub fn player_checking_borrow(
+    who: PlayerBankActor,
+    bank_id: usize,
+    share: f64,
+    coin: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    pop_id: Option<usize>,
+    firm_id: Option<usize>,
+) -> f64 {
+    let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+    let Some(bank_idx) = firms.iter().position(|f| f.id == bank_id && !f.is_dead() && f.checking_bank().is_some()) else {
+        return 0.0;
+    };
+    let actor = match who {
+        PlayerBankActor::Pop => {
+            let Some(id) = pop_id else { return 0.0 };
+            Actor::Pop(id)
+        }
+        PlayerBankActor::Firm => {
+            let Some(id) = firm_id else { return 0.0 };
+            if id == bank_id {
+                return 0.0;
+            }
+            Actor::Firm(id)
+        }
+    };
+    let cash = firms[bank_idx].holding(coin);
+    let (lendable, rate) = match firms[bank_idx].checking_bank() {
+        Some(cb) if cb.enabled && !cb.closing => (cb.lendable_cash(cash), cb.loan_rate),
+        _ => return 0.0,
+    };
+    let want = lendable * share;
+    if want <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    let moved = firms[bank_idx].release_good(coin, want);
+    if moved <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    match actor {
+        Actor::Pop(id) => {
+            if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                pop.receive_payment(coin, moved);
+            }
+        }
+        Actor::Firm(id) => {
+            if let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) {
+                firm.receive_good(coin, moved);
+            }
+        }
+        _ => {}
+    }
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        let mut loan = Loan::new(actor, moved, rate, crate::game::econ_module::LOAN_DEFAULT_TERM_DAYS);
+        loan.kind = LoanKind::WorkingCapital;
+        cb.loans.push(loan);
+    }
+    moved
+}
+
+/// # Player Checking Repay
+///
+/// Repays up to [share] of the actor's loan principal at checking bank
+/// [bank_id] from coin on hand. Returns the coin repaid.
+pub fn player_checking_repay(
+    who: PlayerBankActor,
+    bank_id: usize,
+    share: f64,
+    coin: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    pop_id: Option<usize>,
+    firm_id: Option<usize>,
+) -> f64 {
+    let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+    let Some(bank_idx) = firms.iter().position(|f| f.id == bank_id && !f.is_dead() && f.checking_bank().is_some()) else {
+        return 0.0;
+    };
+    let actor = match who {
+        PlayerBankActor::Pop => {
+            let Some(id) = pop_id else { return 0.0 };
+            Actor::Pop(id)
+        }
+        PlayerBankActor::Firm => {
+            let Some(id) = firm_id else { return 0.0 };
+            if id == bank_id {
+                return 0.0;
+            }
+            Actor::Firm(id)
+        }
+    };
+    let owed: f64 = firms[bank_idx]
+        .checking_bank()
+        .map(|cb| cb.loans.iter().filter(|l| l.borrower == actor).map(|l| l.principal.max(0.0)).sum())
+        .unwrap_or(0.0);
+    let want = owed * share;
+    if want <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    let moved = match actor {
+        Actor::Pop(id) => {
+            let Some(pop) = pops.iter_mut().find(|p| p.id == id) else { return 0.0 };
+            let take = want.min(pop.holding(coin)).max(0.0);
+            pop.pay_out(coin, take);
+            take
+        }
+        Actor::Firm(id) => {
+            let Some(firm) = firms.iter_mut().find(|f| f.id == id && !f.is_dead()) else { return 0.0 };
+            firm.release_good(coin, want)
+        }
+        _ => 0.0,
+    };
+    if moved <= BANK_MIN_AMOUNT {
+        return 0.0;
+    }
+    firms[bank_idx].receive_good(coin, moved);
+    if let Some(cb) = firms[bank_idx].checking_bank_mut() {
+        let mut rem = moved;
+        for loan in &mut cb.loans {
+            if loan.borrower != actor || rem <= BANK_MIN_AMOUNT {
+                continue;
+            }
+            let take = rem.min(loan.principal);
+            loan.principal = (loan.principal - take).max(0.0);
+            rem -= take;
+        }
+        cb.loans.retain(|l| l.principal >= BANK_MIN_AMOUNT);
+    }
+    moved
 }

@@ -156,4 +156,24 @@ impl Firm {
         })
     }
 
+    /// # Checking Bank
+    ///
+    /// Shared reference to this firm's checking bank module, if any.
+    pub fn checking_bank(&self) -> Option<&crate::game::econ_module::CheckingBank> {
+        self.econ_modules.iter().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::CheckingBank(cb) => Some(cb),
+            _ => None,
+        })
+    }
+
+    /// # Checking Bank Mut
+    ///
+    /// Mutable reference to this firm's checking bank module, if any.
+    pub fn checking_bank_mut(&mut self) -> Option<&mut crate::game::econ_module::CheckingBank> {
+        self.econ_modules.iter_mut().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::CheckingBank(cb) => Some(cb),
+            _ => None,
+        })
+    }
+
 }

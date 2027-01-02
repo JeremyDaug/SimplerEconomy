@@ -770,6 +770,13 @@ impl Factuals {
         self.religions.contains_key(&NO_RELIGION) && self.religions.len() > 1
     }
 
+    /// # Get Finance Config
+    ///
+    /// Returns the finance configuration of this world.
+    pub fn get_finance_config(&self) -> &crate::game::config::FinanceConfig {
+        &self.config.finance
+    }
+
     /// # Get Tech Tree
     ///
     /// Returns the world's technology tree.

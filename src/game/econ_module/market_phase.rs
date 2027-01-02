@@ -150,13 +150,16 @@ pub(crate) fn run_market_phase(
                     EconomicModule::Bank(bank) => {
                         bank.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
                     }
+                    EconomicModule::CheckingBank(cb) => {
+                        cb.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
+                    }
                     EconomicModule::ShareRegistry(reg) => {
                         reg.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
                     }
                     other => other.buy_orders(trader.holding(coin), market, factuals, &supply),
                 }
             };
-            let is_overhead = matches!(&*module, EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_));
+            let is_overhead = matches!(&*module, EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_));
             for order in orders {
                 let fills = plan_buy(market, pops, firms, offers, &order, trader.holding(coin), buyer);
                 let (units, paid) = execute_fills(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book);

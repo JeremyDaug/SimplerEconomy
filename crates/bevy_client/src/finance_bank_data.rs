@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use simpler_economy::game::actor::Actor;
-use simpler_economy::game::econ_module::{Bank, EconomicModule, BANK_MIN_AMOUNT};
+use simpler_economy::game::econ_module::{Bank, CheckingBank, EconomicModule, BANK_MIN_AMOUNT};
 use simpler_economy::game::firm::Firm;
 use simpler_economy::playstate::PlayState;
 
@@ -40,6 +40,7 @@ impl BankStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BankDaySample {
     pub firm: usize,
+    pub is_checking: bool,
     pub day: u64,
     pub deposits: f64,
     pub loans: f64,
@@ -74,6 +75,7 @@ pub struct KnownBank {
     pub hosted: bool,
     pub name: String,
     pub host: String,
+    pub is_checking: bool,
     /// The day the bank was found closed, with its last recorded books and age.
     pub closed: Option<(u64, BankDaySample, u32)>,
 }
@@ -105,8 +107,12 @@ struct LoanDay {
 pub struct BankHistory {
     days: VecDeque<Arc<BankDay>>,
     known: Arc<BTreeMap<usize, KnownBank>>,
+    /// Checking bank identities, independent of savings banks on the same firm.
+    known_checking: Arc<BTreeMap<usize, KnownBank>>,
     loans: VecDeque<Arc<LoanDay>>,
+    checking_loans: VecDeque<Arc<LoanDay>>,
     deposits: DepositTracking,
+    checking_deposits: DepositTracking,
 }
 
 /// # Is Hosted
@@ -114,7 +120,81 @@ pub struct BankHistory {
 /// Whether [firm] runs business modules other than its bank. A share
 /// registry alone does not make a dedicated bank a hosted one.
 pub fn is_hosted(firm: &Firm) -> bool {
-    firm.econ_modules.iter().any(|m| !matches!(m, EconomicModule::Bank(_) | EconomicModule::ShareRegistry(_)))
+    firm.econ_modules.iter().any(|m| !matches!(m, EconomicModule::Bank(_) | EconomicModule::CheckingBank(_) | EconomicModule::ShareRegistry(_)))
+}
+
+
+/// # Checking Bank Names
+///
+/// Returns the display name and host firm label for a checking bank on [firm].
+pub fn checking_bank_names(firm: &Firm) -> (String, String) {
+    let host = format!("{} (#{})", firm.name, firm.id);
+    let name = format!("{} Checking Bank", firm.name);
+    (name, host)
+}
+
+/// # Sample Checking Bank
+///
+/// Reads the books of checking bank [cb], hosted by [firm], into a day sample.
+pub fn sample_checking_bank(state: &PlayState, firm: &Firm, cb: &CheckingBank) -> BankDaySample {
+    let cash = state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0);
+    let pop = state.player_pop.map(Actor::Pop);
+    let player_firm = state.player_firm.map(Actor::Firm);
+    let mut player_deposits = 0.0;
+    for actor in [pop, player_firm].into_iter().flatten() {
+        player_deposits += cb.balance_of(actor);
+    }
+    let mut loans = 0.0;
+    let mut arrears = 0.0;
+    let mut player_loans = 0.0;
+    for loan in &cb.loans {
+        let principal = loan.principal.max(0.0);
+        loans += principal;
+        if loan.arrears > 0 {
+            arrears += principal;
+        }
+        if Some(loan.borrower) == pop || Some(loan.borrower) == player_firm {
+            player_loans += principal;
+        }
+    }
+    BankDaySample {
+        firm: firm.id,
+        is_checking: true,
+        day: state.turn,
+        deposits: cb.total_deposits(),
+        loans,
+        cash,
+        required_reserves: cb.required_reserves(),
+        arrears,
+        deposit_rate: 0.0,
+        loan_rate: cb.loan_rate,
+        player_deposits,
+        player_loans,
+        loan_count: cb.loans.len() as u32,
+        healthy_banks: 0,
+        troubled_banks: 0,
+        closed_banks: 0,
+    }
+}
+
+/// # Checking Trouble Reasons
+///
+/// Every reason automatic player banking treats checking bank [cb] as troubled.
+pub fn checking_trouble_reasons(cb: &CheckingBank, cash: f64, arrears_ratio: f64) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !cb.enabled || cb.closing {
+        reasons.push("closed to new business".to_string());
+    }
+    if cash + BANK_MIN_AMOUNT < cb.required_reserves() {
+        reasons.push("reserves below checking deposits".to_string());
+    }
+    if cb.interbank_loans.iter().any(|o| o.overdue) {
+        reasons.push("overdue interbank settlement".to_string());
+    }
+    if cb.arrears_share() + 1e-12 >= arrears_ratio.max(0.0) && cb.arrears_share() > 0.0 {
+        reasons.push(format!("arrears {:.0}%", cb.arrears_share() * 100.0));
+    }
+    reasons
 }
 
 /// # Bank Names
@@ -153,6 +233,7 @@ pub fn sample_bank(state: &PlayState, firm: &Firm, bank: &Bank) -> BankDaySample
     }
     BankDaySample {
         firm: firm.id,
+        is_checking: false,
         day: state.turn,
         deposits: bank.total_deposits(),
         loans,
@@ -227,7 +308,11 @@ impl BankDay {
     ///
     /// Returns the sample of bank [firm] on this day, if recorded.
     fn get(&self, firm: usize) -> Option<&BankDaySample> {
-        self.samples.binary_search_by_key(&firm, |s| s.firm).ok().map(|i| &self.samples[i])
+        self.samples.iter().find(|s| s.firm == firm && !s.is_checking).or_else(|| self.samples.iter().find(|s| s.firm == firm))
+    }
+
+    fn get_kind(&self, firm: usize, is_checking: bool) -> Option<&BankDaySample> {
+        self.samples.iter().find(|s| s.firm == firm && s.is_checking == is_checking)
     }
 }
 
@@ -242,6 +327,57 @@ fn identity_changed(known: Option<&KnownBank>, firm: &Firm) -> bool {
     }
 }
 
+/// # Update Known
+///
+/// Updates the identities and closures of one bank kind ([is_checking])
+/// from [today]'s samples. [previous] holds the preceding day's samples.
+/// The map is copied only when a bank opens, closes, or changes identity.
+fn update_known(known: &mut Arc<BTreeMap<usize, KnownBank>>, previous: Option<&Arc<BankDay>>, today: &BankDay, state: &PlayState, is_checking: bool) {
+    let day = today.day;
+    let changed = today.samples.iter().filter(|s| s.is_checking == is_checking).any(|sample| {
+        state.actors.firms.get(&sample.firm).is_some_and(|firm| identity_changed(known.get(&sample.firm), firm))
+    });
+    let gone: Vec<usize> = known.iter()
+        .filter(|(id, k)| k.closed.is_none() && today.get_kind(**id, is_checking).is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    if !changed && gone.is_empty() {
+        return;
+    }
+    let known = Arc::make_mut(known);
+    if changed {
+        for sample in today.samples.iter().filter(|s| s.is_checking == is_checking) {
+            let Some(firm) = state.actors.firms.get(&sample.firm) else { continue };
+            if identity_changed(known.get(&sample.firm), firm) {
+                let (name, host) = if is_checking { checking_bank_names(firm) } else { bank_names(firm) };
+                known.insert(sample.firm, KnownBank {
+                    firm_name: firm.name.clone(),
+                    hosted: is_hosted(firm),
+                    name,
+                    host,
+                    is_checking,
+                    closed: None,
+                });
+            }
+        }
+    }
+    for id in gone {
+        let last = previous
+            .and_then(|d| d.get_kind(id, is_checking).copied())
+            .unwrap_or(BankDaySample { firm: id, is_checking, day, ..Default::default() });
+        let firm = state.actors.firms.get(&id);
+        let age = firm.map(|f| f.age).unwrap_or(0);
+        let actual = if is_checking {
+            firm.and_then(|f| f.checking_bank()).filter(|cb| cb.is_closed()).and_then(|cb| cb.closed_on)
+        } else {
+            firm.and_then(|f| f.bank()).filter(|b| b.is_closed()).and_then(|b| b.closed_on)
+        }.filter(|d| *d != u64::MAX);
+        if let Some(k) = known.get_mut(&id) {
+            k.closed = Some((actual.unwrap_or(day).min(day), last, age));
+        }
+    }
+}
+
 impl BankHistory {
     /// # Record
     ///
@@ -250,69 +386,37 @@ impl BankHistory {
     /// that have closed stay known until their closure leaves the window.
     pub fn record(&mut self, state: &PlayState, keep: usize) {
         let day = state.turn;
-        let mut samples = Vec::with_capacity(self.known.len());
-        let mut changed = false;
+        let mut samples = Vec::with_capacity(self.known.len() + self.known_checking.len());
         for firm in state.actors.firms.values() {
             if firm.is_dead() {
                 continue;
             }
-            let Some(bank) = firm.bank() else { continue };
-            if bank.is_closed() {
-                continue;
-            }
-            let mut sample = sample_bank(state, firm, bank);
-            let cash = sample.cash;
             let ratio = state.factuals.config.finance.troubled_arrears_ratio;
-            if trouble_reasons(bank, cash, ratio).is_empty() {
-                sample.healthy_banks = 1;
-            } else {
-                sample.troubled_banks = 1;
+            if let Some(bank) = firm.bank().filter(|b| !b.is_closed()) {
+                let mut sample = sample_bank(state, firm, bank);
+                let cash = sample.cash;
+                if trouble_reasons(bank, cash, ratio).is_empty() {
+                    sample.healthy_banks = 1;
+                } else {
+                    sample.troubled_banks = 1;
+                }
+                samples.push(sample);
             }
-            samples.push(sample);
-            if !changed && identity_changed(self.known.get(&firm.id), firm) {
-                changed = true;
+            if let Some(cb) = firm.checking_bank().filter(|cb| !cb.is_closed()) {
+                let mut sample = sample_checking_bank(state, firm, cb);
+                let cash = sample.cash;
+                if checking_trouble_reasons(cb, cash, ratio).is_empty() {
+                    sample.healthy_banks = 1;
+                } else {
+                    sample.troubled_banks = 1;
+                }
+                samples.push(sample);
             }
         }
-        samples.sort_unstable_by_key(|s| s.firm);
+        samples.sort_unstable_by_key(|s| (s.firm, s.is_checking));
         let today = BankDay { day, samples };
-        // The identity map is copied only when a bank opens, closes, or changes name.
-        let gone: Vec<usize> = self
-            .known
-            .iter()
-            .filter(|(id, k)| k.closed.is_none() && today.get(**id).is_none())
-            .map(|(id, _)| *id)
-            .collect();
-        if changed || !gone.is_empty() {
-            let previous = self.days.back().cloned();
-            let known = Arc::make_mut(&mut self.known);
-            if changed {
-                for sample in &today.samples {
-                    let Some(firm) = state.actors.firms.get(&sample.firm) else { continue };
-                    if identity_changed(known.get(&sample.firm), firm) {
-                        let (name, host) = bank_names(firm);
-                        known.insert(sample.firm, KnownBank {
-                            firm_name: firm.name.clone(),
-                            hosted: is_hosted(firm),
-                            name,
-                            host,
-                            closed: None,
-                        });
-                    }
-                }
-            }
-            for id in gone {
-                let last = previous.as_ref()
-                    .and_then(|d| d.get(id).copied())
-                    .unwrap_or(BankDaySample { firm: id, day, ..Default::default() });
-                let age = state.actors.firms.get(&id).map(|f| f.age).unwrap_or(0);
-                let actual = state.actors.firms.get(&id).and_then(|f| f.bank())
-                    .filter(|b| b.is_closed()).and_then(|b| b.closed_on)
-                    .filter(|d| *d != u64::MAX);
-                if let Some(k) = known.get_mut(&id) {
-                    k.closed = Some((actual.unwrap_or(day).min(day), last, age));
-                }
-            }
-        }
+        update_known(&mut self.known, self.days.back(), &today, state, false);
+        update_known(&mut self.known_checking, self.days.back(), &today, state, true);
         self.days.push_back(Arc::new(today));
         self.record_loans(state, keep);
         while self.days.len() > keep.max(1) {
@@ -327,6 +431,9 @@ impl BankHistory {
         });
         if !self.known.values().all(retained) {
             Arc::make_mut(&mut self.known).retain(|_, k| retained(k));
+        }
+        if !self.known_checking.values().all(retained) {
+            Arc::make_mut(&mut self.known_checking).retain(|_, k| retained(k));
         }
     }
 
@@ -367,6 +474,35 @@ impl BankHistory {
             self.loans.pop_front();
         }
         self.deposits.record(state);
+        self.checking_deposits.is_checking = true;
+        self.checking_deposits.record(state);
+        let mut checking = Vec::new();
+        for firm in state.actors.firms.values() {
+            if firm.is_dead() {
+                continue;
+            }
+            let Some(cb) = firm.checking_bank() else { continue };
+            for loan in &cb.loans {
+                if loan.age != 0 || loan.principal <= 0.0 {
+                    continue;
+                }
+                checking.push(LoanRecord {
+                    day,
+                    bank: firm.id,
+                    borrower: borrower_label(state, loan.borrower),
+                    amount: loan.principal,
+                    rate: loan.rate,
+                    term_days: loan.term_days,
+                });
+            }
+        }
+        if self.checking_loans.back().is_some_and(|d| d.day == day) {
+            self.checking_loans.pop_back();
+        }
+        self.checking_loans.push_back(Arc::new(LoanDay { day, loans: checking }));
+        while self.checking_loans.len() > keep.max(1) {
+            self.checking_loans.pop_front();
+        }
     }
 
     /// # Recent Loans
@@ -386,6 +522,13 @@ impl BankHistory {
     /// the history window long.
     pub fn series(&self, firm: usize) -> Vec<BankDaySample> {
         self.days.iter().filter_map(|d| d.get(firm).copied()).collect()
+    }
+
+    /// # Series For
+    ///
+    /// Returns the recorded samples for bank [firm] of kind [is_checking].
+    pub fn series_for(&self, firm: usize, is_checking: bool) -> Vec<BankDaySample> {
+        self.days.iter().filter_map(|d| d.get_kind(firm, is_checking).copied()).collect()
     }
 
 
@@ -419,7 +562,7 @@ impl BankHistory {
             }
             agg.deposit_rate = if deposit_weight > 0.0 { deposit_rates / deposit_weight } else { 0.0 };
             agg.loan_rate = if loan_weight > 0.0 { loan_rates / loan_weight } else { 0.0 };
-            agg.closed_banks = self.known.values().filter(|k| k.closed.is_some_and(|(closed, _, _)| closed <= day.day && closed_bank_visible(closed, day.day))).count() as u32;
+            agg.closed_banks = self.known.values().chain(self.known_checking.values()).filter(|k| k.closed.is_some_and(|(closed, _, _)| closed <= day.day && closed_bank_visible(closed, day.day))).count() as u32;
             out.push(agg);
         }
         out
@@ -430,6 +573,13 @@ impl BankHistory {
     /// Returns every bank still in the history window, by firm id.
     pub fn known(&self) -> &BTreeMap<usize, KnownBank> {
         &self.known
+    }
+
+    /// # Known Checking
+    ///
+    /// Returns every checking bank still in the history window, by firm id.
+    pub fn known_checking(&self) -> &BTreeMap<usize, KnownBank> {
+        &self.known_checking
     }
 }
 
@@ -483,6 +633,7 @@ type DepositRecords = BTreeMap<usize, Vec<RecentAccount>>;
 /// Client-side record of deposit balance increases.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct DepositTracking {
+    is_checking: bool,
     day: Option<u64>,
     base_balances: Arc<Balances>,
     base_records: Arc<DepositRecords>,
@@ -491,6 +642,20 @@ struct DepositTracking {
 }
 
 impl DepositTracking {
+    /// # Deposits Of
+    ///
+    /// Returns the positive deposit balances and the deposit rate of the
+    /// bank kind this tracker follows on [firm], if that bank exists.
+    fn deposits_of(&self, firm: &Firm) -> Option<(BTreeMap<Actor, f64>, f64)> {
+        if self.is_checking {
+            let cb = firm.checking_bank()?;
+            Some((cb.get_deposits().iter().filter(|(_, v)| **v > 0.0).map(|(&a, &v)| (a, v)).collect(), cb.get_deposit_rate()))
+        } else {
+            let bank = firm.bank()?;
+            Some((bank.deposits.iter().filter(|(_, v)| **v > 0.0).map(|(&a, &v)| (a, v)).collect(), bank.deposit_rate))
+        }
+    }
+
     /// # Record Deposits
     ///
     /// Compares deposit balances in [state] with those before today and
@@ -500,11 +665,8 @@ impl DepositTracking {
         let day = state.turn;
         let mut current = Balances::new();
         for firm in state.actors.firms.values() {
-            if let Some(bank) = firm.bank() {
-                current.insert(
-                    firm.id,
-                    bank.deposits.iter().filter(|(_, v)| **v > 0.0).map(|(&a, &v)| (a, v)).collect(),
-                );
+            if let Some((deposits, _)) = self.deposits_of(firm) {
+                current.insert(firm.id, deposits);
             }
         }
         if self.day == Some(day) {
@@ -520,7 +682,7 @@ impl DepositTracking {
         let mut records: DepositRecords = (*self.base_records).clone();
         // Read balances in bank order, a deterministic order for labels too.
         for (&id, deposits) in &current {
-            let Some(bank) = state.actors.firms.get(&id).and_then(|f| f.bank()) else { continue };
+            let Some((_, deposit_rate)) = state.actors.firms.get(&id).and_then(|f| self.deposits_of(f)) else { continue };
             let before = self.base_balances.get(&id);
             let mut today = Vec::new();
             for (&actor, &balance) in deposits {
@@ -531,7 +693,7 @@ impl DepositTracking {
                         day,
                         actor: borrower_label(state, actor),
                         amount: increase,
-                        rate: bank.deposit_rate,
+                        rate: deposit_rate,
                         term_days: 0,
                         balance,
                     });
@@ -572,10 +734,23 @@ impl BankHistory {
     /// first, with at most [RECENT_LIMIT] of each. A bank whose module is
     /// gone lists the loans kept in this history.
     pub fn recent_accounts(&self, state: &PlayState, firm: usize) -> RecentBankAccounts {
+        self.recent_accounts_for(state, firm, false)
+    }
+
+    /// # Recent Accounts For
+    ///
+    /// Returns the recent loans and deposits of firm [firm]'s bank of kind
+    /// [is_checking]. See [Self::recent_accounts] for the window and limits.
+    pub fn recent_accounts_for(&self, state: &PlayState, firm: usize, is_checking: bool) -> RecentBankAccounts {
         let today = state.turn;
-        let live = state.actors.firms.get(&firm).and_then(|f| f.bank());
-        let mut loans: Vec<RecentAccount> = if let Some(bank) = live {
-            bank.loans.iter()
+        let host = state.actors.firms.get(&firm);
+        let live = if is_checking {
+            host.and_then(|f| f.checking_bank()).map(|cb| &cb.loans)
+        } else {
+            host.and_then(|f| f.bank()).map(|b| &b.loans)
+        };
+        let mut loans: Vec<RecentAccount> = if let Some(bank_loans) = live {
+            bank_loans.iter()
                 .filter(|l| l.principal > 0.0 && u64::from(l.age) < RECENT_DAYS)
                 .map(|l| RecentAccount {
                     day: today.saturating_sub(u64::from(l.age)),
@@ -588,7 +763,8 @@ impl BankHistory {
                 .collect()
         } else {
             let mut out = Vec::new();
-            for day in self.loans.iter().rev() {
+            let history = if is_checking { &self.checking_loans } else { &self.loans };
+            for day in history.iter().rev() {
                 if is_recent(day.day, today) {
                     out.extend(day.loans.iter().filter(|l| l.bank == firm).map(|l| RecentAccount {
                         day: l.day,
@@ -604,6 +780,13 @@ impl BankHistory {
         };
         loans.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| b.amount.total_cmp(&a.amount)));
         loans.truncate(RECENT_LIMIT);
-        RecentBankAccounts { loans, deposits: self.recent_deposits(firm, today) }
+        let deposits = if is_checking {
+            self.checking_deposits.records.get(&firm)
+                .map(|list| list.iter().filter(|r| is_recent(r.day, today)).take(RECENT_LIMIT).cloned().collect())
+                .unwrap_or_default()
+        } else {
+            self.recent_deposits(firm, today)
+        };
+        RecentBankAccounts { loans, deposits }
     }
 }
