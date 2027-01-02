@@ -1106,8 +1106,6 @@ pub struct SimSnapshot {
     pub history: std::collections::BTreeMap<usize, GoodHistory>,
     /// Whether the sim clock is paused when this snapshot was taken.
     pub paused: bool,
-    /// Copied from finance.auto_pause_enabled.
-    pub auto_pause_enabled: bool,
     /// Speed multiplier when this snapshot was taken.
     pub speed: f32,
     /// Loaded example index when this snapshot was taken.
@@ -1543,7 +1541,6 @@ impl SimSnapshot {
             sectors,
             history,
             paused: false,
-            auto_pause_enabled: false,
             speed: 1.0,
             example: 0,
             commands_applied: 0,
@@ -2210,11 +2207,11 @@ impl SimBridge {
                 } else {
                     "simulation panicked".to_string()
                 };
-                if self.state.factuals.config.finance.auto_pause_enabled {
-                    self.paused = true;
-                    self.accumulator = 0.0;
-                }
-                self.last_error = Some(format!("Day {} error: {msg}", self.state.turn));
+                self.paused = true;
+                self.accumulator = 0.0;
+                let text = format!("Day {} error: {msg}", self.state.turn);
+                eprintln!("{text}");
+                self.last_error = Some(text);
                 false
             }
         }
@@ -2232,7 +2229,6 @@ impl SimBridge {
 
     pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
         snapshot.paused = self.paused;
-        snapshot.auto_pause_enabled = self.state.factuals.config.finance.auto_pause_enabled;
         snapshot.speed = self.speed;
         snapshot.example = self.example;
         snapshot.commands_applied = commands_applied;
@@ -2441,12 +2437,15 @@ impl ThreadedSim {
             }
             self.last_error = s.last_error.clone();
             self.latest = Some(s.clone());
-        } else if !self.is_running() && self.last_error.is_none() {
-            let allow = self.latest.as_ref().map(|s| s.auto_pause_enabled).unwrap_or(false);
-            if allow {
-                self.paused = true;
+        } else if !self.is_running() {
+            self.paused = true;
+            let day = self.latest.as_ref().map(|s| s.day).unwrap_or(0);
+            let stopped = "Simulation worker stopped unexpectedly";
+            if !self.last_error.as_deref().is_some_and(|e| e.ends_with(stopped)) {
+                let text = format!("Day {day} error: {stopped}");
+                eprintln!("{text}");
+                self.last_error = Some(text);
             }
-            self.last_error = Some("Simulation worker stopped unexpectedly".into());
         }
 
         let Some(request) = self.pending_detail.as_ref() else { return newest };
@@ -2819,6 +2818,23 @@ mod threaded_tests {
         assert_eq!(s.day, 0);
         assert_eq!(sim.example, 2);
         assert!(sim.is_running());
+    }
+
+    #[test]
+    fn dead_simulation_worker_always_pauses_and_reports_the_day() {
+        let mut sim = ThreadedSim::new(0, true);
+        wait_for(&mut sim, |_| true);
+        sim.tx.send(WorkerMsg::Shutdown).unwrap();
+        sim.handle.take().unwrap().join().unwrap();
+        sim.poll();
+        for previous in [None, Some("Day 0 error: earlier failure".to_string())] {
+            sim.last_error = previous;
+            sim.paused = false;
+            sim.poll();
+            assert!(sim.paused);
+            let error = sim.last_error.clone().unwrap();
+            assert!(error.starts_with("Day ") && error.ends_with("error: Simulation worker stopped unexpectedly"), "{error}");
+        }
     }
 
     #[test]

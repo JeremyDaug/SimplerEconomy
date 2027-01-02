@@ -513,6 +513,9 @@ pub fn build_app() -> App {
     .add_systems(Update, foreign_exchange::foreign_tooltip)
     .add_systems(Update, stock_market::stock_tooltip)
     .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
+    .init_resource::<DismissedSimError>()
+    .add_systems(Update, sync_sim_error_banner.after(poll_sim))
+    .add_observer(dismiss_sim_error_banner)
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
@@ -3256,5 +3259,122 @@ mod button_press_tests {
         assert!(guard.accept(pointer, 4));
         assert!(!guard.accept(pointer, 4));
         assert!(guard.accept(pointer, 5));
+    }
+}
+
+/// Dismissible banner for a simulation error that paused the clock.
+#[derive(Component)]
+struct SimErrorBanner(String);
+
+/// Error text the player has dismissed, so the same error stays hidden.
+#[derive(Resource, Default)]
+struct DismissedSimError(Option<String>);
+
+#[derive(Component)]
+struct DismissSimError;
+
+/// Shows `last_error` on the hub. The clock stays paused until the player resumes.
+fn sync_sim_error_banner(
+    mut commands: Commands,
+    bridge: Res<sim_bridge::ThreadedSim>,
+    snapshot: Res<sim_bridge::SimSnapshot>,
+    mut dismissed: ResMut<DismissedSimError>,
+    roots: Query<(Entity, &SimErrorBanner)>,
+    cameras: Query<Entity, With<MainCamera>>,
+    mode: Res<State<AppMode>>,
+) {
+    let error = bridge.last_error.as_ref().map(|text| {
+        if text.starts_with("Day ") && text.contains(" error: ") {
+            text.clone()
+        } else {
+            format!("Day {} error: {text}", snapshot.day)
+        }
+    });
+    if error.is_none() && dismissed.0.is_some() {
+        dismissed.0 = None;
+    }
+    let visible = error.filter(|text| *mode.get() == AppMode::Playing && dismissed.0.as_ref() != Some(text));
+    let mut kept = false;
+    for (root, banner) in &roots {
+        if visible.as_ref() == Some(&banner.0) && !kept {
+            kept = true;
+        } else {
+            commands.entity(root).despawn();
+        }
+    }
+    if kept {
+        return;
+    }
+    let (Some(text), Ok(camera)) = (visible, cameras.single()) else { return };
+    commands
+        .spawn((
+            SimErrorBanner(text.clone()),
+            bevy::ui::UiTargetCamera(camera),
+            GlobalZIndex(50),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(24),
+                top: px(96),
+                width: px(560),
+                max_width: percent(70),
+                padding: UiRect::all(px(12)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                border: UiRect::all(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(0xF8DCD2)),
+            BorderColor::all(hex(0x9E2F22)),
+        ))
+        .with_children(|p| {
+            p.spawn(crate::report::label(text, 17.0, INK));
+            p.spawn(crate::report::label(
+                "The simulation paused because of this error. The day may be incomplete; starting a new game is the safest way to continue. Use Report to send this error.",
+                14.0,
+                INK,
+            ));
+            p.spawn((
+                Button,
+                DismissSimError,
+                Node {
+                    height: px(30),
+                    align_self: AlignSelf::FlexStart,
+                    padding: UiRect::horizontal(px(10)),
+                    border: UiRect::all(px(1)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BorderColor::all(hex(INK)),
+                BackgroundColor(hex(CREAM)),
+            ))
+            .with_child(crate::report::label("Dismiss", 14.0, INK));
+        });
+}
+
+fn dismiss_sim_error_banner(
+    press: On<bevy::picking::events::PointerPress>,
+    buttons: Query<(), With<DismissSimError>>,
+    parents: Query<&ChildOf>,
+    banners: Query<&SimErrorBanner>,
+    mut dismissed: ResMut<DismissedSimError>,
+) {
+    if press.original_event_target() != press.entity
+        || press.button != bevy::picking::pointer::PointerButton::Primary
+    {
+        return;
+    }
+    let mut entity = press.entity;
+    loop {
+        if buttons.get(entity).is_ok() {
+            if let Some(banner) = banners.iter().next() {
+                dismissed.0 = Some(banner.0.clone());
+            }
+            return;
+        }
+        match parents.get(entity) {
+            Ok(parent) => entity = parent.parent(),
+            Err(_) => return,
+        }
     }
 }

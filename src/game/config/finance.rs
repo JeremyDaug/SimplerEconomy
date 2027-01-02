@@ -54,8 +54,6 @@ pub const FINANCE_PERFORMING_LOAN_SALE_RATIO: f64 = 0.90;
 pub const FINANCE_DEFAULTED_LOAN_SALE_RATIO: f64 = 0.50;
 /// Multiplier applied to loan sale prices after the first sale window.
 pub const FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO: f64 = 0.50;
-/// When false, the client does not pause itself after a simulation panic or a stopped worker.
-pub const FINANCE_AUTO_PAUSE_ENABLED: bool = false;
 /// Minimum personality aggression at which a bank may move money between its own bank books.
 pub const FINANCE_BOOK_TRANSFER_AGGRESSION: f64 = 0.5;
 /// Arrears share at or above which automatic player banking treats a savings bank as troubled.
@@ -119,8 +117,6 @@ pub struct FinanceConfig {
     pub drop_tiny_upkeep_ratio: f64,
     /// Multiplier applied to loan sale prices after the first sale window.
     pub closing_deeper_discount_ratio: f64,
-    /// When false, the client does not pause itself after a simulation panic or a stopped worker.
-    pub auto_pause_enabled: bool,
 }
 
 impl Default for FinanceConfig {
@@ -153,7 +149,6 @@ impl Default for FinanceConfig {
             drop_tiny_days: FINANCE_DROP_TINY_DAYS,
             drop_tiny_upkeep_ratio: FINANCE_DROP_TINY_UPKEEP_RATIO,
             closing_deeper_discount_ratio: FINANCE_CLOSING_DEEPER_DISCOUNT_RATIO,
-            auto_pause_enabled: FINANCE_AUTO_PAUSE_ENABLED,
         }
     }
 }
