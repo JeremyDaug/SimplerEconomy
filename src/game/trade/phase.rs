@@ -171,7 +171,22 @@ impl Phase<'_> {
                 trader.receive_good(coin, paid);
                 *self.ext.today.border_in.entry(coin).or_insert(0.0) += paid;
             }
-            let paid = trader.release_good(coin, paid);
+            // A domestic merchant pays crew wages from checking first.
+            let from_checking = if !foreign && good == crate::game::good::TIME
+                && trader.checking_bank_account().is_some()
+                && matches!(offer.seller, Actor::Pop(_) | Actor::Firm(_))
+            {
+                let payer = Actor::Firm(trader.get_id());
+                crate::game::econ_module::checking_pay::pay_checking_portion(
+                    &mut crate::game::econ_module::checking_pay::SliceBooks::detached(self.pops, self.firms, trader),
+                    payer, offer.seller, coin, paid, false,
+                )
+            } else {
+                0.0
+            };
+            let cash_want = if from_checking > 0.0 { (paid - from_checking).max(0.0) } else { paid };
+            let cash_paid = trader.release_good(coin, cash_want);
+            let paid = if from_checking > 0.0 { from_checking + cash_paid } else { cash_paid };
             match offer.seller {
                 Actor::Pop(id) => {
                     let pop = self.pops.iter_mut().find(|p| p.id == id).expect("seller checked");
@@ -179,7 +194,7 @@ impl Phase<'_> {
                     row.spend_aged_first(take);
                     row.quantity -= take;
                     row.sold += take;
-                    pop.receive_payment(coin, paid);
+                    pop.receive_payment(coin, cash_paid);
                 }
                 Actor::Firm(id) => {
                     let seller = self.firms.iter_mut().find(|f| f.id == id).expect("seller checked");
@@ -188,7 +203,7 @@ impl Phase<'_> {
                     row.quantity -= take;
                     row.sold += take;
                     seller.budget.sold_value += paid;
-                    seller.receive_good(coin, paid);
+                    seller.receive_good(coin, cash_paid);
                 }
                 _ => continue,
             }

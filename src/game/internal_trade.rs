@@ -93,6 +93,7 @@ fn execute_pair_good(
     firms: &mut [Firm],
     offers: &mut [SellOffer],
     seller_own_needs: &HashSet<usize>,
+    wage: bool,
 ) -> (f64, f64) {
     if buyer_at == seller_at || want_units < 1.0 || !(price.is_finite() && price > 0.0) {
         return (0.0, 0.0);
@@ -115,18 +116,56 @@ fn execute_pair_good(
     } else {
         offered_avail.min(seller_avail)
     };
-    let affordable = (firms[buyer_at].holding(coin) / price).floor();
+    let funds = if wage && firms[buyer_at].checking_bank_account().is_some() {
+        firms[buyer_at].holding(coin)
+            + {
+                let buyer = Actor::Firm(firms[buyer_at].get_id());
+                let balance = firms[buyer_at].checking_balance();
+                crate::game::econ_module::checking_pay::checking_spendable(
+                    &crate::game::econ_module::checking_pay::SliceBooks::new(&mut [], firms),
+                    buyer, seller_actor, balance, coin, false,
+                )
+            }
+    } else {
+        firms[buyer_at].holding(coin)
+    };
+    let affordable = (funds / price).floor();
     let units = want_units.min(max_avail.floor()).min(affordable);
     if units < 1.0 {
         return (0.0, 0.0);
     }
     let cost = units * price;
-    if firms[buyer_at].holding(coin) + 1e-9 < cost {
+    if funds + 1e-9 < cost {
         return (0.0, 0.0);
     }
 
     // Move goods seller -> buyer and coin buyer -> seller (strictly conserving both).
-    let (taken_goods, paid_coin) = if buyer_at < seller_at {
+    // Labor sold between related firms is a wage: checking pays first.
+    let use_checking = firms[buyer_at].checking_bank_account().is_some() && wage;
+    let (taken_goods, paid_coin) = if use_checking {
+        let g = firms[seller_at].release_good(good, units);
+        if g <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let buyer = Actor::Firm(firms[buyer_at].get_id());
+        let seller = Actor::Firm(firms[seller_at].get_id());
+        let from_checking = crate::game::econ_module::checking_pay::pay_checking_portion(
+            &mut crate::game::econ_module::checking_pay::SliceBooks::new(&mut [], firms),
+            buyer, seller, coin, g * price, false,
+        );
+        let rest = (g * price - from_checking).max(0.0);
+        let cash = firms[buyer_at].release_good(coin, rest);
+        let c = from_checking + cash;
+        if c <= 0.0 {
+            firms[seller_at].receive_good(good, g);
+            return (0.0, 0.0);
+        }
+        firms[buyer_at].receive_good(good, g);
+        firms[seller_at].receive_good(coin, cash);
+        firms[seller_at].budget.sold_value += c;
+        firms[seller_at].property.entry(good).or_default().sold += g;
+        (g, c)
+    } else if buyer_at < seller_at {
         let (left, right) = firms.split_at_mut(seller_at);
         let buyer = &mut left[buyer_at];
         let seller = &mut right[0];
@@ -293,6 +332,7 @@ pub fn run_off_market_supply_with_ties(
                     firms,
                     offers,
                     seller_needs,
+                    crate::game::econ_module::checking_pay::is_wage_good(factuals, good),
                 );
                 if u > 0.0 {
                     summary.internal_transfers += 1;
@@ -324,6 +364,7 @@ pub fn run_off_market_supply_with_ties(
                     firms,
                     offers,
                     seller_needs,
+                    crate::game::econ_module::checking_pay::is_wage_good(factuals, good),
                 );
                 if u > 0.0 {
                     summary.first_dibs_trades += 1;

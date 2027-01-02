@@ -173,6 +173,50 @@ fn transfer_to_bank(
     }
 }
 
+/// # Repay For Test
+///
+/// Builds an actor index and repays a savings loan, for payment tests.
+#[cfg(test)]
+pub(super) fn repay_for_test(bank_idx: usize, payer: Actor, coin: usize, amount: f64, pops: &mut [Pop], firms: &mut [Firm]) -> f64 {
+    let index = ActorIndex::build(pops, firms);
+    repay_savings_loan(bank_idx, payer, coin, amount, pops, firms, &index)
+}
+
+/// # Repay Savings Loan
+///
+/// Repays up to [amount] of [coin] from [payer] to the savings bank at
+/// [bank_idx], using the payer's primary checking first and cash for the rest.
+/// The lending bank receives the repayment itself. Returns the amount repaid.
+fn repay_savings_loan(
+    bank_idx: usize,
+    payer: Actor,
+    coin: usize,
+    amount: f64,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    index: &ActorIndex,
+) -> f64 {
+    if amount <= BANK_MIN_AMOUNT || !amount.is_finite() {
+        return 0.0;
+    }
+    // Keep the original exclusions for missing payers and self-payments.
+    let exists = match payer {
+        Actor::Pop(pid) => index.pop(pid).is_some(),
+        Actor::Firm(fid) => index.firm(fid).is_some_and(|at| at != bank_idx),
+        _ => false,
+    };
+    if !exists {
+        return 0.0;
+    }
+    let lender = Actor::Firm(firms[bank_idx].get_id());
+    let checking = super::checking_pay::pay_checking_portion(
+        &mut super::checking_pay::SliceBooks::new(pops, firms),
+        payer, lender, coin, amount, true,
+    );
+    let rest = (amount - checking).max(0.0);
+    checking + transfer_to_bank(bank_idx, payer, coin, rest, pops, firms, index)
+}
+
 /// Coin a depositor pulls today because the bank's `deposit_rate` is too low
 /// for it (zero when the rate is acceptable).
 ///
@@ -396,7 +440,7 @@ fn early_paydown(
             let Some(principal) = firm_bank(&firms[bank_idx]).and_then(|b| b.loans.get(loan_idx)).map(|l| l.principal) else {
                 continue;
             };
-            let paid = transfer_to_bank(bank_idx, actor, coin, budget.min(principal), pops, firms, &index);
+            let paid = repay_savings_loan(bank_idx, actor, coin, budget.min(principal), pops, firms, &index);
             if paid <= 0.0 {
                 continue;
             }
@@ -697,7 +741,7 @@ fn bank_day(
             loan.age = loan.age.saturating_add(1);
             let interest_due = loan.principal * loan.rate;
             let total_due = (loan.principal + interest_due).min(loan.daily_payment.max(interest_due));
-            let paid = transfer_to_bank(bank_idx, loan.borrower, coin, total_due, pops, firms, &index);
+            let paid = repay_savings_loan(bank_idx, loan.borrower, coin, total_due, pops, firms, &index);
             let int_paid = paid.min(interest_due);
             let prin_paid = (paid - int_paid).max(0.0).min(loan.principal);
             loan.principal = (loan.principal - prin_paid).max(0.0);

@@ -57,6 +57,7 @@ mod bank_phase;
 mod bank_closure;
 mod checking_bank;
 mod checking_phase;
+pub(crate) mod checking_pay;
 mod module_rules;
 mod border_merchant;
 mod constants;
@@ -79,6 +80,8 @@ mod bank_tests;
 mod checking_tests;
 #[cfg(test)]
 mod checking_closure_cash_tests;
+#[cfg(test)]
+mod checking_pay_tests;
 #[cfg(test)]
 mod border_merchant_tests;
 #[cfg(test)]
@@ -103,7 +106,7 @@ pub use checking_bank::{
     CHECKING_LOAN_CLERICAL, CHECKING_TRANSFER_CLERICAL,
 };
 pub use checking_phase::{
-    is_troubled_checking_bank, refresh_checking_caches, run_checking_phase,
+    is_troubled_checking_bank_with_tolerance, refresh_checking_caches, run_checking_phase,
     settle_checking_net_positions,
 };
 pub use module_rules::{can_add_module, try_add_module};

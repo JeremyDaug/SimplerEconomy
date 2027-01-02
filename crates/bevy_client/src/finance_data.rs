@@ -304,7 +304,7 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
         arrears_principal += cb.arrears_share() * loans;
         loan_defaults += cb.stats.defaults;
         let reserve_ratio = if deposits > 0.0 { cash / deposits } else { 0.0 };
-        let reasons = crate::finance_bank_data::checking_trouble_reasons(cb, cash, state.factuals.config.finance.troubled_arrears_ratio);
+        let reasons = crate::finance_bank_data::checking_trouble_reasons(cb, cash, state.factuals.config.finance.troubled_arrears_ratio, state.factuals.get_finance_config().checking_trouble_shortfall_ratio);
         let (condition, status) = if cb.closing {
             (crate::finance_bank_data::BankStatus::Closing, format!("Closing (day {})", cb.closing_days))
         } else if !cb.enabled && !cb.has_unsettled_obligations() {

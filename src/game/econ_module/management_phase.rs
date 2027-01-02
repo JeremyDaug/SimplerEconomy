@@ -41,7 +41,7 @@ use crate::game::pop::{Pop, SellOffer, ShopBook};
 
 use super::constants::MIN_LOT;
 use super::management::{complexity, is_exempt, managerial_work_good, net_demand, oversight_complexity, ManagementState};
-use super::market_phase::{execute_fills, note_storage_demand, plan_buy};
+use super::market_phase::{execute_fills_with, note_storage_demand, plan_buy};
 use super::BuyOrder;
 
 /// # Run Management Phase
@@ -112,7 +112,13 @@ pub(crate) fn run_management_phase(
             }
         }
         let buyer = Actor::Firm(trader.id);
-        let budget = cfg.cash_share * trader.holding(coin).max(0.0);
+        let use_checking = trader.checking_bank_account().is_some();
+        let funds = if use_checking {
+            trader.holding(coin).max(0.0) + trader.checking_balance()
+        } else {
+            trader.holding(coin)
+        };
+        let budget = cfg.cash_share * funds.max(0.0);
         let (mut got, mut paid) = (0.0, 0.0);
         let price = market.price(good);
         let short = (need - trader.management.work_credit - own_used).max(0.0).ceil();
@@ -127,8 +133,8 @@ pub(crate) fn run_management_phase(
             let units = short.min((budget / max_price).floor());
             if units >= MIN_LOT {
                 let buy = BuyOrder { good, max_price, units };
-                let fills = plan_buy(market, pops, firms, offers, &buy, trader.holding(coin), buyer);
-                let (filled, spent) = execute_fills(coin, &mut trader, pops, firms, offers, good, &fills, sales, book);
+                let fills = plan_buy(market, pops, firms, offers, &buy, funds, buyer);
+                let (filled, spent) = execute_fills_with(coin, &mut trader, pops, firms, offers, good, &fills, sales, book, use_checking);
                 got += filled;
                 paid += spent;
                 // An unmet bid goes on the book as a stand-in bid one deal
