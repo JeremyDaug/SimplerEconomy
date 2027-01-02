@@ -340,6 +340,9 @@ pub struct Bank {
     /// at today given the clerical work it got. Throttles new
     /// loan origination, not deposits.
     pub fulfillment: f64,
+    /// When true, a player-controlled bank adjusts deposit and loan rates
+    /// with the same daily logic AI banks use.
+    pub rates_auto: bool,
     /// Lifetime telemetry.
     pub stats: BankStats,
 }
@@ -369,6 +372,7 @@ impl Bank {
             overhead_paid_today: 0.0,
             clerical_credit: 0.0,
             fulfillment: 1.0,
+            rates_auto: false,
             stats: BankStats::default(),
         }
     }

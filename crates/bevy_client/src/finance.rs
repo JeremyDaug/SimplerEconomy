@@ -252,13 +252,29 @@ pub fn visible_banks<'a>(rows: &'a [FinanceBankRow], state: &FinanceState) -> Ve
 
 /// # Selected Bank
 ///
-/// The bank selected in [state], else the saved preferred bank, else the
-/// first live bank, else the first bank. Returns None when there are none.
+/// The bank selected in [state], else the saved preferred bank when it has
+/// outstanding loans, else the live bank with the most outstanding loans,
+/// else the preferred bank, else the first live bank, else the first bank.
+/// Returns None when there are none.
+///
+/// The recent loans list covers every bank. Opening the charts on the
+/// lowest-id bank, which often has no loans, made the loans chart look
+/// empty while that list was full.
 pub fn selected_bank<'a>(f: &'a FinanceScreenSnapshot, state: &FinanceState) -> Option<&'a FinanceBankRow> {
-    state
-        .selected
-        .and_then(|id| f.banks.iter().find(|b| b.firm == id))
-        .or_else(|| f.preferred_bank.and_then(|id| f.banks.iter().find(|b| b.firm == id)))
+    if let Some(row) = state.selected.and_then(|id| f.banks.iter().find(|b| b.firm == id)) {
+        return Some(row);
+    }
+    let preferred = f.preferred_bank.and_then(|id| f.banks.iter().find(|b| b.firm == id));
+    if preferred.is_some_and(|b| b.loan_count > 0) {
+        return preferred;
+    }
+    let lender = f
+        .banks
+        .iter()
+        .filter(|b| b.condition != BankStatus::Closed && b.loan_count > 0)
+        .max_by_key(|b| b.loan_count);
+    lender
+        .or(preferred)
         .or_else(|| f.banks.iter().find(|b| b.condition != BankStatus::Closed))
         .or_else(|| f.banks.first())
 }
@@ -689,6 +705,13 @@ fn spawn_chart_view(p: &mut ChildSpawnerCommands, f: &FinanceScreenSnapshot, sta
         _ => "No history recorded yet.".into(),
     };
     p.spawn(label(format!("Host firm: {}. {}. {span}", bank.host, bank.status), 12.0, MUTED));
+    let others = f.banks.iter().any(|b| b.firm != bank.firm && b.loan_count > 0);
+    let note = if bank.loan_count == 0 && others {
+        format!("This bank has no outstanding loans. The recent loans list below includes loans from other banks. Select a bank with loans in the Banks tab to chart those loans.")
+    } else {
+        format!("Outstanding loans at this bank: {} totaling {}.", bank.loan_count, fmt_coin(bank.loans))
+    };
+    p.spawn(label(note, 12.0, MUTED));
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(10), row_gap: px(6), width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })
         .with_children(|grid| {
     for RenderedChart { title, lines, percent, image, bounds } in charts {

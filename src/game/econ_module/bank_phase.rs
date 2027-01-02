@@ -951,7 +951,7 @@ fn bank_day(
         let held = bonds.get(&firms[bank_idx].id).copied().unwrap_or(0.0);
         let controlled = firms[bank_idx].controlled;
         if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-            if !controlled {
+            if !controlled || bank.rates_auto {
                 bank.adjust_rates(cash, held);
             }
             bank.update_streaks(cash);

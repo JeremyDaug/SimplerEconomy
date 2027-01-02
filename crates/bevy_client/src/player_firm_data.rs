@@ -79,6 +79,12 @@ pub enum PlayerAction {
         loan_rate: f64,
         reserve_ratio: f64,
     },
+    /// Turn automatic deposit and loan rate setting on or off for a player bank.
+    SetBankRatesAuto {
+        firm_id: usize,
+        module_index: usize,
+        auto: bool,
+    },
     /// Set or clear the firm-wide bid/ask price mode for `good`.
     SetGoodPrice { firm_id: usize, good: usize, bid: Option<PriceMode>, ask: Option<PriceMode> },
     /// Set owner pay multiple, profit payout share, excess payout share, and reserve days.
@@ -512,7 +518,10 @@ pub struct BankModuleSnapshot {
     pub ema_profit: f64,
     pub fulfillment: f64,
     pub deposits_list: Vec<(String, f64)>,
-    pub loans_list: Vec<(String, f64, f64, u32)>,
+    /// Borrower, principal, rate, term, days remaining, and days in arrears.
+    pub loans_list: Vec<(String, f64, f64, u32, u32, u32)>,
+    /// Whether this bank sets its rates with the AI rate logic.
+    pub rates_auto: bool,
     /// Coin the host firm holds.
     pub cash: f64,
     /// Cash divided by deposits, or 0 when there are no deposits.
@@ -942,7 +951,7 @@ pub fn capture_firm_screen(
                 let loans_list = bk
                     .loans
                     .iter()
-                    .map(|l| (actor_label(state, l.borrower), l.principal, l.rate, l.term_days.saturating_sub(l.age)))
+                    .map(|l| (actor_label(state, l.borrower), l.principal, l.rate, l.term_days, l.term_days.saturating_sub(l.age), l.arrears))
                     .collect();
                 modules.push(ModuleRowSnapshot {
                     module_index: idx,
@@ -966,6 +975,7 @@ pub fn capture_firm_screen(
                         fulfillment: bk.fulfillment,
                         deposits_list,
                         loans_list,
+                        rates_auto: bk.rates_auto,
                         cash: state.market.principal().map(|c| firm.holding(c)).unwrap_or(0.0),
                         reserve_held: {
                             let deposits = bk.total_deposits();
@@ -1365,6 +1375,14 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
             bk.deposit_rate = dep;
             bk.loan_rate = loan;
             bk.reserve_ratio = reserve_ratio.clamp(0.05, 0.95);
+            true
+        }
+        PlayerAction::SetBankRatesAuto { firm_id, module_index, auto } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::Bank(bk)) = firm.econ_modules.get_mut(*module_index) else {
+                return false;
+            };
+            bk.rates_auto = *auto;
             true
         }
         PlayerAction::SetGoodPrice { firm_id, good, bid, ask } => {
@@ -1820,6 +1838,7 @@ mod tests {
     /// Loads example 0, runs it for `days` days, seeds the starter player
     /// firm halfway through, records Finance history daily, and returns the
     /// simulation fingerprint together with the Finance snapshot.
+
     fn repeat_fingerprint(days: u32) -> String {
         let mut state = load_example(0).expect("load market_town");
         let mut finance = crate::finance_data::FinanceHistory::default();
