@@ -1434,7 +1434,12 @@ pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool
                     }
                 }
                 EconomicModule::CheckingBank(cb) => {
-                    if cb.has_unsettled_obligations() || cb.closing {
+                    if cb.is_closed() && cb.has_outstanding_fiduciary() {
+                        // Keep the closed record until its fiduciary credit is retired.
+                        cb.drop_requested = true;
+                        return true;
+                    }
+                    if cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.closing {
                         cb.closing = true;
                         cb.drop_requested = true;
                         cb.enabled = false;

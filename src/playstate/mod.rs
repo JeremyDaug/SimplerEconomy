@@ -3090,7 +3090,9 @@ impl PlayState {
             self.market.amv.remove(&share_good);
             self.market.auction_records.remove(&share_good);
             self.market.relations.remove_actor(crate::game::actor::Actor::Firm(id));
-            self.actors.firms.remove(&id);
+            if let Some(firm) = self.actors.firms.remove(&id) {
+                self.market.keep_liquidated_checking_bank(&firm, self.turn);
+            }
             self.market.firms.remove(&id);
             }
         }

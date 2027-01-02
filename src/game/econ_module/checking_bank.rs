@@ -820,6 +820,14 @@ impl CheckingBank {
             || self.total_interbank_due() >= BANK_MIN_AMOUNT
     }
 
+    /// # Has Outstanding Fiduciary Credit
+    ///
+    /// Whether any created fiduciary coin of this checking bank remains
+    /// unretired. Removal of the bank record waits until this is false.
+    pub fn has_outstanding_fiduciary(&self) -> bool {
+        self.get_fiduciary_outstanding() > 0.0
+    }
+
     /// # Is Closed
     ///
     /// Whether this checking bank finished an orderly closure and holds no

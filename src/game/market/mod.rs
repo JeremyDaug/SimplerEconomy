@@ -194,6 +194,8 @@ pub struct Market {
     pub last_fiduciary_flows: crate::game::ledger::FiduciaryFlows,
     /// Countercyclical capital buffer (0..=0.05) added to fiduciary checking-bank capital requirements.
     pub countercyclical_buffer: f64,
+    /// Closed checking banks of liquidated firms kept while fiduciary credit remains outstanding.
+    retained_closed_checking_banks: Vec<crate::game::econ_module::RetainedClosedCheckingBank>,
     /// Rolling 90-day closing money supply snapshots for the countercyclical buffer.
     money_supply_history: std::collections::VecDeque<f64>,
     /// Rolling 90-day daily trade value snapshots for the countercyclical buffer.
@@ -424,6 +426,27 @@ impl Market {
         std::mem::take(&mut self.last_fiduciary_flows)
     }
 
+    /// # Get Retained Closed Checking Banks
+    ///
+    /// Returns the closed checking banks kept after their host firms were
+    /// liquidated while those banks still had outstanding fiduciary credit.
+    pub fn get_retained_closed_checking_banks(&self) -> &[crate::game::econ_module::RetainedClosedCheckingBank] {
+        &self.retained_closed_checking_banks
+    }
+
+    /// # Keep Liquidated Checking Bank
+    ///
+    /// Stores [firm]'s checking bank record before [firm] is removed after
+    /// liquidation on [turn], if that bank still has outstanding fiduciary
+    /// credit. Also removes earlier stored records whose outstanding credit
+    /// has reached zero.
+    pub fn keep_liquidated_checking_bank(&mut self, firm: &crate::game::firm::Firm, turn: u64) {
+        self.retained_closed_checking_banks.retain(|r| r.bank.has_outstanding_fiduciary());
+        if let Some(record) = crate::game::econ_module::retain_liquidated_checking_bank(firm, turn) {
+            self.retained_closed_checking_banks.push(record);
+        }
+    }
+
     /// # Get Countercyclical Buffer
     ///
     /// Returns the current countercyclical capital buffer added to fiduciary checking-bank minimums.
@@ -552,6 +575,7 @@ impl Market {
             highest_pop_id: 0,
             last_fiduciary_flows: crate::game::ledger::FiduciaryFlows::default(),
             countercyclical_buffer: 0.0,
+            retained_closed_checking_banks: Vec::new(),
             money_supply_history: std::collections::VecDeque::new(),
             trade_value_history: std::collections::VecDeque::new(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),

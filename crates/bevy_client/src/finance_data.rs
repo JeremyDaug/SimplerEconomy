@@ -268,13 +268,13 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
     let mut arrears_principal = 0.0;
     let mut loan_defaults = 0.0;
     let mut checking_deposits = 0.0;
-    let mut cb_firms: Vec<_> = state.actors.firms.values().filter(|f| f.checking_bank().is_some() && (!f.is_dead() || f.checking_bank().is_some_and(|cb| cb.closing || !cb.closure_note.is_empty()))).collect();
+    let mut cb_firms: Vec<_> = state.actors.firms.values().filter(|f| f.checking_bank().is_some() && (!f.is_dead() || f.checking_bank().is_some_and(|cb| cb.closing || !cb.closure_note.is_empty() || (cb.is_closed() && cb.has_outstanding_fiduciary())))).collect();
     cb_firms.sort_by_key(|f| f.id);
     for firm in cb_firms {
         let Some(cb) = firm.checking_bank() else { continue };
         if cb.is_closed() {
             let closed = cb.closed_on.unwrap_or(state.turn).min(state.turn);
-            if crate::finance_bank_data::closed_bank_visible(closed, state.turn) {
+            if cb.has_outstanding_fiduciary() || crate::finance_bank_data::closed_bank_visible(closed, state.turn) {
                 let note = if cb.closure_note.is_empty() { "bank closed".to_string() } else { cb.closure_note.clone() };
                 let (name, host) = crate::finance_bank_data::checking_bank_names(firm);
                 banks.push(FinanceBankRow {
@@ -282,7 +282,8 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
                     is_checking: true,
                     name,
                     bank_type: EconomicModuleKind::CheckingBank.name().to_string(),
-                    fiduciary: "Off".into(),
+                    fiduciary: if cb.has_outstanding_fiduciary() { "Fid".into() } else { "Off".into() },
+                    fiduciary_outstanding: cb.get_fiduciary_outstanding(),
                     deposit_rate: cb.get_deposit_rate(),
                     loan_rate: cb.loan_rate,
                     status: format!("Closed: {note}"),
@@ -433,6 +434,31 @@ fn build(state: &PlayState) -> FinanceScreenSnapshot {
             player_deposits,
             player_loans,
             loan_count: bank.loans.len() as u32,
+        });
+    }
+    for kept in state.market.get_retained_closed_checking_banks() {
+        let cb = &kept.bank;
+        if !cb.has_outstanding_fiduciary() {
+            continue;
+        }
+        let closed = cb.closed_on.unwrap_or(state.turn).min(state.turn);
+        let note = if cb.closure_note.is_empty() { "host firm closed".to_string() } else { cb.closure_note.clone() };
+        banks.push(FinanceBankRow {
+            firm: kept.firm,
+            is_checking: true,
+            name: format!("{} Checking Bank", kept.host_name),
+            bank_type: EconomicModuleKind::CheckingBank.name().to_string(),
+            fiduciary: "Fid".into(),
+            fiduciary_outstanding: cb.get_fiduciary_outstanding(),
+            deposit_rate: cb.get_deposit_rate(),
+            loan_rate: cb.loan_rate,
+            status: format!("Closed: {note}"),
+            host: format!("{} (#{})", kept.host_name, kept.firm),
+            condition: crate::finance_bank_data::BankStatus::Closed,
+            reasons: vec![format!("{note} (day {closed})")],
+            required_ratio: 1.0,
+            age: cb.age_days,
+            ..Default::default()
         });
     }
     let accounts = player_accounts(state, coin);

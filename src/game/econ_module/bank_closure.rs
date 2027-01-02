@@ -83,7 +83,10 @@ pub fn run_bank_closure(
             }
         }
         let expired = firm.checking_bank().is_some_and(|cb| {
-            cb.is_closed() && cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS)
+            cb.is_closed() && !cb.has_outstanding_fiduciary() && (
+                (cb.closed_on.is_some_and(|d| turn.saturating_sub(d) >= CLOSED_BANK_GRACE_DAYS))
+                || (cb.drop_requested && host_survives_checking(firm))
+            )
         });
         if expired {
             firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
@@ -96,7 +99,7 @@ pub fn run_bank_closure(
         if cb.closing || cb.is_closed() {
             continue;
         }
-        if cb.has_unsettled_obligations() && (cb.should_close() || dead || cb.drop_requested) {
+        if (cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary()) && (cb.should_close() || dead || cb.drop_requested) {
             cb.closing = true;
             cb.enabled = false;
             cb.closing_days = 0;
@@ -207,7 +210,7 @@ fn finalize_checking_closure(coin: usize, turn: u64, id: usize, market: &Market,
     let survives = host_survives_checking(firm);
     let cash = firm.holding(coin);
     let shield = firm.checking_bank().map(|cb| cb.former_reserve_need(cash)).unwrap_or(0.0);
-    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested);
+    let drop = survives && firm.checking_bank().is_some_and(|cb| cb.drop_requested && !cb.has_outstanding_fiduciary());
     if drop {
         firm.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(_)));
     } else if let Some(cb) = firm.checking_bank_mut() {
@@ -805,9 +808,11 @@ fn step_checking_closure(
 /// Moves a checking bank's books from [from] into [to] at par with no discount.
 /// If [to] has no checking bank, it inherits the module.
 pub fn merge_checking_books(from: &mut Firm, to: &mut Firm) {
-    let Some(src) = from.checking_bank().cloned() else { return };
+    let Some(mut src) = from.checking_bank().cloned() else { return };
     // A closed record must not absorb or block an operating checking bank.
     if !src.is_closed() && to.checking_bank().is_some_and(|cb| cb.is_closed()) {
+        // Carry the replaced closed record's unretired fiduciary credit forward.
+        src.fiduciary_outstanding += to.checking_bank().map(|cb| cb.get_fiduciary_outstanding()).unwrap_or(0.0);
         to.econ_modules.retain(|m| !matches!(m, EconomicModule::CheckingBank(cb) if cb.is_closed()));
     }
     if to.checking_bank().is_none() {
@@ -860,6 +865,38 @@ pub fn merge_bank_books(from: &mut Firm, to: &mut Firm) {
         }
     }
     merge_checking_books(from, to);
+}
+
+/// # Retained Closed Checking Bank
+///
+/// Closed checking bank record kept after its host firm was liquidated,
+/// because created fiduciary coin of that bank had not been retired.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedClosedCheckingBank {
+    /// Former host firm id.
+    pub firm: usize,
+    /// Former host firm name.
+    pub host_name: String,
+    /// The closed checking bank and its remaining fiduciary outstanding.
+    pub bank: super::CheckingBank,
+}
+
+/// # Retain Liquidated Checking Bank
+///
+/// Returns the closed checking bank record to keep when [firm] is liquidated
+/// on [turn], or None if its checking bank has no outstanding fiduciary credit.
+/// This neither writes off nor destroys any fiduciary credit.
+pub fn retain_liquidated_checking_bank(firm: &Firm, turn: u64) -> Option<RetainedClosedCheckingBank> {
+    let mut bank = firm.checking_bank()?.clone();
+    if !bank.has_outstanding_fiduciary() {
+        return None;
+    }
+    bank.enabled = false;
+    bank.closing = false;
+    if bank.closed_on.is_none() || bank.closed_on == Some(u64::MAX) {
+        bank.closed_on = Some(turn);
+    }
+    Some(RetainedClosedCheckingBank { firm: firm.id, host_name: firm.name.clone(), bank })
 }
 
 /// # Bank Closure Pending

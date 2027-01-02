@@ -403,7 +403,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             if cb.is_closed() {
                 return false;
             }
-            let empty = !cb.has_unsettled_obligations();
+            let empty = !cb.has_unsettled_obligations() && !cb.has_outstanding_fiduciary();
             let tiny = cb.loans.is_empty() && cb.tiny_days >= cfg.drop_tiny_days;
             f.age >= cfg.drop_min_age_days && (empty || tiny)
         });
@@ -423,7 +423,7 @@ pub fn run_finance_adoption(market: &Market, factuals: &Factuals, actors: &mut c
             if roll < chance {
                 if let Some(f) = actors.firms.get_mut(&firm_id) {
                     if let Some(cb) = f.checking_bank_mut() {
-                        if cb.has_unsettled_obligations() || cb.closing {
+                        if cb.has_unsettled_obligations() || cb.has_outstanding_fiduciary() || cb.closing {
                             cb.closing = true;
                             cb.drop_requested = true;
                             cb.enabled = false;
